@@ -1,7 +1,7 @@
 {
   "name": "antigravity-accounts",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Antigravity accounts, usage limits, and session tools for Ubuntu daemons.",
   "license": "Apache-2.0",
   "repository": {

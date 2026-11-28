@@ -59,6 +59,9 @@ export class Profiles {
       XDG_RUNTIME_DIR: join(home, ".run"),
       DBUS_SESSION_BUS_ADDRESS: "unix:path=" + join(home, ".run", "session-bus"),
       GNOME_KEYRING_CONTROL: "",
+      GEMINI_API_KEY: "",
+      GOOGLE_API_KEY: "",
+      GOOGLE_APPLICATION_CREDENTIALS: "",
       // Select agy's file-backed mode, as documented by Paseo's Antigravity provider.
       SSH_CONNECTION: "paseo",
       AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",

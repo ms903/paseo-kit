@@ -10,7 +10,7 @@
 | 原生使用情况 | 每台 daemon 的系统登录和附加账号。卡片显示套餐、已保存余量、重置时间和采集时间 |
 | 设置中的侧栏开关 | 显示快捷额度弹层。默认隐藏该行，命令面板和输入框旁的入口仍可使用 |
 | 时间线和输入框旁 | `ask_question` 的单选、多选、自定义回复和跳过。任务清单与 `schedule`、`run_workflow`、`send_message` 摘要 |
-| Orchestrator | 从账号页设置 Planner 和 Executor，也可用 `/orchestrator planner <model>`、`executor <model>` 或 `default` |
+| Orchestrator | 从账号页设置 Planner 和 Executor，也可用 `/orchestrator planner <model>`、`executor <model>` 或 `default`。刷新账号可用模型后，也可选择均衡或最高质量预设 |
 
 Token 统计和用量筛选在独立的 **Token Usage** 插件中。浏览及引用会话产物使用 **Antigravity 产物**。AGY 内部子代理接入的是 Paseo 的原生列表，需要 daemon 上的 [Antigravity provider 补丁](https://github.com/ms903/paseo/tree/fix/antigravity-native-subagents)。
 

@@ -1,7 +1,7 @@
 import { LoginSessions } from "./server/login";
 import type { PluginServerContext, PluginHandlerContext } from "@getpaseo/plugin/server";
 import { ACCOUNT, assigned, cancelLogin, display, edit, finishLogin, isAgy, LEGACY_RUNTIME, list, login, migrate, PENDING, recover, sessionAccount, sessionSwitch, startLogin, SYSTEM } from "./shared/accounts";
-import { orchestratorEdit } from "./shared/orchestrator";
+import { modelCatalog, orchestratorEdit } from "./shared/orchestrator";
 import { Attribution, conversation } from "./server/attribution";
 import { Orchestrator } from "./server/orchestrator";
 import { answer, compactTool, questionOf, tasks } from "./shared/tools";
@@ -32,6 +32,10 @@ export default function contribute(server: PluginServerContext) {
   server.handle(recover, async ({ accountId }) => {
     if (!(await store.read()).accounts.some((entry) => entry.id === accountId)) throw new Error("Account was removed.");
     return recoverFiles(profiles, accountId);
+  });
+  server.handle(modelCatalog, async ({ accountId = SYSTEM }) => {
+    await store.selectable(accountId);
+    return { models: await orchestrator.models(accountId) };
   });
   server.handle(orchestratorEdit, async ({ accountId = SYSTEM, choice }) => {
     await store.selectable(accountId);
@@ -75,7 +79,10 @@ export default function contribute(server: PluginServerContext) {
   function changeAccount(paseo: Paseo, agentId: string, next: string | null, when: "on-open" | "now") {
     return serialize(agentId, async () => {
     const { ref, current } = await agent(paseo, agentId);
-    if (next) await store.selectable(next);
+    if (next) {
+      await store.selectable(next);
+      orchestrator.check(next, current.model);
+    }
     const old = sessionChoice(current.metadata ?? {});
     if (!next || old.effective === next) {
       await ref.setMetadata({ [PENDING]: null });
@@ -194,6 +201,7 @@ export default function contribute(server: PluginServerContext) {
     server.addHook("agent.create.before", async ({ request }) => {
       if (!isAgy(request.config.provider)) return;
       const target = await store.preferred(request.metadata?.[ACCOUNT]);
+      orchestrator.check(target, request.config.model);
       return { ...request, metadata: { ...request.metadata, [ACCOUNT]: target } };
     }),
     server.addHook("agent.open.before", async ({ request }) => {

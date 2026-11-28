@@ -2,7 +2,7 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { AccountPopover, AccountsScreen, DraftAccount, QuotaShortcut } from "./client/accounts";
 import { contributeTools, TaskPopover } from "./client/tools";
 import { messages } from "./client/messages";
-import { orchestratorEdit } from "./shared/orchestrator";
+import { modelCatalog, orchestratorEdit, selectPreset } from "./shared/orchestrator";
 import { isAgy, list, sessionSwitch } from "./shared/accounts";
 
 export default function contribute(client: PluginClientContext) {
@@ -93,11 +93,17 @@ export default function contribute(client: PluginClientContext) {
     }),
     client.addSlashCommand({
       name: "orchestrator", context: "agent", description: messages.message("orchestrator"),
-      argumentHint: "planner <model> | executor <model> | default",
+      argumentHint: "planner | executor | quality | balanced | default",
       async onSubmit({ agent, args }) {
         if (!isAgy(agent.provider)) throw new Error("Open an Antigravity session.");
         const [role, variant] = args.trim().split(/\s+/, 2);
         if (role === "default") await client.rpc(orchestratorEdit, { choice: { planner: null, executor: null } });
+        else if (role === "quality" || role === "balanced") {
+          const { models } = await client.rpc(modelCatalog, {});
+          const choice = selectPreset(models.map(({ id }) => id), role);
+          if (!choice) throw new Error("agy does not list model variants for that preset.");
+          await client.rpc(orchestratorEdit, { choice });
+        }
         else if ((role === "planner" || role === "executor") && variant) {
           await client.rpc(orchestratorEdit, { choice: { [role]: variant } });
         }

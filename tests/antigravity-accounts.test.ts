@@ -89,3 +89,13 @@ test("adapts AGY questions and task states without taking over a different tool'
     input: { steps: [{ title: "Done", status: "done" }] } } });
   assert.deepEqual(task?.steps, [{ title: "Done", status: "done" }]);
 });
+
+test("Orchestrator presets pick only installed model variants", async () => {
+  const { selectPreset, supportsVariant } = await import("../plugins/antigravity-accounts/shared/orchestrator");
+  const models = ["gemini-4-neon-xhigh", "gemini-4-hydrogen-medium", "gemini-4-carbon-high"];
+  assert.deepEqual(selectPreset(models, "quality"), { planner: "gemini-4-neon-xhigh", executor: null });
+  assert.deepEqual(selectPreset(models, "balanced"), { planner: "gemini-4-carbon-high", executor: "gemini-4-hydrogen-medium" });
+  assert.equal(selectPreset(["unrelated"], "quality"), null);
+  assert.equal(supportsVariant(models, "antigravity/gemini-4-hydrogen"), true);
+  assert.equal(supportsVariant(models, "gemini-4-hydrogen-high"), false);
+});
