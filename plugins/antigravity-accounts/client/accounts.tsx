@@ -151,18 +151,25 @@ export function AccountsScreen({ theme, host, layout, navigation, params }: Plug
         <View style={{ padding: 12, gap: 9 }}>
           <Action theme={theme} text={t("openGoogle")} onPress={() => void Linking.openURL(pendingLogin.url)
             .catch((error) => toast.error(String(error)))} />
-          <TextInput autoCapitalize="none" autoCorrect={false} value={loginCode} onChangeText={setLoginCode}
-            accessibilityLabel={t("loginCode")} placeholder={t("loginCode")} />
+          <TextInput autoCapitalize="none" autoCorrect={false} secureTextEntry value={loginCode} onChangeText={setLoginCode}
+            maxLength={4096} accessibilityLabel={t("loginCode")} placeholder={t("loginCode")} />
           <View style={actionRow}>
             <Action theme={theme} text={t("completeLogin")} disabled={signingIn || !loginCode.trim()} onPress={() => {
               setSigningIn(true);
-              void finish({ id: pendingLogin.id, code: loginCode }).then(() => {
+              setLoginCode("");
+              void finish({ id: pendingLogin.id, code: loginCode.trim() }).then((result) => {
+                if (!result.ok) {
+                  toast.error(t(result.issue === "different-attempt" ? "loginDifferentAttempt" : "loginInvalidCode"));
+                  return;
+                }
                 setPendingLogin(undefined);
-                setLoginCode("");
                 void data.refetch();
-              }, (error) => toast.error(String(error))).finally(() => setSigningIn(false));
+              }, (error) => {
+                setPendingLogin(undefined);
+                toast.error(error instanceof Error ? error.message : t("loginRestart"));
+              }).finally(() => setSigningIn(false));
             }} />
-            <Action theme={theme} text={t("cancel")} onPress={() => {
+            <Action theme={theme} text={t("cancel")} disabled={signingIn} onPress={() => {
               void cancel({ id: pendingLogin.id }).catch(() => {});
               setPendingLogin(undefined);
               setLoginCode("");
@@ -208,11 +215,13 @@ export function AccountsScreen({ theme, host, layout, navigation, params }: Plug
               disabled={signingIn || !!pendingLogin} onPress={() => {
                 setSigningIn(true);
                 setLoginCode("");
+                setCommand(null);
                 void start({ accountId: account.id }).then(setPendingLogin, (error) =>
                   toast.error(String(error))).finally(() => setSigningIn(false));
               }} />}
-            <Action theme={theme} text={t("login")} onPress={() => void loginRpc({ accountId: account.id }).then(
-              ({ command }) => setCommand(command), (error) => toast.error(String(error)))} />
+            <Action theme={theme} text={t("login")} disabled={signingIn || !!pendingLogin}
+              onPress={() => void loginRpc({ accountId: account.id }).then(
+                ({ command }) => setCommand(command), (error) => toast.error(String(error)))} />
             <Action theme={theme} text={t("snapshot")} onPress={() => {
               setSnapshotText(JSON.stringify(account.quota ?? SAMPLE_QUOTA, null, 2));
               setSnapshotId(account.id);

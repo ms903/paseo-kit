@@ -101,8 +101,13 @@ export const startLogin = defineRpc({
   name: "accounts.login-start", input: z.object({ accountId: profileId }),
   output: z.object({ id: z.uuid(), url: z.url() }),
 });
+const loginInputProblem = z.object({ ok: z.literal(false), issue: z.enum(["invalid-code", "different-attempt"]) });
+export type LoginInputProblem = z.infer<typeof loginInputProblem>;
+
 export const finishLogin = defineRpc({
-  name: "accounts.login-finish", input: z.object({ id: z.uuid(), code: z.string().min(1).max(4096) }), output: done,
+  name: "accounts.login-finish",
+  input: z.object({ id: z.uuid(), code: z.string().min(1).max(4096) }),
+  output: z.union([done, loginInputProblem]),
 });
 export const cancelLogin = defineRpc({
   name: "accounts.login-cancel", input: z.object({ id: z.uuid() }), output: done,

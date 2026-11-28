@@ -1,36 +1,69 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import type { LoginInputProblem } from "../shared/accounts";
 import type { Profiles } from "./profiles";
 
+const GOOGLE_ORIGIN = "https://accounts.google.com";
+const LOGIN_CODE = /^[\w./~+=-]{8,2048}$/;
+const START_TIMEOUT_MS = 15_000;
+// The Paseo daemon drops a plugin RPC after 30 seconds.
+const SUBMIT_TIMEOUT_MS = 24_000;
+const LOGIN_EXPIRY_MS = 4 * 60_000;
+
+type Exit = { code: number | null; signal: NodeJS.Signals | null };
 type Session = {
   profile: string;
   process: ChildProcessWithoutNullStreams;
   expires: ReturnType<typeof setTimeout>;
-  state: string | null;
-  ready: boolean;
-  done: Promise<number | null>;
+  prompt: { state: string; redirect: URL } | null;
+  submitting: boolean;
+  done: Promise<Exit>;
 };
 
-function googleUrl(value: string) {
-  for (const match of value.matchAll(/https:\/\/[^\s<>"']+/g)) {
+function loginPrompt(value: string) {
+  // The CLI's output can split the authorization URL across chunks.
+  for (const match of value.matchAll(/https:\/\/[^\s<>"'\x1b]+(?=[\s<>"'\x1b])/g)) {
     try {
       const url = new URL(match[0]);
-      if (url.hostname === "accounts.google.com" && url.protocol === "https:" && !url.username && !url.password) return url;
-    } catch { /* Ignore non-URL prompts. */ }
+      if (url.origin !== GOOGLE_ORIGIN || url.username || url.password || !url.searchParams.get("client_id")) continue;
+      const state = url.searchParams.get("state");
+      if (!state) continue;
+      const redirect = new URL(url.searchParams.get("redirect_uri") ?? "");
+      const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(redirect.hostname) &&
+        (redirect.protocol === "http:" || redirect.protocol === "https:");
+      if (redirect.username || redirect.password || (!loopback && redirect.origin !== "https://antigravity.google")) continue;
+      return { url, state, redirect };
+    } catch {
+      // The CLI may print other links before the Google authorization URL.
+    }
   }
 }
 
-function authorizationCode(raw: string, state: string | null) {
-  const trimmed = raw.trim();
-  if (/^[a-z0-9/_+.%=-]{8,2048}$/i.test(trimmed)) return trimmed;
-  let code: string | null = null;
+function codeFromPaste(raw: string, { state, redirect }: NonNullable<Session["prompt"]>): string | LoginInputProblem {
+  const value = raw.trim();
+  if (LOGIN_CODE.test(value)) return value;
+  if (value.includes("%")) {
+    try {
+      const decoded = decodeURIComponent(value);
+      if (LOGIN_CODE.test(decoded)) return decoded;
+    } catch { /* A callback URL is parsed below. */ }
+  }
+
+  let callback: URL;
   try {
-    const url = new URL(trimmed);
-    const trustedCallback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) &&
-      (url.protocol === "http:" || url.protocol === "https:");
-    if (trustedCallback && state && url.searchParams.get("state") === state) code = url.searchParams.get("code");
-  } catch { /* A login response must be an authorization code or a matching loopback URL. */ }
-  if (!code || !/^[a-z0-9/_+.%=-]{8,2048}$/i.test(code)) throw new Error("Enter the authorization code or matching redirect from this login.");
+    callback = new URL(value);
+  } catch {
+    return { ok: false, issue: "invalid-code" };
+  }
+  if (callback.origin !== redirect.origin || callback.pathname !== redirect.pathname || callback.username ||
+      callback.password || callback.searchParams.get("state") !== state) {
+    return { ok: false, issue: "different-attempt" };
+  }
+  const code = callback.searchParams.get("code");
+  if (!code || !LOGIN_CODE.test(code)) {
+    return { ok: false, issue: "invalid-code" };
+  }
   return code;
 }
 
@@ -45,69 +78,104 @@ export class LoginSessions {
     if (this.disposed || this.starting.has(profile)) throw new Error("A sign-in is already being prepared.");
     this.starting.add(profile);
     try {
-      for (const [id, session] of this.active) if (session.profile === profile) this.cancel(id);
+      for (const [id, session] of this.active) {
+        if (session.profile !== profile) continue;
+        if (session.submitting) throw new Error("This account is completing a sign-in.");
+        this.cancel(id);
+        await session.done;
+      }
+
       const [executable, ...args] = await this.profiles.prepareLogin(profile, ["acp", "--login"]);
       if (this.disposed) throw new Error("The plugin stopped.");
       const process = spawn(executable, args, { stdio: "pipe" });
       process.stdin.on("error", () => {});
-      const done = new Promise<number | null>((resolve) => {
-        process.once("error", () => resolve(null));
-        process.once("close", resolve);
+      const done = new Promise<Exit>((resolve) => {
+        process.once("error", () => resolve({ code: null, signal: null }));
+        process.once("close", (code, signal) => resolve({ code, signal }));
       });
       const id = randomUUID();
-      const session: Session = { profile, process, state: null, ready: false, done,
-        expires: setTimeout(() => this.cancel(id), 4 * 60_000) };
+      const session: Session = { profile, process, prompt: null, submitting: false, done,
+        expires: setTimeout(() => this.cancel(id), LOGIN_EXPIRY_MS) };
       session.expires.unref();
       this.active.set(id, session);
-      const url = await new Promise<URL>((resolve, reject) => {
-        let buffer = "";
-        const finish = () => {
-          clearTimeout(timeout);
-          process.stdout.off("data", data);
-          process.stderr.off("data", data);
-        };
-        const timeout = setTimeout(() => {
-          finish();
-          reject(new Error("agy did not produce a Google login link. Check the isolated login command in the daemon’s terminal."));
-        }, 15_000);
-        const data = (chunk: Buffer) => {
-          buffer = (buffer + chunk.toString("utf8")).slice(-16_384);
-          const match = googleUrl(buffer);
-          if (match) {
+
+      try {
+        const prompt = await new Promise<NonNullable<ReturnType<typeof loginPrompt>>>((resolve, reject) => {
+          const { stdout, stderr } = process;
+          let out = "";
+          let err = "";
+          const finish = () => {
+            clearTimeout(timeout);
+            stdout.off("data", onOut);
+            stderr.off("data", onErr);
+          };
+          const timeout = setTimeout(() => {
             finish();
-            resolve(match);
-          }
-        };
-        process.stdout.on("data", data);
-        process.stderr.on("data", data);
-        void done.then(() => {
-          finish();
-          reject(new Error("The isolated agy login ended before opening Google sign-in."));
+            reject(new Error("agy did not produce a Google login link for this profile."));
+          }, START_TIMEOUT_MS);
+          const scan = (buffer: string) => {
+            const prompt = loginPrompt(buffer);
+            if (prompt) {
+              finish();
+              resolve(prompt);
+            }
+          };
+          const onOut = (chunk: Buffer) => scan(out = (out + chunk.toString("utf8")).slice(-32_768));
+          const onErr = (chunk: Buffer) => scan(err = (err + chunk.toString("utf8")).slice(-32_768));
+          stdout.on("data", onOut);
+          stderr.on("data", onErr);
+          void done.then(() => {
+            finish();
+            reject(new Error("The isolated agy login ended before opening Google sign-in."));
+          });
         });
-      }).catch((error) => { this.cancel(id); throw error; });
-      // Drain child output without retaining process logs or codes.
-      process.stdout.resume();
-      process.stderr.resume();
-      session.state = url.searchParams.get("state");
-      session.ready = true;
-      return { id, url: url.href };
+        // CLI output can include sign-in details. Drain it without logging or forwarding it.
+        process.stdout.resume();
+        process.stderr.resume();
+        session.prompt = { state: prompt.state, redirect: prompt.redirect };
+        return { id, url: prompt.url.href };
+      } catch (error) {
+        this.cancel(id);
+        throw error;
+      }
     } finally {
       this.starting.delete(profile);
     }
   }
 
-  async finish(id: string, code: string) {
+  async finish(id: string, input: string) {
     const session = this.active.get(id);
-    if (!session?.ready) throw new Error("Start a new sign-in.");
-    const value = authorizationCode(code, session.state);
-    session.ready = false;
+    if (!session?.prompt) throw new Error("This sign-in has expired. Start a new sign-in.");
+    if (session.submitting) throw new Error("This account is completing a sign-in.");
+    // Parse before consuming the session so an invalid paste can be corrected.
+    const code = codeFromPaste(input, session.prompt);
+    if (typeof code !== "string") return code;
+    session.submitting = true;
+    clearTimeout(session.expires);
+    const wait = new AbortController();
+
     try {
-      session.process.stdin.end(value + "\n");
-      const outcome = await session.done;
-      if (outcome !== 0 || !await this.profiles.ready(session.profile)) {
-        throw new Error("agy did not save a verified sign-in under this profile.");
+      const before = await this.profiles.signInFiles(session.profile);
+      const expires = delay(SUBMIT_TIMEOUT_MS, undefined, { signal: wait.signal }).catch(() => undefined);
+      const submitted = new Promise<Exit>((resolve, reject) => {
+        session.process.stdin.write(code + "\n", (error) => {
+          if (error) reject(new Error("agy stopped accepting authorization codes. Start a new sign-in."));
+          else void session.done.then(resolve);
+        });
+      });
+      const result = await Promise.race([submitted, expires]);
+      if (this.active.get(id) !== session) throw new Error("This sign-in expired or was cancelled.");
+      if (!result) throw new Error("agy timed out completing Google authorization. Start a new sign-in.");
+      if (result.code !== 0) {
+        const exit = result.code ?? result.signal ?? "unavailable";
+        throw new Error(`agy did not complete Google sign-in (exit ${exit}). Start a new sign-in and use the new Google authorization link.`);
+      }
+      const after = await this.profiles.signInFiles(session.profile);
+      if (![...after].some((entry) => !before.has(entry))) {
+        throw new Error("agy finished authorization without updating the private login file for this profile.");
       }
     } finally {
+      wait.abort();
       this.cancel(id);
     }
   }
@@ -118,7 +186,12 @@ export class LoginSessions {
     this.active.delete(id);
     clearTimeout(session.expires);
     session.process.stdin.destroy();
-    session.process.kill("SIGTERM");
+    if (session.process.exitCode === null && session.process.signalCode === null) {
+      session.process.kill("SIGTERM");
+      const force = setTimeout(() => session.process.kill("SIGKILL"), 1_000);
+      force.unref();
+      void session.done.then(() => clearTimeout(force));
+    }
   }
 
   stop() {

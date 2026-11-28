@@ -52,8 +52,7 @@ export default function contribute(server: PluginServerContext) {
     return logins.start(accountId);
   });
   server.handle(finishLogin, async ({ id, code }) => {
-    await logins.finish(id, code);
-    return { ok: true as const };
+    return await logins.finish(id, code) ?? { ok: true as const };
   });
   server.handle(cancelLogin, ({ id }) => {
     logins.cancel(id);
