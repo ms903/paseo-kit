@@ -72,7 +72,7 @@ export function MetricCards({ theme, period, previous, history, kind, narrow, se
 const monthName = new Intl.DateTimeFormat("en-US", { month: "short", timeZone: "UTC" });
 const intensities = [0.24, 0.43, 0.65, 1];
 
-export function ActivityCalendar({ theme, report, width }: { theme: PluginTheme; report: UsageReport; width: number }) {
+export function ActivityCalendar({ theme, report, width }: { theme: PluginTheme; report: Pick<UsageReport, "activity" | "daily">; width: number }) {
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);

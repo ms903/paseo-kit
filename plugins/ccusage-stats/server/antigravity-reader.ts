@@ -55,6 +55,10 @@ function* stepIndices(data) {
     }
   }
 }
+function duration(buf) {
+  const seconds = count(buf, 1) + count(buf, 2) / 1e9;
+  return seconds > 0 && seconds < 24 * 3600 ? seconds : 0;
+}
 function stepTimestamp(metadata) { return timestamp(field(metadata, 8)) || timestamp(field(metadata, 1)); }
 function generationTimestamp(data, idx, event, step) {
   const generatedAt = timestamp(field(field(event, 9), 4));
@@ -98,9 +102,18 @@ for (const file of files) {
         // One representative size for all requests in the same pricing bands.
         const boundary = contextBounds.findLast(value => prompt > value);
         const contextSize = boundary === undefined ? 0 : boundary + 1;
-        const key = JSON.stringify([day, priceDay, modelId, label, contextSize]);
-        const bucket = buckets.get(key) || { day, priceDay, modelId, label, contextSize, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 };
+        const at = seconds * 1000;
+        const hour = Math.floor(at / 3600000) * 3600000;
+        const key = JSON.stringify([day, priceDay, modelId, label, contextSize, hour]);
+        const bucket = buckets.get(key) || { day, priceDay, modelId, label, contextSize, hour, first: at, last: at, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
+          requests: 0, decodeSeconds: 0, decodedTokens: 0, firstSeconds: 0, firstSamples: 0 };
         bucket.inputTokens += inputTokens; bucket.outputTokens += outputTokens; bucket.cacheReadTokens += cacheReadTokens;
+        const firstToken = duration(field(event, 11)), decode = duration(field(event, 12));
+        bucket.requests++;
+        bucket.first = Math.min(bucket.first, at);
+        bucket.last = Math.max(bucket.last, at);
+        if (firstToken) { bucket.firstSamples++; bucket.firstSeconds += firstToken; }
+        if (decode && outputTokens) { bucket.decodedTokens += outputTokens; bucket.decodeSeconds += decode; }
         buckets.set(key, bucket); lastActivity = Math.max(lastActivity, seconds * 1000);
       } catch {}
     }

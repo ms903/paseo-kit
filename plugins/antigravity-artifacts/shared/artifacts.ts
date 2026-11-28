@@ -1,4 +1,4 @@
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, PluginAttachmentSearchPayloadSchema } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const MAX_ARTIFACTS = 100;
@@ -54,4 +54,10 @@ export const readArtifact = defineRpc({
     z.object({ kind: z.literal("file"), absolutePath: z.string() }),
     z.object({ kind: z.literal("tooLarge"), absolutePath: z.string() }),
   ]),
+});
+
+export const searchArtifacts = defineRpc({
+  name: "artifacts.search",
+  input: z.object({ query: z.string().max(512) }),
+  output: PluginAttachmentSearchPayloadSchema,
 });

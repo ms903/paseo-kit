@@ -1,3 +1,4 @@
+import { AntigravityAnalysis } from "./agy-analysis";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
@@ -299,7 +300,9 @@ export function UsageScreen(props: PluginScreenProps) {
   return <HostUsageScreen key={props.host.id} {...props} />;
 }
 
-function HostUsageScreen({ theme, host, layout, params }: PluginScreenProps) {
+function HostUsageScreen(props: PluginScreenProps) {
+  const { theme, host, layout, params } = props;
+  const [details, setDetails] = useState(params.agent === "antigravity");
   const [agent, setAgent] = useState<string | null>(null);
   const { data, error, isPending, preview, progress } = useUsageReport(host.id);
   const updatePrices = useRpc(updatePricesRpc);
@@ -346,7 +349,16 @@ function HostUsageScreen({ theme, host, layout, params }: PluginScreenProps) {
       contentContainerStyle={{ padding: layout.compact ? 12 : 24, alignItems: "center" }}
     >
       <View style={{ width: "100%", maxWidth: MAX_CONTENT_WIDTH, gap: 12 }}>
-        {data ? (
+        <View style={{ flexDirection: "row", gap: 6 }}>
+          {["Overview", "Antigravity"].map((label, index) => <Pressable key={label}
+            accessibilityRole="tab" accessibilityState={{ selected: details === Boolean(index) }}
+            onPress={() => setDetails(Boolean(index))}
+            style={{ borderWidth: 1, borderColor: details === Boolean(index) ? theme.colors.accent : theme.colors.border,
+              borderRadius: 7, minHeight: 34, justifyContent: "center", paddingHorizontal: 10 }}>
+            <Text style={{ color: theme.colors.foreground }}>{label}</Text>
+          </Pressable>)}
+        </View>
+        {details ? <AntigravityAnalysis {...props} /> : data ? (
           <Body
             key={`${host.id}:${initialKind}:${params.period ?? ""}`}
             theme={theme}

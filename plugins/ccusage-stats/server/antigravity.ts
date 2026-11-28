@@ -1,3 +1,5 @@
+import type { AgyRates } from "../shared/agy-analysis";
+import type { UsageObservation } from "./agy-analysis";
 import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -20,6 +22,9 @@ const conversationSchema = z.object({
     day: z.iso.date(), priceDay: z.iso.date(), contextSize: z.number(),
     modelId: z.string(), label: z.string(),
     inputTokens: z.number(), outputTokens: z.number(), cacheReadTokens: z.number(),
+    hour: z.number().optional(), first: z.number().optional(), last: z.number().optional(),
+    requests: z.number().optional(), decodeSeconds: z.number().optional(), decodedTokens: z.number().optional(),
+    firstSeconds: z.number().optional(), firstSamples: z.number().optional(),
   })),
 });
 type Totals = z.infer<typeof conversationSchema>;
@@ -129,11 +134,11 @@ export function readConversations(
   });
 }
 
-export function createAntigravityReport(store?: UsageStore, readBatch = readConversations) {
+export function createAntigravityReport(store?: UsageStore, readBatch = readConversations, rates: () => AgyRates = () => ({})) {
   const cached = new Map<string, { signature: string; totals: Totals }>();
   const opened = new Map<string, { signature: string; totals: Totals }>();
   const index = store?.fileIndex("antigravity", conversationSchema);
-  let previous: { catalog: PriceCatalog; timezone: string; report: RawReport } | undefined;
+  let previous: { rateKey: string; catalog: PriceCatalog; timezone: string; report: RawReport } | undefined;
 
   async function report(
     timezone: string, signal?: AbortSignal,
@@ -142,7 +147,9 @@ export function createAntigravityReport(store?: UsageStore, readBatch = readConv
   ): Promise<RawReport> {
     const files = await conversationFiles(root);
     const catalog = files.size ? await prices : EMPTY_CATALOG;
-    const contextBounds = pricingBounds(catalog);
+    const overrides = rates();
+    const rateKey = JSON.stringify(overrides);
+    const contextBounds = pricingBounds(catalog, overrides);
     const prefix = cachePrefix(timezone, contextBounds);
     const paths = new Map([...files.values()].map((entry) => [entry.file, prefix + entry.signature]));
     for (const file of cached.keys()) {
@@ -161,7 +168,7 @@ export function createAntigravityReport(store?: UsageStore, readBatch = readConv
       if (totals) cached.set(file, { signature, totals });
       else changed.push(file);
     }
-    if (previous?.catalog === catalog && previous.timezone === timezone) return previous.report;
+    if (previous?.catalog === catalog && previous.timezone === timezone && previous.rateKey === rateKey) return previous.report;
     try {
       for (let start = 0; start < changed.length; start += 32) {
         const batch = await readBatch(changed.slice(start, start + 32), timezone, signal, contextBounds);
@@ -179,12 +186,33 @@ export function createAntigravityReport(store?: UsageStore, readBatch = readConv
     } finally {
       if (!signal?.aborted) await index?.flush();
     }
-    const report = summarize(files, cached, catalog);
-    previous = { timezone, catalog, report };
+    const report = summarize(files, cached, catalog, overrides);
+    previous = { timezone, catalog, report, rateKey };
     return report;
   }
 
   return Object.assign(report, {
+    async observations(timezone: string, signal: AbortSignal, catalog: PriceCatalog): Promise<UsageObservation[]> {
+      const root = geminiDirectory();
+      await report(timezone, signal, root, catalog);
+      const files = await conversationFiles(root);
+      const samples: UsageObservation[] = [];
+      const overrides = rates();
+      for (const [conversation, { file }] of files) {
+        for (const bucket of cached.get(file)?.totals.buckets ?? []) {
+          if (bucket.hour === undefined || bucket.first === undefined || bucket.last === undefined) continue;
+          const model = modelName(bucket.modelId, bucket.label, catalog);
+          samples.push({ conversation, file, model, hour: bucket.hour, day: bucket.day, first: bucket.first, last: bucket.last,
+            input: bucket.inputTokens, cached: bucket.cacheReadTokens, output: bucket.outputTokens,
+            requests: bucket.requests ?? 0, decodeSeconds: bucket.decodeSeconds ?? 0, decodedTokens: bucket.decodedTokens ?? 0,
+            firstSeconds: bucket.firstSeconds ?? 0, firstSamples: bucket.firstSamples ?? 0,
+            cost: generationCost(model, bucket.inputTokens, bucket.outputTokens, bucket.cacheReadTokens,
+              bucket.contextSize, bucket.priceDay, catalog, overrides[model]),
+          });
+        }
+      }
+      return samples;
+    },
     async readSession(
       id: string, timezone: string, signal: AbortSignal,
       root = geminiDirectory(), catalog = EMPTY_CATALOG,
@@ -193,7 +221,8 @@ export function createAntigravityReport(store?: UsageStore, readBatch = readConv
       const entry = (await conversationFiles(root, id)).get(id);
       if (signal.aborted) throw new Error("Session usage read timed out");
       if (!entry) return;
-      const bounds = pricingBounds(catalog);
+      const overrides = rates();
+      const bounds = pricingBounds(catalog, overrides);
       const signature = cachePrefix(timezone, bounds) + entry.signature;
       const local = opened.get(entry.file);
       const indexed = cached.get(entry.file);
@@ -207,27 +236,28 @@ export function createAntigravityReport(store?: UsageStore, readBatch = readConv
         opened.set(entry.file, { signature, totals });
         if (opened.size > MAX_OPENED_SESSIONS) opened.delete(opened.keys().next().value!);
       }
-      return sessionRow(id, totals, catalog);
+      return sessionRow(id, totals, catalog, overrides);
     },
   });
 }
 
 export const antigravityReport = createAntigravityReport();
 
-function pricingBounds(catalog: PriceCatalog) {
+function pricingBounds(catalog: PriceCatalog, overrides: AgyRates) {
   const bounds = new Set<number>(BUILTIN_CONTEXT_BOUNDS);
   for (const [name, price] of catalog) {
     if (/^(?:gemini-|claude-)/.test(name)) for (const tier of price.context) bounds.add(tier.above);
   }
+  for (const rate of Object.values(overrides)) bounds.add(rate.longContextThreshold ?? 200_000);
   return [...bounds].sort((a, b) => a - b);
 }
 
 function cachePrefix(timezone: string, bounds: readonly number[]) {
-  return timezone + ":" + bounds.join(",") + ":";
+  return "agy2:" + timezone + ":" + bounds.join(",") + ":";
 }
 
 function sessionRow(
-  id: string, conversation: Totals | undefined, catalog: PriceCatalog,
+  id: string, conversation: Totals | undefined, catalog: PriceCatalog, overrides: AgyRates,
   byDay?: (day: string, model: RawModel) => void,
 ): RawRow | undefined {
   if (!conversation?.buckets.length) return;
@@ -242,7 +272,7 @@ function sessionRow(
       cacheCreationTokens: 0,
       cacheReadTokens: bucket.cacheReadTokens,
       cost: generationCost(name, bucket.inputTokens, bucket.outputTokens, bucket.cacheReadTokens,
-        bucket.contextSize, bucket.priceDay, catalog),
+        bucket.contextSize, bucket.priceDay, catalog, overrides[name]),
     };
     addModelUsage(total, model);
     byDay?.(bucket.day, model);
@@ -254,6 +284,7 @@ function summarize(
   files: Awaited<ReturnType<typeof conversationFiles>>,
   cached: ReadonlyMap<string, { totals: Totals }>,
   catalog: PriceCatalog,
+  overrides: AgyRates,
 ): RawReport {
   const periods = {
     daily: new Map<string, RawRow>(),
@@ -262,7 +293,7 @@ function summarize(
   };
   const session: RawRow[] = [];
   for (const [id, entry] of files) {
-    const total = sessionRow(id, cached.get(entry.file)?.totals, catalog, (day, model) => {
+    const total = sessionRow(id, cached.get(entry.file)?.totals, catalog, overrides, (day, model) => {
       const keys = {
         daily: day,
         weekly: weekOf(day),

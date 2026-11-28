@@ -133,3 +133,49 @@ export async function previewArtifact(brain: string, conversationId: string, rel
     }
   });
 }
+
+/** Find actual descendants declared by AGY, using only the parent's bounded local transcript. */
+export async function providerChildren(brain: string, rootId: string) {
+  const found = new Map<string, string | null>();
+  const seen = new Set([rootId]);
+  async function visit(id: string, depth: number) {
+    if (depth > 3 || found.size >= 32) return;
+    const ancestors = [...path.resolve(brain).split("/").filter(Boolean), uuid.parse(id), ".system_generated", "logs"];
+    const rows = await inDirectory("/", ancestors, async (dir) => {
+      const file = await open(childPath(dir, "transcript.jsonl"), FILE);
+      try {
+        const stat = await file.stat();
+        if (!stat.isFile() || stat.nlink !== 1) return [];
+        const count = Math.min(stat.size, 512 * 1024);
+        const buffer = Buffer.alloc(count);
+        const { bytesRead } = await file.read(buffer, 0, count, stat.size - count);
+        const lines = buffer.toString("utf8", 0, bytesRead).split("\n");
+        if (stat.size > count) lines.shift();
+        return lines;
+      } finally { await file.close(); }
+    }).catch((error) => {
+      if (!unavailable(error)) throw error;
+      return [];
+    });
+    const children: string[] = [];
+    let calls: Array<{ name?: string; args?: { Role?: unknown } }> = [];
+    for (const line of rows) {
+      let record;
+      try { record = JSON.parse(line); } catch { continue; }
+      if (!record || typeof record !== "object") continue;
+      if (record.type === "PLANNER_RESPONSE") calls = Array.isArray(record.tool_calls) ? record.tool_calls.slice(0, 64) : [];
+      if (record.type !== "GENERIC") continue;
+      const call = calls.shift();
+      if (call?.name !== "invoke_subagent" || typeof record.content !== "string") continue;
+      const match = /Created the following subagent:[\s\S]*?"conversationId"\s*:\s*"([\da-f-]{36})"/i.exec(record.content);
+      const child = uuid.safeParse(match?.[1]).data;
+      if (!child || seen.has(child) || found.size >= 32) continue;
+      seen.add(child);
+      found.set(child, typeof call.args?.Role === "string" ? call.args.Role.slice(0, 150) : null);
+      children.push(child);
+    }
+    for (const child of children) await visit(child, depth + 1);
+  }
+  await visit(rootId, 0);
+  return found;
+}
