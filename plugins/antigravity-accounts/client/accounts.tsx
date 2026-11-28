@@ -7,7 +7,8 @@ import { useComposer, useRpc, useSettings, useTranslation, type PluginHostProps,
 import { copyText, Icon, ScrollView, Select, SettingsAction, SettingsCard, SettingsSelect,
   SettingsSwitch, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
-import { ACCOUNT, assigned, cancelLogin, display, edit, finishLogin, isAgy, list, login, migrate, quota, recover, sessionAccount, sessionSwitch, startLogin, SYSTEM } from "../shared/accounts";
+import { ACCOUNT, assigned, cancelLogin, display, edit, finishLogin, isAgy, list, login, migrate, quota, recover, sessionAccount, sessionSwitch, startLogin, SYSTEM,
+  type LoginProblem } from "../shared/accounts";
 import { OrchestratorEditor } from "./orchestrator";
 import { messages } from "./messages";
 
@@ -15,6 +16,19 @@ type Entry = RpcOutput<typeof list>["entries"][number];
 type Theme = PluginHostProps["theme"];
 const queryKey = (host: string) => ["kit-agy-accounts", host] as const;
 const selectable = (account: Entry) => account.availability === "ready" || account.availability === "system";
+const loginMessages = {
+  "invalid-code": "loginInvalidCode",
+  "different-attempt": "loginDifferentAttempt",
+  "code-rejected": "loginCodeRejected",
+  "google-rejected": "loginGoogleRejected",
+  dns: "loginDns",
+  proxy: "loginProxy",
+  tls: "loginTls",
+  connection: "loginConnection",
+  "timed-out": "loginTimeout",
+  "credentials-not-saved": "loginCredentials",
+  "cli-failed": "loginCliFailed",
+} as const satisfies Record<LoginProblem["issue"], string>;
 
 function useAccounts(hostId: string) {
   const rpc = useRpc(list);
@@ -159,7 +173,8 @@ export function AccountsScreen({ theme, host, layout, navigation, params }: Plug
               setLoginCode("");
               void finish({ id: pendingLogin.id, code: loginCode.trim() }).then((result) => {
                 if (!result.ok) {
-                  toast.error(t(result.issue === "different-attempt" ? "loginDifferentAttempt" : "loginInvalidCode"));
+                  if (result.issue !== "different-attempt" && result.issue !== "invalid-code") setPendingLogin(undefined);
+                  toast.error(t(loginMessages[result.issue]));
                   return;
                 }
                 setPendingLogin(undefined);

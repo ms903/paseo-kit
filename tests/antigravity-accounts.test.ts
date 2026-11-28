@@ -119,8 +119,12 @@ process.stdin.on("data", (chunk) => {
   if (input.trim() !== "fixture/code+~value") return process.exit(7);
   setTimeout(() => {
     if (mode === "reject") {
-      process.stderr.write("fixture/code+~value\n");
+      process.stderr.write('couldn\'t log in: token exchange failed: oauth2: "invalid_grant" fixture/code+~value\n');
       process.exit(8);
+    }
+    if (mode === "dns") {
+      process.stderr.write('couldn\'t log in: token exchange failed: proxyconnect tcp: dial tcp: lookup proxy.fixture on [::1]:53: connection refused\n');
+      process.exit(1);
     }
     if (mode === "sign-in") writeFileSync(file, "synthetic isolated sign-in", { mode: 0o600 });
     process.exit(0);
@@ -129,7 +133,7 @@ process.stdin.on("data", (chunk) => {
 `;
 
 class LoginFixtureProfiles extends Profiles {
-  constructor(data: string, private readonly scenario: "sign-in" | "no-write" | "reject") {
+  constructor(data: string, private readonly scenario: "sign-in" | "no-write" | "reject" | "dns") {
     super(data, join(data, "gemini"));
   }
 
@@ -165,22 +169,17 @@ test("finishes a split Google prompt with the matching HTTPS callback and keeps 
   }
 });
 
-test("distinguishes an unchanged login file from a CLI failure without leaking the code", async () => {
+test("reports sign-in failures without exposing output or treating an unchanged login file as success", async () => {
   const root = await mkdtemp(join(tmpdir(), "paseo-agy-login-error-"));
   const profile = "a012a6789";
   try {
-    for (const scenario of ["no-write", "reject"] as const) {
+    for (const [scenario, issue] of [["no-write", "credentials-not-saved"], ["reject", "code-rejected"], ["dns", "dns"]] as const) {
       const profiles = new LoginFixtureProfiles(join(root, scenario), scenario);
       const logins = new LoginSessions(profiles);
       try {
         const pending = await logins.start(profile);
         await writeFile(profiles.token(profile), "previous isolated sign-in", { mode: 0o600 });
-        await assert.rejects(logins.finish(pending.id, "fixture%2Fcode%2B~value"), (error) => {
-          assert.ok(error instanceof Error);
-          assert.match(error.message, scenario === "no-write" ? /without updating the private login file/ : /complete Google sign-in \(exit 8\)/);
-          assert.doesNotMatch(error.message, /fixture\/code/);
-          return true;
-        });
+        assert.deepEqual(await logins.finish(pending.id, "fixture%2Fcode%2B~value"), { ok: false, issue });
         await assert.rejects(logins.finish(pending.id, "fixture/code+~value"), /expired/);
         assert.equal(await profiles.ready(profile), true);
       } finally {
