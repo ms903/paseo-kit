@@ -21,29 +21,38 @@ export class Profiles {
     return join(this.data, "profiles", profileId.parse(id), "kit-home");
   }
 
-  /** OAuth is written by the official interactive CLI. Checking presence never reads the secret. */
-  async ready(id: string): Promise<boolean> {
+  /** Inspect only metadata of known, private credential files in the isolated home. */
+  async signInFiles(id: string): Promise<Set<string>> {
     const home = this.home(id);
+    const gemini = join(home, ".gemini");
+    const cli = join(gemini, agySubdir);
+    const files = new Set<string>();
     try {
-      const root = dirname(home);
-      for (const dir of [join(this.data, "profiles"), root, home, join(home, ".gemini"), join(home, ".gemini", agySubdir)]) {
+      for (const dir of [join(this.data, "profiles"), dirname(home), home, gemini, cli]) {
         const stat = await lstat(dir);
-        if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o022) !== 0) return false;
+        if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o022) !== 0) return files;
       }
-      for (const dir of [join(home, ".gemini"), join(home, ".gemini", agySubdir)]) {
-        const entries = await readdir(dir, { withFileTypes: true });
-        for (const entry of entries) {
-          if (!entry.isFile() || !tokens.has(entry.name)) continue;
-          const stat = await lstat(join(dir, entry.name));
-          if (stat.isFile() && stat.uid === process.getuid?.() && stat.nlink === 1 &&
-              (stat.mode & 0o077) === 0 && stat.size > 0) return true;
+      for (const dir of [gemini, cli]) {
+        for (const name of tokens) {
+          const file = join(dir, name);
+          const stat = await lstat(file).catch((error: unknown) => {
+            if (missing(error)) return null;
+            throw error;
+          });
+          if (stat?.isFile() && stat.uid === process.getuid?.() && stat.nlink === 1 &&
+              (stat.mode & 0o077) === 0 && stat.size > 0) {
+            files.add(`${file}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`);
+          }
         }
       }
-      return false;
     } catch (error) {
-      if (missing(error)) return false;
-      throw error;
+      if (!missing(error)) throw error;
     }
+    return files;
+  }
+
+  async ready(id: string): Promise<boolean> {
+    return (await this.signInFiles(id)).size > 0;
   }
 
   environment(id: string): Record<string, string> {
@@ -98,9 +107,12 @@ export class Profiles {
       "--unsetenv", "DISPLAY", "--unsetenv", "WAYLAND_DISPLAY",
       "--unsetenv", "GEMINI_API_KEY", "--unsetenv", "GOOGLE_API_KEY",
       "--unsetenv", "GOOGLE_APPLICATION_CREDENTIALS", "--setenv", "BROWSER", "/usr/bin/false",
+      "--setenv", "AGY_CLI_DISABLE_AUTO_UPDATE", "1",
     ];
     for (const [name, value] of Object.entries(this.environment(id))) launcher.push("--setenv", name, value);
-    return launcher.concat("--", "agy", ...args);
+    // Keep newly created credentials private even when the daemon runs with umask 022.
+    return launcher.concat("--", "/bin/sh", "-c", 'umask 077; exec "$@"', "agy-login",
+      "agy", ...args, "--gemini-dir", join(home, ".gemini"));
   }
 
   async loginCommand(id: string) {
