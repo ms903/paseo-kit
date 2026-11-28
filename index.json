@@ -30,19 +30,19 @@
       },
       "repository": {
         "url": "https://github.com/ms903/paseo-kit",
-        "commit": "63ae77f7b273500589b03e57c318f784d3e30470"
+        "commit": "3ab9de5add3237d59940d23a45f2c05acaaead0b"
       },
       "artifact": {
         "kind": "git",
         "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "63ae77f7b273500589b03e57c318f784d3e30470",
+        "commit": "3ab9de5add3237d59940d23a45f2c05acaaead0b",
         "pluginPath": "plugins/antigravity-accounts"
       },
       "media": [],
-      "submittedAt": "2026-11-28T22:27:19Z",
-      "reviewedAt": "2026-11-28T22:27:19Z",
-      "updatedAt": "2026-11-28T22:27:19Z",
-      "publishedAt": "2026-11-28T22:27:19Z"
+      "submittedAt": "2026-11-28T23:05:10Z",
+      "reviewedAt": "2026-11-28T23:05:10Z",
+      "updatedAt": "2026-11-28T23:05:10Z",
+      "publishedAt": "2026-11-28T23:05:10Z"
     },
     {
       "id": "ms903/antigravity-artifacts",
@@ -272,5 +272,5 @@
     }
   ],
   "featured": [],
-  "generatedAt": "2026-11-28T22:27:19.000Z"
+  "generatedAt": "2026-11-28T23:05:10.000Z"
 }
