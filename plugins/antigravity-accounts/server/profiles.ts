@@ -1,4 +1,4 @@
-import { access, lstat, mkdir, open, readdir, readlink, symlink } from "node:fs/promises";
+import { access, lstat, mkdir, open, readdir, readlink, realpath, stat, symlink } from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -100,10 +100,18 @@ export class Profiles {
         if ((error as NodeJS.ErrnoException)?.code !== "EEXIST" || await readlink(link) !== target) throw error;
       });
     }
+
+    const scratchMounts = ["--tmpfs", "/tmp", "--tmpfs", "/run"];
+    // Ubuntu's resolver file often lives under /run. Preserve the file while hiding session sockets.
+    const resolver = await realpath("/etc/resolv.conf").catch(() => null);
+    if (resolver && (resolver.startsWith("/run/") || resolver.startsWith("/tmp/")) &&
+        await stat(resolver).then((entry) => entry.isFile(), () => false)) {
+      scratchMounts.push("--ro-bind-try", resolver, resolver);
+    }
     const launcher = [
       "/usr/bin/bwrap", "--die-with-parent", "--unshare-pid", "--new-session",
-      "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
-      "--tmpfs", "/run", "--bind", home, home, "--chdir", home,
+      "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", ...scratchMounts,
+      "--bind", home, home, "--chdir", home,
       "--unsetenv", "DISPLAY", "--unsetenv", "WAYLAND_DISPLAY",
       "--unsetenv", "GEMINI_API_KEY", "--unsetenv", "GOOGLE_API_KEY",
       "--unsetenv", "GOOGLE_APPLICATION_CREDENTIALS", "--setenv", "BROWSER", "/usr/bin/false",

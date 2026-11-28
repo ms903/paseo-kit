@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import type { LoginInputProblem } from "../shared/accounts";
+import type { LoginProblem } from "../shared/accounts";
 import type { Profiles } from "./profiles";
 
 const GOOGLE_ORIGIN = "https://accounts.google.com";
@@ -10,15 +10,15 @@ const START_TIMEOUT_MS = 15_000;
 // The Paseo daemon drops a plugin RPC after 30 seconds.
 const SUBMIT_TIMEOUT_MS = 24_000;
 const LOGIN_EXPIRY_MS = 4 * 60_000;
+const DIAGNOSTIC_TAIL = 8_192;
 
-type Exit = { code: number | null; signal: NodeJS.Signals | null };
 type Session = {
   profile: string;
   process: ChildProcessWithoutNullStreams;
   expires: ReturnType<typeof setTimeout>;
   prompt: { state: string; redirect: URL } | null;
   submitting: boolean;
-  done: Promise<Exit>;
+  done: Promise<number | null>;
 };
 
 function loginPrompt(value: string) {
@@ -40,7 +40,7 @@ function loginPrompt(value: string) {
   }
 }
 
-function codeFromPaste(raw: string, { state, redirect }: NonNullable<Session["prompt"]>): string | LoginInputProblem {
+function codeFromPaste(raw: string, { state, redirect }: NonNullable<Session["prompt"]>): string | LoginProblem {
   const value = raw.trim();
   if (LOGIN_CODE.test(value)) return value;
   if (value.includes("%")) {
@@ -67,6 +67,17 @@ function codeFromPaste(raw: string, { state, redirect }: NonNullable<Session["pr
   return code;
 }
 
+function loginIssue(output: string): LoginProblem["issue"] {
+  if (/\b(?:invalid_grant|expired_token)\b/i.test(output)) return "code-rejected";
+  if (/\b(?:access_denied|org_internal|invalid_client|unauthorized_client|redirect_uri_mismatch)\b/i.test(output)) return "google-rejected";
+  if (/\blookup [^\s:]+(?: on |:)|no such host|failure in name resolution/i.test(output)) return "dns";
+  if (/\bx509:|certificate verify failed|certificate has expired/i.test(output)) return "tls";
+  if (/\bproxyconnect\b|proxy authentication required|proxy tunnel|token exchange failed: Post [^\r\n]+: Bad Gateway/i.test(output)) return "proxy";
+  if (/connection (?:refused|reset)|network is unreachable|i\/o timeout|TLS handshake timeout|context deadline exceeded/i.test(output)) return "connection";
+  if (/read-only file system|no space left on device|failed to (?:save|write|store) (?:the )?(?:OAuth )?(?:credentials|token)/i.test(output)) return "credentials-not-saved";
+  return "cli-failed";
+}
+
 export class LoginSessions {
   private readonly active = new Map<string, Session>();
   private readonly starting = new Set<string>();
@@ -89,9 +100,9 @@ export class LoginSessions {
       if (this.disposed) throw new Error("The plugin stopped.");
       const process = spawn(executable, args, { stdio: "pipe" });
       process.stdin.on("error", () => {});
-      const done = new Promise<Exit>((resolve) => {
-        process.once("error", () => resolve({ code: null, signal: null }));
-        process.once("close", (code, signal) => resolve({ code, signal }));
+      const done = new Promise<number | null>((resolve) => {
+        process.once("error", () => resolve(null));
+        process.once("close", (code) => resolve(code));
       });
       const id = randomUUID();
       const session: Session = { profile, process, prompt: null, submitting: false, done,
@@ -143,7 +154,7 @@ export class LoginSessions {
     }
   }
 
-  async finish(id: string, input: string) {
+  async finish(id: string, input: string): Promise<LoginProblem | undefined> {
     const session = this.active.get(id);
     if (!session?.prompt) throw new Error("This sign-in has expired. Start a new sign-in.");
     if (session.submitting) throw new Error("This account is completing a sign-in.");
@@ -153,28 +164,37 @@ export class LoginSessions {
     session.submitting = true;
     clearTimeout(session.expires);
     const wait = new AbortController();
+    const { stdin, stdout, stderr } = session.process;
+    let out = "";
+    let err = "";
+    const onOut = (chunk: Buffer) => { out = (out + chunk.toString("utf8")).slice(-DIAGNOSTIC_TAIL); };
+    const onErr = (chunk: Buffer) => { err = (err + chunk.toString("utf8")).slice(-DIAGNOSTIC_TAIL); };
+    stdout.on("data", onOut);
+    stderr.on("data", onErr);
 
     try {
       const before = await this.profiles.signInFiles(session.profile);
       const expires = delay(SUBMIT_TIMEOUT_MS, undefined, { signal: wait.signal }).catch(() => undefined);
-      const submitted = new Promise<Exit>((resolve, reject) => {
-        session.process.stdin.write(code + "\n", (error) => {
+      const submitted = new Promise<number | null>((resolve, reject) => {
+        stdin.write(code + "\n", (error) => {
           if (error) reject(new Error("agy stopped accepting authorization codes. Start a new sign-in."));
           else void session.done.then(resolve);
         });
       });
       const result = await Promise.race([submitted, expires]);
       if (this.active.get(id) !== session) throw new Error("This sign-in expired or was cancelled.");
-      if (!result) throw new Error("agy timed out completing Google authorization. Start a new sign-in.");
-      if (result.code !== 0) {
-        const exit = result.code ?? result.signal ?? "unavailable";
-        throw new Error(`agy did not complete Google sign-in (exit ${exit}). Start a new sign-in and use the new Google authorization link.`);
+      if (result === undefined) return { ok: false, issue: "timed-out" };
+      if (result !== 0) {
+        // The CLI can include the URL or authorization code in errors. Return only a known reason.
+        return { ok: false, issue: loginIssue(out + "\n" + err) };
       }
       const after = await this.profiles.signInFiles(session.profile);
       if (![...after].some((entry) => !before.has(entry))) {
-        throw new Error("agy finished authorization without updating the private login file for this profile.");
+        return { ok: false, issue: "credentials-not-saved" };
       }
     } finally {
+      stdout.off("data", onOut);
+      stderr.off("data", onErr);
       wait.abort();
       this.cancel(id);
     }
