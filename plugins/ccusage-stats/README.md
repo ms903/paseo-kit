@@ -15,6 +15,10 @@ Open the full **Token usage** report and use **All agents** next to the period c
 
 <img src="preview/report-agent-filter.png" width="320" alt="Narrow Token Usage report filtered to Claude Code with its own totals and history">
 
+## Antigravity analysis
+
+In Token Usage, select **Antigravity**. Compare the last 24 hours, 7 days, or 30 days. Filter by conversation scope, saved account attribution, or model, and inspect daily activity, requests, estimated cost, cache hit rate, output speed, or first-token latency. Timings are shown when they are present in the provider's records. Custom prices apply to AGY totals in both views.
+
 ## Install
 
 ```bash

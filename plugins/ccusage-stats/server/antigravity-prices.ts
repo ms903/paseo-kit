@@ -1,3 +1,4 @@
+import type { AgyRates } from "../shared/agy-analysis";
 import {
   EMPTY_CATALOG,
   findModelPrice,
@@ -96,7 +97,15 @@ export function generationCost(
   contextSize: number,
   day: string,
   catalog: PriceCatalog = EMPTY_CATALOG,
+  override?: AgyRates[string],
 ): number {
+  if (override) {
+    const long = contextSize > (override.longContextThreshold ?? 200_000);
+    const inputRate = (long ? override.longInput : undefined) ?? override.input;
+    const outputRate = (long ? override.longOutput : undefined) ?? override.output;
+    const cacheRate = (long ? override.longCached : undefined) ?? override.cached;
+    return (input * inputRate + output * outputRate + cached * cacheRate) / 1_000_000;
+  }
   if (model === "gemini-2.5-pro" && day >= "2026-12-01") {
     return generationCost(
       "gemini-3.8-flash",

@@ -1,3 +1,5 @@
+import { summarizeAntigravity } from "./agy-analysis";
+import type { AgyFilters, AgyRates } from "../shared/agy-analysis";
 import { randomUUID } from "node:crypto";
 import { createAntigravityReport, mergeAntigravity } from "./antigravity";
 import {
@@ -190,19 +192,20 @@ export interface ReportCache {
   read(refresh: boolean | undefined, knownRevision: string | undefined): Promise<UsageRead>;
   updatePrices(): Promise<ReportResponse>;
   sessions(refreshReport?: boolean): Promise<SessionUsage[]>;
+  antigravityAnalysis(filters: AgyFilters, agents: ReadonlyMap<string, { id: string; title: string | null }>): ReturnType<typeof summarizeAntigravity>;
   refreshSession(sessionId: string): Promise<SessionUsage | undefined>;
   listSessions(input: SessionListInput): Promise<SessionListResult>;
   stop(): void;
 }
 
-export function createReportCache(scan = runCcusage, cacheDirectory?: string): ReportCache {
+export function createReportCache(scan = runCcusage, cacheDirectory?: string, rates?: () => AgyRates): ReportCache {
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const lifetime = new AbortController();
   const { signal } = lifetime;
   const store = createUsageStore(timezone, cacheDirectory, signal);
   const priceCatalog = createPriceCatalog(signal);
   const preparePrices = createReportPricer(undefined, store);
-  const readAntigravity = createAntigravityReport(store);
+  const readAntigravity = createAntigravityReport(store, undefined, rates);
   const sessionList = createSessionList(timezone);
   const history = createUsageHistory(timezone, signal, scan, store, (kind, since, until) => {
     const window = { since, until };
@@ -434,6 +437,11 @@ export function createReportCache(scan = runCcusage, cacheDirectory?: string): R
     async sessions(refreshReport) {
       await current(refreshReport);
       return snapshot?.sessions ?? [];
+    },
+    async antigravityAnalysis(filters: AgyFilters, agents: ReadonlyMap<string, { id: string; title: string | null }>) {
+      const budget = pricingDeadline(signal, 55_000);
+      const observations = await readAntigravity.observations(timezone, budget, await priceCatalog.read());
+      return summarizeAntigravity(observations, filters, timezone, agents);
     },
     async refreshSession(sessionId) {
       const budget = pricingDeadline(signal, 10_000);

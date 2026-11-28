@@ -1,7 +1,8 @@
+import { defineAttachmentSource } from "@getpaseo/plugin";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { ArtifactsPanel } from "./client/panel";
 import { messages } from "./client/messages";
-import { isAntigravity } from "./shared/artifacts";
+import { isAntigravity, searchArtifacts } from "./shared/artifacts";
 
 export default function contribute(client: PluginClientContext) {
   const removePanel = client.addAgentPanel({ id: "artifacts", title: messages.message("title"), icon: "FileStack", Component: ArtifactsPanel });
@@ -16,5 +17,13 @@ export default function contribute(client: PluginClientContext) {
       openPanel("artifacts");
     },
   });
-  return () => { removeCommand(); removePanel(); };
+  const removeAttachment = client.addAttachmentSource(defineAttachmentSource({
+    id: "agy-artifacts",
+    title: messages.message("title"),
+    icon: "FileStack",
+    search: searchArtifacts,
+    pickerTitle: messages.message("title"),
+    searchPlaceholder: messages.message("search"),
+  }));
+  return () => { removeAttachment(); removeCommand(); removePanel(); };
 }

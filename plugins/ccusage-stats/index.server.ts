@@ -1,8 +1,10 @@
+import { legacyAgyRates } from "./server/agy-analysis";
+import { agyAnalysis, agyPricing, type AgyRates } from "./shared/agy-analysis";
 import v8 from "node:v8";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { createReportCache } from "./server/report";
 import { createSessionSpeed, emptySpeed } from "./server/session-speed";
-import { createSessionMatcher } from "./server/sessions";
+import { createSessionMatcher, sessionTarget } from "./server/sessions";
 import { CCUSAGE_SETTINGS } from "./shared/settings";
 import { recordSessionSpeedRpc, sessionSpeedRpc } from "./shared/speed";
 import { turnCalibration } from "./shared/turn-calibration";
@@ -17,7 +19,19 @@ import { sessionDetailRpc, sessionListRpc, sessionUsageRpc, updatePricesRpc, usa
 v8.setFlagsFromString("--no-maglev");
 
 export default function contribute(server: PluginServerContext) {
-  const cache = createReportCache();
+  const agySettings = server.registerSettings(agyPricing);
+  let overrides: AgyRates | undefined;
+  const inheritedRates = legacyAgyRates();
+  let inherited: AgyRates = {};
+  const readyRates = Promise.all([inheritedRates, agySettings.read()]).then(([legacy, state]) => {
+    inherited = legacy;
+    if (state.status === "ready") overrides = state.values.overrides;
+  });
+  const cache = createReportCache(undefined, undefined, () => overrides ?? inherited);
+  const stopAgy = agySettings.subscribe((state) => {
+    if (state.status === "ready") overrides = state.values.overrides;
+    void readyRates.then(() => cache.read(true));
+  });
   const matcher = createSessionMatcher(cache);
   const speed = createSessionSpeed();
   const settings = server.registerSettings(CCUSAGE_SETTINGS);
@@ -29,7 +43,24 @@ export default function contribute(server: PluginServerContext) {
   };
   const stopSettings = settings.subscribe(updateSpeed);
   void settings.read().then(updateSpeed).catch(() => {});
-  server.handle(usageReportRpc, ({ refresh, retry, knownRevision }) => cache.read(refresh || retry, knownRevision));
+  server.handle(usageReportRpc, ({ refresh, retry, knownRevision }) => readyRates.then(() => cache.read(refresh || retry, knownRevision)));
+  server.handle(agyAnalysis, async (filters, { paseo }) => {
+    await readyRates;
+    const bySession = new Map<string, { id: string; title: string | null }>();
+    let cursor: string | undefined;
+    const seen = new Set<string>();
+    do {
+      const result = await paseo.agents.list({ page: { limit: 100, cursor } });
+      for (const { agent } of result.entries) {
+        const { provider, sessionId } = sessionTarget(agent);
+        if (provider === "antigravity" && sessionId && !agent.internal) bySession.set(sessionId, { id: agent.id, title: agent.title });
+      }
+      cursor = result.pageInfo.nextCursor ?? undefined;
+      if (!cursor || seen.has(cursor)) break;
+      seen.add(cursor);
+    } while (seen.size < 15);
+    return cache.antigravityAnalysis(filters, bySession);
+  });
   server.handle(updatePricesRpc, () => cache.updatePrices());
   server.handle(sessionListRpc, (input) => cache.listSessions(input));
   server.handle(sessionUsageRpc, (input, { paseo }) => matcher.resolve(input, paseo));
@@ -52,6 +83,7 @@ export default function contribute(server: PluginServerContext) {
   });
   return async () => {
     await stopSettings?.();
+    await stopAgy?.();
     cache.stop();
     await speed.stop();
   };
