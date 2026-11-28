@@ -12,6 +12,39 @@
   ],
   "plugins": [
     {
+      "id": "ms903/antigravity-accounts",
+      "name": "Antigravity accounts",
+      "description": "Manage Antigravity accounts and quota snapshots on an Ubuntu daemon.",
+      "translations": {
+        "zh-CN": {
+          "name": "Antigravity 账号",
+          "description": "管理 Ubuntu daemon 上的 Antigravity 账号和额度快照。"
+        }
+      },
+      "license": "Apache-2.0",
+      "categories": [
+        "utilities"
+      ],
+      "author": {
+        "github": "ms903"
+      },
+      "repository": {
+        "url": "https://github.com/ms903/paseo-kit",
+        "commit": "2d5939b648348159710def90a0d2f57cf5b88288"
+      },
+      "artifact": {
+        "kind": "git",
+        "remote": "https://github.com/ms903/paseo-kit.git",
+        "commit": "2d5939b648348159710def90a0d2f57cf5b88288",
+        "pluginPath": "plugins/antigravity-accounts"
+      },
+      "media": [],
+      "submittedAt": "2026-11-28T22:21:26Z",
+      "reviewedAt": "2026-11-28T22:21:26Z",
+      "updatedAt": "2026-11-28T22:21:26Z",
+      "publishedAt": "2026-11-28T22:21:26Z"
+    },
+    {
       "id": "ms903/antigravity-artifacts",
       "name": "Antigravity Artifacts",
       "description": "Find and preview artifacts from the current Antigravity agent and its Paseo child agents on a Linux daemon.",
@@ -30,19 +63,19 @@
       },
       "repository": {
         "url": "https://github.com/ms903/paseo-kit",
-        "commit": "4876268aed3520a42e3d69d8939e54c8a5ca6b38"
+        "commit": "2d5939b648348159710def90a0d2f57cf5b88288"
       },
       "artifact": {
         "kind": "git",
         "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "4876268aed3520a42e3d69d8939e54c8a5ca6b38",
+        "commit": "2d5939b648348159710def90a0d2f57cf5b88288",
         "pluginPath": "plugins/antigravity-artifacts"
       },
       "media": [],
-      "submittedAt": "2026-11-28T20:47:54Z",
-      "reviewedAt": "2026-11-28T20:47:54Z",
-      "updatedAt": "2026-11-28T20:47:54Z",
-      "publishedAt": "2026-11-28T20:47:54Z"
+      "submittedAt": "2026-11-28T22:21:27Z",
+      "reviewedAt": "2026-11-28T22:21:27Z",
+      "updatedAt": "2026-11-28T22:21:27Z",
+      "publishedAt": "2026-11-28T22:21:27Z"
     },
     {
       "id": "ms903/ccusage-stats",
@@ -57,22 +90,22 @@
       },
       "repository": {
         "url": "https://github.com/ms903/paseo-kit",
-        "commit": "4876268aed3520a42e3d69d8939e54c8a5ca6b38"
+        "commit": "2d5939b648348159710def90a0d2f57cf5b88288"
       },
       "artifact": {
         "kind": "git",
         "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "4876268aed3520a42e3d69d8939e54c8a5ca6b38",
+        "commit": "2d5939b648348159710def90a0d2f57cf5b88288",
         "pluginPath": "plugins/ccusage-stats"
       },
       "media": [
-        "https://raw.githubusercontent.com/ms903/paseo-kit/4876268aed3520a42e3d69d8939e54c8a5ca6b38/plugins/ccusage-stats/assets/screenshot.png",
-        "https://raw.githubusercontent.com/ms903/paseo-kit/4876268aed3520a42e3d69d8939e54c8a5ca6b38/plugins/ccusage-stats/assets/details.png"
+        "https://raw.githubusercontent.com/ms903/paseo-kit/2d5939b648348159710def90a0d2f57cf5b88288/plugins/ccusage-stats/assets/screenshot.png",
+        "https://raw.githubusercontent.com/ms903/paseo-kit/2d5939b648348159710def90a0d2f57cf5b88288/plugins/ccusage-stats/assets/details.png"
       ],
-      "submittedAt": "2026-11-28T20:47:52Z",
-      "reviewedAt": "2026-11-28T20:47:52Z",
-      "updatedAt": "2026-11-28T20:47:52Z",
-      "publishedAt": "2026-11-28T20:47:52Z"
+      "submittedAt": "2026-11-28T22:21:28Z",
+      "reviewedAt": "2026-11-28T22:21:28Z",
+      "updatedAt": "2026-11-28T22:21:28Z",
+      "publishedAt": "2026-11-28T22:21:28Z"
     },
     {
       "id": "ms903/file-download",
@@ -239,5 +272,5 @@
     }
   ],
   "featured": [],
-  "generatedAt": "2026-11-28T20:47:54.000Z"
+  "generatedAt": "2026-11-28T22:21:28.000Z"
 }
