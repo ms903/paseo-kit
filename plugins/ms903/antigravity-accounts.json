@@ -17,18 +17,18 @@
   },
   "repository": {
     "url": "https://github.com/ms903/paseo-kit",
-    "commit": "8c522aab5f21700f92b34bdea15097cb7faf11fd"
+    "commit": "85b2f1342597bcc729100e176d0f76f8535ea567"
   },
   "artifact": {
     "kind": "git",
     "remote": "https://github.com/ms903/paseo-kit.git",
-    "commit": "8c522aab5f21700f92b34bdea15097cb7faf11fd",
+    "commit": "85b2f1342597bcc729100e176d0f76f8535ea567",
     "pluginPath": "plugins/antigravity-accounts"
   },
   "media": [],
-  "submittedAt": "2026-11-29T14:41:47Z",
-  "reviewedAt": "2026-11-29T14:41:47Z",
-  "updatedAt": "2026-11-29T14:41:47Z",
-  "publishedAt": "2026-11-29T14:41:47Z",
-  "readme": "Manage Antigravity accounts and quota snapshots on an Ubuntu daemon.\n\nVersion 0.5.1. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/8c522aab5f21700f92b34bdea15097cb7faf11fd/plugins/antigravity-accounts)"
+  "submittedAt": "2026-11-29T15:27:03Z",
+  "reviewedAt": "2026-11-29T15:27:03Z",
+  "updatedAt": "2026-11-29T15:27:03Z",
+  "publishedAt": "2026-11-29T15:27:03Z",
+  "readme": "Manage Antigravity accounts and quota snapshots on an Ubuntu daemon.\n\nVersion 0.5.2. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/85b2f1342597bcc729100e176d0f76f8535ea567/plugins/antigravity-accounts)"
 }

@@ -30,19 +30,19 @@
       },
       "repository": {
         "url": "https://github.com/ms903/paseo-kit",
-        "commit": "8c522aab5f21700f92b34bdea15097cb7faf11fd"
+        "commit": "85b2f1342597bcc729100e176d0f76f8535ea567"
       },
       "artifact": {
         "kind": "git",
         "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "8c522aab5f21700f92b34bdea15097cb7faf11fd",
+        "commit": "85b2f1342597bcc729100e176d0f76f8535ea567",
         "pluginPath": "plugins/antigravity-accounts"
       },
       "media": [],
-      "submittedAt": "2026-11-29T14:41:47Z",
-      "reviewedAt": "2026-11-29T14:41:47Z",
-      "updatedAt": "2026-11-29T14:41:47Z",
-      "publishedAt": "2026-11-29T14:41:47Z"
+      "submittedAt": "2026-11-29T15:27:03Z",
+      "reviewedAt": "2026-11-29T15:27:03Z",
+      "updatedAt": "2026-11-29T15:27:03Z",
+      "publishedAt": "2026-11-29T15:27:03Z"
     },
     {
       "id": "ms903/antigravity-artifacts",
@@ -90,22 +90,22 @@
       },
       "repository": {
         "url": "https://github.com/ms903/paseo-kit",
-        "commit": "1ce749b3f250379365b4680834e27f59253cff05"
+        "commit": "85b2f1342597bcc729100e176d0f76f8535ea567"
       },
       "artifact": {
         "kind": "git",
         "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "1ce749b3f250379365b4680834e27f59253cff05",
+        "commit": "85b2f1342597bcc729100e176d0f76f8535ea567",
         "pluginPath": "plugins/ccusage-stats"
       },
       "media": [
-        "https://raw.githubusercontent.com/ms903/paseo-kit/1ce749b3f250379365b4680834e27f59253cff05/plugins/ccusage-stats/assets/screenshot.png",
-        "https://raw.githubusercontent.com/ms903/paseo-kit/1ce749b3f250379365b4680834e27f59253cff05/plugins/ccusage-stats/assets/details.png"
+        "https://raw.githubusercontent.com/ms903/paseo-kit/85b2f1342597bcc729100e176d0f76f8535ea567/plugins/ccusage-stats/assets/screenshot.png",
+        "https://raw.githubusercontent.com/ms903/paseo-kit/85b2f1342597bcc729100e176d0f76f8535ea567/plugins/ccusage-stats/assets/details.png"
       ],
-      "submittedAt": "2026-11-29T08:31:59Z",
-      "reviewedAt": "2026-11-29T08:31:59Z",
-      "updatedAt": "2026-11-29T08:31:59Z",
-      "publishedAt": "2026-11-29T08:31:59Z"
+      "submittedAt": "2026-11-29T15:27:04Z",
+      "reviewedAt": "2026-11-29T15:27:04Z",
+      "updatedAt": "2026-11-29T15:27:04Z",
+      "publishedAt": "2026-11-29T15:27:04Z"
     },
     {
       "id": "ms903/file-download",
@@ -272,5 +272,5 @@
     }
   ],
   "featured": [],
-  "generatedAt": "2026-11-29T14:41:47.000Z"
+  "generatedAt": "2026-11-29T15:27:04.000Z"
 }
