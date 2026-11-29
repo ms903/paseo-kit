@@ -8,7 +8,9 @@ paseo plugin install git:ms903/paseo-kit:plugins/heartbeat-status
 
 注册表来源为 `ms903/heartbeat-status`。已从同一来源安装 Heartbeat Status 的用户可原地更新。
 
-默认侧栏在工作区标题下显示「N 个子 Agent 运行中」。主会话或任何后代自己的定时心跳按一个 Agent 计数，等待间隔也显示「心跳」。一个 Agent 有多个心跳、同时执行或经由祖先汇总都只算一次。只剩主会话执行时由 Paseo 显示原生蓝圈。插件约每五秒刷新，读取同一 daemon 的父子关系、provider 子 Agent 状态和 Ubuntu 上已关联的 AGY worker。
+![Paseo 侧栏中的蓝色机器人和「1 个子 Agent 运行中」](preview.png)
+
+默认侧栏和「会话管理」都在工作区标题下用 Paseo 的蓝色机器人徽章显示「N 个子 Agent 运行中」。主会话或任何后代有定时心跳时，其所有者计入人数，旁边显示绿色波形和「心跳」，两次唤醒之间也可见。一个 Agent 有多个心跳、同时执行或经由祖先汇总都只算一次。只剩主会话执行时由 Paseo 显示原生蓝圈。插件约每五秒刷新，读取同一 daemon 的父子关系、provider 子 Agent 状态和 Ubuntu 上已关联的 AGY worker。
 
 ## 调整工作区列表
 

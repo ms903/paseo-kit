@@ -2,6 +2,7 @@
   "id": "heartbeat-status",
   "name": "Workspace Sessions",
   "description": "Customize workspace lists, track subagents and heartbeats, and reopen closed sessions.",
+  "media": ["preview.png"],
   "requirements": {
     "paseo": ">=0.18.1"
   },

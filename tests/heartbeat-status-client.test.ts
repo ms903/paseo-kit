@@ -1,8 +1,53 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate as settle } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
+import { build } from "esbuild";
 import { activityStore, watchActivity } from "../plugins/heartbeat-status/client/activity-store";
 import { defaultLayout, layoutPreset, layoutSettings, presets } from "../plugins/heartbeat-status/shared/layout";
+
+test("the sidebar uses Paseo's running-bot badge and an independently switchable heartbeat badge", async () => {
+  const bundle = await build({ entryPoints: ["plugins/heartbeat-status/client/sidebar.tsx"], bundle: true, write: false,
+    format: "cjs", external: ["@getpaseo/plugin/*", "react", "react/*", "react-native", "../shared/layout", "./activity-store"] });
+  const rows = new Map<string, { count: number; heartbeat: boolean }>();
+  const layout = { ...defaultLayout };
+  const jsx = (type: string, props: any) => ({ type, props });
+  const modules: Record<string, unknown> = {
+    "@getpaseo/plugin/client/ui": { WorkspaceRowBadge: "WorkspaceRowBadge" },
+    "@getpaseo/plugin/client": {
+      defineTranslations: (dictionary: unknown) => dictionary,
+      useTranslation: ({ resources }: { resources: Record<string, Record<string, string>> }) => ({
+        t: (key: string, params?: { count: number }) => resources["zh-CN"][key].replace("{{count}}", String(params?.count)),
+      }),
+      useSettings: () => ({ status: "ready", values: layout }),
+    },
+    "./activity-store": { activityStore: { hosts: new Map([["host", { rows }]]) } },
+    "../shared/layout": { defaultLayout, layoutSettings },
+    react: { useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read() },
+    "react-native": { View: "View" }, "react/jsx-runtime": { jsx, jsxs: jsx },
+  };
+  const context = { module: { exports: {} as any }, require: (name: string) => modules[name] };
+  runInNewContext(bundle.outputFiles[0].text, context);
+  function badges() {
+    const component = context.module.exports.WorkspaceBadge({ host: { id: "host" }, workspaceId: "work" });
+    const rendered = component.type(component.props);
+    const children = rendered?.type === "View" ? rendered.props.children : rendered ? [rendered] : [];
+    return Array.from(children, ({ type, props }: ReturnType<typeof jsx>) => [type, props.icon, props.tone, props.label]);
+  }
+  const bot = (n: number) => ["WorkspaceRowBadge", "Bot", "info", n + " 个子 Agent 运行中"];
+  const beat = ["WorkspaceRowBadge", "Activity", "success", "心跳"];
+  assert.deepEqual(badges(), []);
+  rows.set("work", { count: 1, heartbeat: false });
+  assert.deepEqual(badges(), [bot(1)]);
+  rows.set("work", { count: 2, heartbeat: true });
+  assert.deepEqual(badges(), [bot(2), beat]);
+  layout.showHeartbeat = false;
+  assert.deepEqual(badges(), [bot(2)]);
+  layout.showActivity = false;
+  assert.deepEqual(badges(), []);
+  layout.showHeartbeat = true;
+  assert.deepEqual(badges(), [beat]);
+});
 
 test("each installation owns its host snapshot, including through reload and a late response", async () => {
   const row = { workspaceId: "same", count: 2, heartbeat: true };
