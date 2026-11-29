@@ -12,8 +12,8 @@
 | Orchestrator | 有全局和账号覆盖。支持继承、模型目录下拉选择、预设、输入区弹层和 `/orchestrator` | 验证了读取、写入、账号覆盖和恢复全局继承 |
 | 互动提问、任务和工具 | 保留多题、单选、多选、自定义、跳过、编辑到输入框。任务弹层读取确认后的清单，`schedule`、`run_workflow`、`send_message` 保留摘要 | 用模拟多题工具发出回复，并从实际 daemon 时间线读取任务状态 |
 | 用量、费用、价格和上下文 | 在 Token Usage 的 Antigravity 页查看趋势、热力日历、主／子会话、按账号／模型筛选、按账号汇总和会话排行。价格可逐模型填写和重置。会话用量弹层显示上下文与速度 | 回归测试覆盖会话匹配、价格、上下文、时间口径和统计索引 |
-| 产物和附件 | Antigravity 产物以会话归属筛选，展示 Markdown、文本、图片，可复制正文或路径。附件搜索包含已关联的 worker | 实测主会话和 swarm worker 预览与附件查询。回归测试还覆盖跨会话、链接和预览大小 |
-| 子 Agent 运行状态 | 沿用 Paseo 原生「运行中／子代理」入口。会话产物继续从 Antigravity 产物查看 | 原生 AGY 子代理的数据由支持该功能的 daemon provider 提供。[现有 provider 补丁](https://github.com/ms903/paseo/tree/fix/antigravity-native-subagents) |
+| 产物和附件 | 工作台的会话产物按归属筛选，展示 Markdown、文本、图片，可复制正文或路径。附件搜索包含已关联的 worker | 实测主会话和 swarm worker 预览与附件查询。回归测试还覆盖跨会话、链接和预览大小 |
+| 子 Agent 运行状态 | 沿用 Paseo 原生「运行中／子代理」入口。工作区计数由会话管理汇总，产物从工作台查看 | 原生 AGY 子代理的数据由支持该功能的 daemon provider 提供。[现有 provider 补丁](https://github.com/ms903/paseo/tree/fix/antigravity-native-subagents) |
 
 原生子代理面板显示的字段取决于 daemon provider。原 Console 独立检查器里的逐 worker 费用、完整步骤筛选和日志操作仍有差异。账号卡片使用保存的别名、备注和套餐识别账号，原版从日志提取的邮箱字段暂未接入。
 

@@ -1,22 +1,25 @@
-# Antigravity 账号
+# Antigravity 工作台 · Antigravity Workbench
 
 在 Paseo 里选账号、检查套餐额度、回答交互式提问和管理 Orchestrator。需要 Ubuntu daemon 和 Paseo 0.18.1 或更新版本。
 
 | 位置 | 功能 |
 |---|---|
-| 设置或命令面板 → Antigravity 账号 | 管理账号、登录和重新授权、备注、排序、默认账号、查询及批量迁移会话、回收 profile 文件 |
+| 工作台设置或命令面板 → Antigravity 账号 | 管理账号、登录和重新授权、备注、排序、默认账号、查询及批量迁移会话、回收 profile 文件 |
 | 新会话输入框 → 账号 | 选择系统登录、已授权 profile 或按优先级自动选择 |
 | 已有会话输入框 → 账号 | 立即切换空闲会话，或在下次打开时切换。也可用 `/account [名称或编号]` |
 | 原生使用情况 | 按 daemon 显示系统登录和附加账号。读取套餐、各模型池的余额、重置时间和更新时间 |
 | 设置中的侧栏开关 | 打开带刷新和默认账号选择的快捷额度弹层。默认隐藏，命令面板和输入框旁的入口仍可使用 |
 | 时间线和输入框旁 | `ask_question` 的单选、多选、自定义回复和跳过。任务清单与 `schedule`、`run_workflow`、`send_message` 摘要 |
 | Orchestrator | 从账号页或 Orchestrator 会话的输入区设置 Planner 和 Executor。支持全局值、账号覆盖、均衡或最高质量预设，以及 `/orchestrator` 命令 |
+| 会话产物 | 查看当前会话和已关联子 Agent 的 Markdown、文本、图片，筛选归属，复制正文或路径，将产物作为附件加入输入框 |
 
-Token 统计和用量筛选在独立的 **Token Usage** 插件中。浏览及引用会话产物使用 **Antigravity 产物**。AGY 内部子代理接入的是 Paseo 的原生列表，需要 daemon 上的 [Antigravity provider 补丁](https://github.com/ms903/paseo/tree/fix/antigravity-native-subagents)。
+Token 统计和用量筛选在独立的 **Token Usage** 插件中。AGY 内部子代理接入的是 Paseo 的原生列表，需要 daemon 上的 [Antigravity provider 补丁](https://github.com/ms903/paseo/tree/fix/antigravity-native-subagents)。
 
 ## 安装和迁移
 
-从 Kit 注册表安装 `ms903/antigravity-accounts`。同 ID 的既有安装需要切换安装来源。迁移前等相关会话空闲，记下原插件来源及修订号，然后按[插件独立更新说明](../../docs/plugin-registry.md)切换来源。
+工作台沿用 `antigravity-accounts` 的安装 ID、账号设置和隔离 profile。旧独立产物插件启用时提供原面板。可在命令面板选择「在工作台接续此会话的产物面板」，再停用 `antigravity-artifacts`。工作台设置中的「Antigravity 产物」控制新的产物与附件入口。
+
+从 Kit 注册表安装 `ms903/antigravity-accounts`。从同一来源安装的账号插件可以原地更新。需要从其他来源迁移时，等相关会话空闲，记下原插件来源及修订号，然后按[插件独立更新说明](../../docs/plugin-registry.md)切换来源。
 
 现有账号名称、备注、排序、默认选择和保存的额度会导入。现有会话保留原来的账号关联。迁移的附加账号会提示在 Kit 建立并验证自己的隔离登录，之后才能在新版本打开这些会话。账号目录中的文件可通过设置页回收。Kit 的状态单独保存在 `$PASEO_HOME/plugin-data/antigravity-accounts/kit-state.json`，原账号记录保留以便回退。
 

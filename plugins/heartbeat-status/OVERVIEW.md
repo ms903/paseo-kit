@@ -1,7 +1,3 @@
-A small clock with a smoothly sweeping hand marks an active heartbeat on web and desktop. It sits at the end of the agent tab title and uses the idle workspace dot’s position in the sidebar. A heartbeat stays visible between scheduled turns, including while its agent is idle. An agent is also marked if a child, grandchild, or deeper descendant on the same host has an active heartbeat.
+Workspace Sessions adds a running-child count and heartbeat label to the default Paseo sidebar. A scheduled heartbeat counts its owner once between turns, including the root agent. The daemon combines delegated agents, provider-owned children and AGY workers with recorded activity.
 
-Create or cancel heartbeats using Paseo as usual. Indicators refresh automatically and clear after the last matching heartbeat ends. The plugin reads host state and leaves the standard activity spinner and agent execution unchanged.
-
-Only its long hand moves, sweeping continuously around a fixed dial. When reduced motion is enabled, both hands stay still.
-
-In **Settings → your host → Plugins → Heartbeat Status**, choose a teal, blue, purple or amber clock and toggle its animation. Each color has separate IBM Carbon shades for light and dark themes.
+For adjustable spacing, typography and row content, select **Settings → Sidebar → Sidebar view → Workspace Sessions**. Open the sliders beside the workspace list to change this device's layout, sort order and visible fields. The project list supports collapse and workspace navigation. Select the default view to use the host's drag, selection and workspace menus.

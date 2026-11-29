@@ -1,8 +1,14 @@
 {
   "id": "heartbeat-status",
-  "name": "Heartbeat Status",
-  "description": "Shows which Paseo agents have an active heartbeat, including heartbeats on descendant agents.",
+  "name": "Workspace Sessions",
+  "description": "Customize workspace lists, track subagents and heartbeats, and reopen closed sessions.",
   "requirements": {
     "paseo": ">=0.18.1"
+  },
+  "translations": {
+    "zh-CN": {
+      "name": "会话管理",
+      "description": "自定义工作区列表，查看子 Agent 和心跳，找回已关闭的会话。"
+    }
   }
 }

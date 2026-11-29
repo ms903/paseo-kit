@@ -1,3 +1,4 @@
+import { contributeArtifacts } from "./client/artifacts/module";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { AccountPopover, AccountsScreen, DraftAccount, QuotaShortcut } from "./client/accounts";
 import { contributeTools, TaskPopover } from "./client/tools";
@@ -103,6 +104,7 @@ export default function contribute(client: PluginClientContext) {
     contributeTools(client),
     client.addSettingsScreen({ id: "accounts", title, icon: "UserRound", Component: AccountsScreen }),
     client.addScreen({ id: "accounts", title, Component: AccountsScreen }),
+    contributeArtifacts(client),
     client.addComposerItem({ id: "account-draft", Component: DraftAccount }),
     client.addSidebarFooterItem({ id: "agy-quotas", title: messages.message("quotaTitle"), Component: QuotaShortcut }),
     client.addCommandCenterItem({

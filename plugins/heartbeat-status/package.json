@@ -1,8 +1,8 @@
 {
   "name": "heartbeat-status",
   "private": true,
-  "version": "0.1.2",
-  "description": "Shows which Paseo agents have an active heartbeat, including heartbeats on descendant agents.",
+  "version": "0.3.0",
+  "description": "Customize workspace lists and show child agent and heartbeat activity.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -16,7 +16,8 @@
     "index.server.ts",
     "client/",
     "server/",
-    "shared/"
+    "shared/",
+    "README.md"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit"
