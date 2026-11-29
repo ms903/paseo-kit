@@ -11,21 +11,21 @@
   },
   "repository": {
     "url": "https://github.com/ms903/paseo-kit",
-    "commit": "2d5939b648348159710def90a0d2f57cf5b88288"
+    "commit": "1ce749b3f250379365b4680834e27f59253cff05"
   },
   "artifact": {
     "kind": "git",
     "remote": "https://github.com/ms903/paseo-kit.git",
-    "commit": "2d5939b648348159710def90a0d2f57cf5b88288",
+    "commit": "1ce749b3f250379365b4680834e27f59253cff05",
     "pluginPath": "plugins/ccusage-stats"
   },
   "media": [
-    "https://raw.githubusercontent.com/ms903/paseo-kit/2d5939b648348159710def90a0d2f57cf5b88288/plugins/ccusage-stats/assets/screenshot.png",
-    "https://raw.githubusercontent.com/ms903/paseo-kit/2d5939b648348159710def90a0d2f57cf5b88288/plugins/ccusage-stats/assets/details.png"
+    "https://raw.githubusercontent.com/ms903/paseo-kit/1ce749b3f250379365b4680834e27f59253cff05/plugins/ccusage-stats/assets/screenshot.png",
+    "https://raw.githubusercontent.com/ms903/paseo-kit/1ce749b3f250379365b4680834e27f59253cff05/plugins/ccusage-stats/assets/details.png"
   ],
-  "submittedAt": "2026-11-28T22:21:28Z",
-  "reviewedAt": "2026-11-28T22:21:28Z",
-  "updatedAt": "2026-11-28T22:21:28Z",
-  "publishedAt": "2026-11-28T22:21:28Z",
-  "readme": "Token usage and cost of your coding agents, including Antigravity\n\nVersion 0.3.0. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/2d5939b648348159710def90a0d2f57cf5b88288/plugins/ccusage-stats)"
+  "submittedAt": "2026-11-29T08:31:59Z",
+  "reviewedAt": "2026-11-29T08:31:59Z",
+  "updatedAt": "2026-11-29T08:31:59Z",
+  "publishedAt": "2026-11-29T08:31:59Z",
+  "readme": "Token usage and cost of your coding agents, including Antigravity\n\nVersion 0.3.1. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/1ce749b3f250379365b4680834e27f59253cff05/plugins/ccusage-stats)"
 }

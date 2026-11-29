@@ -17,18 +17,18 @@
   },
   "repository": {
     "url": "https://github.com/ms903/paseo-kit",
-    "commit": "2d5939b648348159710def90a0d2f57cf5b88288"
+    "commit": "1ce749b3f250379365b4680834e27f59253cff05"
   },
   "artifact": {
     "kind": "git",
     "remote": "https://github.com/ms903/paseo-kit.git",
-    "commit": "2d5939b648348159710def90a0d2f57cf5b88288",
+    "commit": "1ce749b3f250379365b4680834e27f59253cff05",
     "pluginPath": "plugins/antigravity-artifacts"
   },
   "media": [],
-  "submittedAt": "2026-11-28T22:21:27Z",
-  "reviewedAt": "2026-11-28T22:21:27Z",
-  "updatedAt": "2026-11-28T22:21:27Z",
-  "publishedAt": "2026-11-28T22:21:27Z",
-  "readme": "Find and preview artifacts from the current Antigravity agent and its Paseo child agents on a Linux daemon.\n\nVersion 0.2.0. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/2d5939b648348159710def90a0d2f57cf5b88288/plugins/antigravity-artifacts)"
+  "submittedAt": "2026-11-29T08:32:00Z",
+  "reviewedAt": "2026-11-29T08:32:00Z",
+  "updatedAt": "2026-11-29T08:32:00Z",
+  "publishedAt": "2026-11-29T08:32:00Z",
+  "readme": "Find and preview artifacts from the current Antigravity agent and its Paseo child agents on a Linux daemon.\n\nVersion 0.2.1. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/1ce749b3f250379365b4680834e27f59253cff05/plugins/antigravity-artifacts)"
 }
