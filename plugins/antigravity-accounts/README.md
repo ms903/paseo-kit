@@ -20,7 +20,7 @@ Token 统计和用量筛选在独立的 **Token Usage** 插件中。浏览及引
 
 现有账号名称、备注、排序、默认选择和保存的额度会导入。现有会话保留原来的账号关联。迁移的附加账号会提示在 Kit 建立并验证自己的隔离登录，之后才能在新版本打开这些会话。账号目录中的文件可通过设置页回收。Kit 的状态单独保存在 `$PASEO_HOME/plugin-data/antigravity-accounts/kit-state.json`，原账号记录保留以便回退。
 
-附加账号的 Google 登录使用 Ubuntu 的 `bubblewrap` 和本机官方 `agy`，在单独的 profile 里确认文件凭据。打开本次登录的 Google 链接后，可粘贴授权码或浏览器返回的完整 Antigravity 回跳链接。向 Google 交换授权码由 Ubuntu daemon 发起，使用该主机的 DNS 和 daemon 进程的代理环境。登录失败时，设置页会提示已识别的原因。系统登录可在 daemon 的交互终端运行 `agy` 管理。要退出一个附加账号，可在其登录环境运行 `/logout`。
+附加账号的 Google 登录使用 Ubuntu 的 `bubblewrap` 和本机官方 `agy`，在单独的 profile 里确认文件凭据。发起登录后，可点「打开 Google 登录」或「复制登录链接」。完成浏览器授权后，粘贴授权码或完整的 Antigravity 回跳链接。向 Google 交换授权码由 Ubuntu daemon 发起，使用该主机的 DNS 和 daemon 进程的代理环境。登录失败时，设置页会提示已识别的原因。系统登录可在 daemon 的交互终端运行 `agy` 管理。要退出一个附加账号，可在其登录环境运行 `/logout`。
 
 ## 套餐额度
 

@@ -48,13 +48,13 @@ const problems = {
 } as const satisfies Record<QuotaIssue, string>;
 const periods = { "5h": "periodFiveHours", weekly: "periodWeekly", daily: "periodDaily", monthly: "periodMonthly" } as const;
 
-function humanTime(locale: string, until: string) {
+function resetCountdown(until: string | null) {
+  if (!until) return null;
   const minutes = Math.ceil((Date.parse(until) - Date.now()) / 60_000);
-  if (minutes <= 0) return null;
-  const format = new Intl.RelativeTimeFormat(locale, { numeric: "always", style: "short" });
-  if (minutes < 60) return format.format(minutes, "minute");
-  if (minutes < 1440) return format.format(Math.ceil(minutes / 60), "hour");
-  return format.format(Math.ceil(minutes / 1440), "day");
+  if (!Number.isFinite(minutes) || minutes <= 0) return null;
+  if (minutes < 60) return { key: "resetInMinutes", remaining: minutes } as const;
+  if (minutes < 1440) return { key: "resetInHours", remaining: Math.ceil(minutes / 60) } as const;
+  return { key: "resetInDays", remaining: Math.ceil(minutes / 1440) } as const;
 }
 
 export function quotaColor(theme: Theme, fraction: number | null) {
@@ -118,7 +118,7 @@ export function Quotas({ entry, theme, checking = false, model }: {
         <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 12, rowGap: 8 }}>
           {buckets.map((bucket) => {
             const label = periods[bucket.period as keyof typeof periods];
-            const reset = bucket.resetAt && humanTime(locale, bucket.resetAt);
+            const reset = resetCountdown(bucket.resetAt);
             const color = quotaColor(theme, bucket.remaining);
             return <View key={bucket.id} style={{ flexGrow: 1, flexBasis: "43%", minWidth: 100, gap: 5 }}>
               <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 7 }}>
@@ -133,7 +133,9 @@ export function Quotas({ entry, theme, checking = false, model }: {
                 style={{ height: 4, borderRadius: 2, backgroundColor: theme.colors.surface2, overflow: "hidden" }}>
                 {bucket.remaining !== null && <View style={{ height: 4, borderRadius: 2, backgroundColor: color, width: `${bucket.remaining * 100}%` }} />}
               </View>
-              {!!reset && <Text style={{ ...muted, fontSize: 10 }} numberOfLines={1}>{t("resetIn", { remaining: reset })}</Text>}
+              {reset && <Text style={{ ...muted, fontSize: 10 }} numberOfLines={1}>
+                {t(reset.key, { remaining: reset.remaining })}
+              </Text>}
             </View>;
           })}
         </View>
