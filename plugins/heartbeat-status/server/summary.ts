@@ -22,7 +22,7 @@ function blankSummary(agentId: string, agent?: Agent): HeartbeatSummary {
   };
 }
 
-async function listAgents(paseo: Paseo): Promise<Map<string, Agent>> {
+export async function listAgents(paseo: Paseo): Promise<Map<string, Agent>> {
   const agents = new Map<string, Agent>();
   const visited = new Set<string>();
   let cursor: string | null | undefined;
@@ -46,7 +46,7 @@ async function listAgents(paseo: Paseo): Promise<Map<string, Agent>> {
   return agents;
 }
 
-async function readHeartbeatOwners(paseo: Paseo, agents: Agent[]): Promise<Map<string, string | null>> {
+export async function readHeartbeatOwners(paseo: Paseo, agents: Agent[]): Promise<Map<string, string | null>> {
   const owners = new Map<string, string | null>();
   // An advertised count can disappear before the inventory request reaches the host.
   // A failed read proves no item is safe to report for that agent on this pass.
