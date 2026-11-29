@@ -136,19 +136,21 @@
       },
       "repository": {
         "url": "https://github.com/ms903/paseo-kit",
-        "commit": "1ddd1f0cfb886bcf340963f5db1d8dd1e948ef36"
+        "commit": "6d3fe224611f020ff0cc962aaef05158ac6dcf17"
       },
       "artifact": {
         "kind": "git",
         "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "1ddd1f0cfb886bcf340963f5db1d8dd1e948ef36",
+        "commit": "6d3fe224611f020ff0cc962aaef05158ac6dcf17",
         "pluginPath": "plugins/heartbeat-status"
       },
-      "media": [],
-      "submittedAt": "2026-11-29T16:35:32Z",
-      "reviewedAt": "2026-11-29T16:35:32Z",
-      "updatedAt": "2026-11-29T16:35:32Z",
-      "publishedAt": "2026-11-29T16:35:32Z"
+      "media": [
+        "https://raw.githubusercontent.com/ms903/paseo-kit/6d3fe224611f020ff0cc962aaef05158ac6dcf17/plugins/heartbeat-status/preview.png"
+      ],
+      "submittedAt": "2026-11-29T17:07:39Z",
+      "reviewedAt": "2026-11-29T17:07:39Z",
+      "updatedAt": "2026-11-29T17:07:39Z",
+      "publishedAt": "2026-11-29T17:07:39Z"
     },
     {
       "id": "ms903/host-monitor",
@@ -234,5 +236,5 @@
     }
   ],
   "featured": [],
-  "generatedAt": "2026-11-29T16:36:09.000Z"
+  "generatedAt": "2026-11-29T17:07:39.000Z"
 }
