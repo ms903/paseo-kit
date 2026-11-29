@@ -72,25 +72,89 @@ export function compactTool(item: UnknownTool): z.infer<typeof toolCard> | null 
 
 export const recommended = /^(?:\[recommended\]|\(recommended\)|【推荐】|（推荐）)\s*/i;
 export const skipped = "User Skipped";
+export const questionReplyPrefix = "paseo-kit-agy-question-";
+export const questionReplyKind = "kit-agy-question-reply";
 export const answer = defineRpc({
   name: "tools.answer",
   input: z.object({ agentId: entityId, callId: entityId, response: z.string().trim().min(1).max(48_000) }),
   output: z.object({ ok: z.literal(true) }),
 });
+export const questionReply = answer.input.pick({ response: true });
 export const tasks = defineRpc({
   name: "tools.tasks",
   input: z.object({ agentId: entityId }),
   output: z.object({ steps: z.array(step).max(100) }),
 });
 
-export function answerText(questions: Question[], chosen: number[][], extra: string[]) {
-  const lines = questions.map((entry, index) => {
+export function questionOption(raw: string) {
+  const label = raw.replace(recommended, "").trim();
+  return { label: label || raw, recommended: !!label && recommended.test(raw) };
+}
+
+export function questionAnswers(questions: Question[], chosen: number[][], extra: string[]) {
+  return questions.map((entry, index) => {
     const names = [...(chosen[index] ?? [])].sort((a, b) => a - b)
-      .flatMap((choice) => entry.options[choice]?.replace(recommended, "") || []);
+      .flatMap((choice) => entry.options[choice] ? questionOption(entry.options[choice]).label : []);
     const custom = extra[index]?.trim();
     if (!entry.multi) return custom || names[0] || "";
     return [...names, ...(custom ? [custom] : [])].join("; ");
   });
+}
+
+export function answerText(lines: string[]) {
   if (lines.some((line) => !line)) return "";
   return lines.length === 1 ? lines[0] : lines.map((line, index) => `${index + 1}. ${line}`).join("\n");
+}
+
+export type QuestionResult = { state: "closed" | "skipped" } | {
+  state: "answered"; answers: string[]; fallback?: string;
+};
+
+function indexedAnswers(text: string, count: number, marker: RegExp) {
+  const matches = [...text.matchAll(marker)];
+  if (matches[0]?.index !== 0) return null;
+  const replies = Array<string>(count).fill("");
+  const seen = new Set<number>();
+  for (const [offset, match] of matches.entries()) {
+    const index = Number(match[1]) - 1;
+    if (index < 0 || index >= count || seen.has(index)) return null;
+    seen.add(index);
+    replies[index] = text.slice(match.index + match[0].length, matches[offset + 1]?.index).trim();
+  }
+  return replies;
+}
+
+export function isSkippedReply(text: string) {
+  return text.trim().toLowerCase() === skipped.toLowerCase();
+}
+
+function displayAnswer(question: Question, reply: string) {
+  if (isSkippedReply(reply)) return "";
+  const numeric = question.multi ? /^\d+(?:\s*[,，、\s]\s*\d+)*$/ : /^\d+$/;
+  if (numeric.test(reply)) {
+    const labels = reply.split(/[,，、\s]+/).map((digit) => question.options[Number(digit) - 1]);
+    if (labels.every(Boolean)) return labels.map((option) => questionOption(option).label).join("; ");
+  }
+  return questionOption(reply).label;
+}
+
+export function resolveQuestionOutput(questions: Question[], result: string | null): QuestionResult | null {
+  const text = result?.trim();
+  if (!text) return null;
+  const answered = (replies: string[]): QuestionResult => ({
+    state: "answered", answers: replies.map((reply, index) => displayAnswer(questions[index], reply)),
+  });
+  if (isSkippedReply(text)) return { state: "skipped" };
+  const raw = indexedAnswers(text, questions.length, /(?:^|\r?\n)A(\d+):[ \t]*/gi);
+  const replies = raw?.filter(Boolean) ?? [];
+  if (replies.length && replies.every(isSkippedReply)) return { state: "skipped" };
+
+  // agy can echo the entire numbered chat reply as the answer to every question.
+  const repeated = replies.length > 1 && replies.every((reply) => reply === replies[0]);
+  if (questions.length > 1 && (!raw || repeated)) {
+    const numbered = indexedAnswers(repeated ? replies[0] : text, questions.length, /(?:^|\r?\n)(\d+)[.:：)][ \t]+/g);
+    if (numbered?.every(Boolean)) return answered(numbered);
+  }
+  if (raw && replies.length) return answered(raw);
+  return questions.length === 1 ? answered([text]) : { state: "answered", answers: [], fallback: text };
 }
