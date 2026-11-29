@@ -123,7 +123,9 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
     },
     onError: (error) => toast.error(String(error.message)),
   });
-  const copy = (value: string) => void copyText(value).then(() => toast.show(t("copied"), { variant: "success" }), (error) => toast.error(String(error)));
+  const copy = (value: string, confirmation = t("copied")) => void copyText(value).then(
+    () => toast.show(confirmation, { variant: "success" }), (error) => toast.error(String(error)),
+  );
   const saveQuota = (accountId: string) => {
     try {
       mutation.mutate({ action: "quota", accountId, snapshot: quota.parse(JSON.parse(snapshotText)) });
@@ -190,8 +192,12 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
                 </View>
             {pendingLogin?.accountId === account.id && <SettingsCard>
               <View style={{ padding: 12, gap: 9 }}>
-                <Action theme={theme} text={t("openGoogle")} onPress={() => void Linking.openURL(pendingLogin.url)
-                  .catch((error) => toast.error(String(error)))} />
+                <View style={actionRow}>
+                  <Action theme={theme} text={t("openGoogle")} onPress={() => void Linking.openURL(pendingLogin.url)
+                    .catch((error) => toast.error(String(error)))} />
+                  <Action theme={theme} text={t("copyLoginLink")}
+                    onPress={() => copy(pendingLogin.url, t("loginLinkCopied"))} />
+                </View>
                 <TextInput autoCapitalize="none" autoCorrect={false} secureTextEntry value={loginCode} onChangeText={setLoginCode}
                   maxLength={4096} accessibilityLabel={t("loginCode")} placeholder={t("loginCode")} />
                 <View style={actionRow}>
