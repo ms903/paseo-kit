@@ -1,0 +1,220 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import { useAgent, useRpc, useSettings, useTranslation, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
+import { FlatList, Icon, useToast } from "@getpaseo/plugin/client/react-native";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { historySettings } from "../../shared/recovery/settings";
+import { closedAgentsRpc, restoreAgentRpc, type ClosedAgent } from "../../shared/recovery/agents";
+
+import { recoveryText } from "./settings-screen";
+
+const REFRESH_MS = 5_000;
+// How long to wait for a restored agent to show up as running before giving up on opening its tab.
+const OPEN_TIMEOUT_MS = 15_000;
+
+type Navigation = NonNullable<PluginWorkspacePanelProps["navigation"]>;
+
+export function ClosedAgentsPanel(props: PluginWorkspacePanelProps) {
+  return <WorkspaceClosedAgents key={JSON.stringify([props.host.id, props.workspaceId])} {...props} />;
+}
+
+function WorkspaceClosedAgents({ theme, host, layout, workspaceId, navigation }: PluginWorkspacePanelProps) {
+  const { t } = useTranslation(recoveryText);
+  const settings = useSettings(historySettings);
+  const listClosed = useRpc(closedAgentsRpc);
+  const restore = useRpc(restoreAgentRpc);
+  const toast = useToast();
+  const closed = useQuery({
+    queryKey: ["heartbeat-status", "closed-agents", host.id, workspaceId],
+    queryFn: () => listClosed({ workspaceId }),
+    refetchInterval: REFRESH_MS,
+  });
+  const [restoring, setRestoring] = useState<string | null>(null);
+  const [opening, setOpening] = useState<string | null>(null);
+
+  async function reopen(agent: ClosedAgent) {
+    if (restoring || opening) return;
+    setRestoring(agent.id);
+    try {
+      await restore({ workspaceId, agentId: agent.id });
+      setOpening(agent.id);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRestoring(null);
+      void closed.refetch();
+    }
+  }
+
+  const padding = layout.compact ? 12 : 16;
+  const muted = theme.colors.foregroundMuted;
+  const limit = settings.status === "ready" ? Number(settings.values.limit) : 50;
+  const agents = closed.data?.agents.slice(0, limit) ?? [];
+
+  return (
+    <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+      <View style={{ gap: 4, paddingHorizontal: padding, paddingTop: padding, paddingBottom: 8 }}>
+        <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>{t("heading")}</Text>
+        <Text style={{ color: muted, fontSize: 12 }}>
+          {t("description")}
+        </Text>
+      </View>
+      {closed.isError ? (
+        <Empty theme={theme} icon="TriangleAlert" text={String(closed.error)} />
+      ) : !closed.data || settings.status === "loading" ? (
+        <Empty theme={theme} loading text={t("loading")} />
+      ) : agents.length === 0 ? (
+        <Empty theme={theme} icon="ArchiveRestore" text={t("empty")} />
+      ) : (
+        <FlatList
+          data={agents}
+          keyExtractor={(agent) => agent.id}
+          contentContainerStyle={{ paddingBottom: 24 }}
+          renderItem={({ item }) => (
+            <AgentRow
+              theme={theme}
+              compact={layout.compact}
+              agent={item}
+              busy={restoring === item.id || opening === item.id}
+              disabled={restoring !== null || opening !== null}
+              onReopen={() => void reopen(item)}
+            />
+          )}
+        />
+      )}
+      {opening ? (
+        <OpenWhenRunning
+          key={opening}
+          agentId={opening}
+          hostId={host.id}
+          navigation={navigation}
+          onDone={(opened) => {
+            setOpening(null);
+            if (!opened) toast.show(t("restored"), { variant: "success" });
+          }}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * Opens the restored agent's tab once the app sees it running. Opening it while the app still
+ * holds the agent as archived would let the workspace close the tab again right away.
+ */
+function OpenWhenRunning({
+  agentId,
+  hostId,
+  navigation,
+  onDone,
+}: {
+  agentId: string;
+  hostId: string;
+  navigation: Navigation | undefined;
+  onDone(opened: boolean): void;
+}) {
+  const status = useAgent(agentId, (agent) => agent.status);
+  // The parent passes a fresh callback on every render; the timeout must not restart with it.
+  const done = useRef(onDone);
+  done.current = onDone;
+
+  useEffect(() => {
+    const timer = setTimeout(() => done.current(false), OPEN_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!navigation) {
+      done.current(false);
+    } else if (status && status !== "closed") {
+      try {
+        navigation.openAgent({ agentId, serverId: hostId });
+      } catch {
+        done.current(false);
+        return;
+      }
+      done.current(true);
+    }
+  }, [status, navigation, agentId, hostId]);
+  return null;
+}
+
+function AgentRow({
+  theme,
+  compact,
+  agent,
+  busy,
+  disabled,
+  onReopen,
+}: {
+  theme: PluginTheme;
+  compact: boolean;
+  agent: ClosedAgent;
+  busy: boolean;
+  disabled: boolean;
+  onReopen(): void;
+}) {
+  const { t } = useTranslation(recoveryText);
+  const muted = theme.colors.foregroundMuted;
+  const model = agent.model ? `${agent.provider} · ${agent.model}` : agent.provider;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t("openAgent", { name: agent.title ?? t("untitled") })}
+      disabled={busy || disabled}
+      onPress={onReopen}
+      style={(state) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 10,
+        paddingHorizontal: compact ? 12 : 16,
+        paddingVertical: 10,
+        opacity: disabled ? 0.5 : 1,
+        backgroundColor:
+          (state as { hovered?: boolean }).hovered || state.pressed ? theme.colors.surface1 : "transparent",
+      })}
+    >
+      <Icon name="Bot" size={16} color={muted} />
+      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+        <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: 13 }}>
+          {agent.title ?? t("untitled")}
+        </Text>
+        <Text numberOfLines={1} style={{ color: muted, fontSize: 11 }}>
+          {t("closedAt", { time: new Date(agent.archivedAt).toLocaleString() })} · {model}
+        </Text>
+      </View>
+      {busy ? (
+        <ActivityIndicator size="small" color={muted} />
+      ) : (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+            borderRadius: 6,
+            borderWidth: 1,
+            borderColor: theme.colors.border,
+          }}
+        >
+          <Icon name="RotateCcw" size={14} color={theme.colors.foreground} />
+          {compact ? null : <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>{t("open")}</Text>}
+        </View>
+      )}
+    </Pressable>
+  );
+}
+
+function Empty({ theme, text, icon, loading }: { theme: PluginTheme; text: string; icon?: string; loading?: boolean }) {
+  return (
+    <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 32 }}>
+      {loading ? <ActivityIndicator color={theme.colors.foregroundMuted} /> : null}
+      {icon ? <Icon name={icon} size={24} color={theme.colors.foregroundMuted} /> : null}
+      <Text selectable style={{ color: theme.colors.foregroundMuted, textAlign: "center", maxWidth: 360 }}>
+        {text}
+      </Text>
+    </View>
+  );
+}

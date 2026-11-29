@@ -1,3 +1,4 @@
+import { contributeRecovery } from "./client/recovery";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { watchActivity } from "./client/activity-store";
 import { LayoutScreen } from "./client/settings-screen";
@@ -11,6 +12,7 @@ export default function contribute(client: PluginClientContext) {
     client.addWorkspaceRowBadgeItem({ id: "scheduled-heartbeats", title: messages.message("activity"), icon: "Activity", Component: WorkspaceBadge }),
     client.addSidebarView({ id: "workspaces", title: messages.message("title"),
       Component: props => <Sidebar {...props} settings={() => client.openSettings("appearance")} /> }),
+    contributeRecovery(client),
     watchActivity(() => client.rpc(activityRpc, {})),
   ];
   return () => { for (const remove of cleanup) remove(); };

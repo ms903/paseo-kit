@@ -1,14 +1,14 @@
 {
   "id": "heartbeat-status",
   "name": "Workspace Sessions",
-  "description": "Workspace layout, running subagents and scheduled heartbeats.",
+  "description": "Customize workspace lists, track subagents and heartbeats, and reopen closed sessions.",
   "requirements": {
     "paseo": ">=0.18.1"
   },
   "translations": {
     "zh-CN": {
       "name": "会话管理",
-      "description": "调整工作区列表布局，查看运行中的子 Agent 和心跳。"
+      "description": "自定义工作区列表，查看子 Agent 和心跳，找回已关闭的会话。"
     }
   }
 }
