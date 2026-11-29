@@ -6,7 +6,8 @@ export { createTurnSpeedRuntime, type TurnSpeedRuntime, type LiveTurnSpeed } fro
 export function useLiveSpeed({ runtime, agentId, windowSeconds }: {
   runtime?: TurnSpeedRuntime; agentId: string; windowSeconds: number;
 }) {
-  const subscribe = useCallback((listener: () => void) => runtime?.watch(agentId, listener) ?? (() => {}), [runtime, agentId]);
+  const subscribe = useCallback((listener: () => void) => runtime?.watch(agentId, listener, windowSeconds) ?? (() => {}),
+    [runtime, agentId, windowSeconds]);
   const version = useCallback(() => runtime?.version() ?? 0, [runtime]);
   useSyncExternalStore(subscribe, version, version);
   return runtime?.read(agentId, windowSeconds) ?? null;

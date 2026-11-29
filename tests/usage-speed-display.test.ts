@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formatRate, groupTurnSpeeds, hasMeasuredSpeed } from "../plugins/ccusage-stats/client/speed-format";
+import { formatRate, groupTurnSpeeds, hasMeasuredSpeed, recentSpeedReference } from "../plugins/ccusage-stats/client/speed-format";
+import { sampleTrend } from "../plugins/ccusage-stats/client/turn-speed/trend";
 import { CCUSAGE_SETTINGS } from "../plugins/ccusage-stats/shared/settings";
 import type { SessionSpeedSample } from "../plugins/ccusage-stats/shared/speed";
 
@@ -23,6 +24,36 @@ test("keeps absent and unusable measurements out of numeric displays", () => {
   assert.equal(formatRate(0.025, "en-US"), "<0.1");
   assert.equal(formatRate(12.64, "en-US"), "12.6");
   assert.equal(formatRate(12.64, "de"), "12,6");
+});
+
+test("uses up to three comparable measured turns for a time-weighted speed reference", () => {
+  const at = Date.parse("2026-11-28T00:00:00.000Z");
+  const reference = groupTurnSpeeds([
+    { ...sample("active", "decode", 300), durationMs: 1_000 },
+    { ...sample("guess", "decode", 100), approximate: true, durationMs: 1_000 },
+    { ...sample("one", "decode", 50), durationMs: 1_000 },
+    { ...sample("two", "decode", 40), durationMs: 2_000 },
+    { ...sample("two", "whole-turn", 3), durationMs: 10_000 },
+    { ...sample("three", "decode", 10), durationMs: 1_000 },
+    { ...sample("four", "decode", 100), durationMs: 1_000 },
+    { ...sample("old", "response", 200), measuredAt: "2026-11-27T23:49:00.000Z", durationMs: 1_000 },
+  ]);
+  assert.deepEqual(recentSpeedReference(reference, at, "active"), { basis: "decode", rate: 35 });
+  assert.equal(recentSpeedReference(reference, at + 11 * 60_000, "active"), null);
+  assert.deepEqual(recentSpeedReference([[sample("recorded", "response", 36)]], at), { basis: "response", rate: 36 });
+});
+
+test("samples a bounded speed trend without filling unobserved or paused seconds", () => {
+  const start = sampleTrend(undefined, 100, 40);
+  assert.equal(sampleTrend(start, 100, 50), start);
+  const afterWait = sampleTrend(start, 103, null);
+  assert.deepEqual(afterWait?.points, [40, null, null, null]);
+  const newer = sampleTrend(afterWait, 159, 30);
+  assert.equal(newer?.points.length, 60);
+  assert.deepEqual(newer?.points.filter((point) => point !== null), [40, 30]);
+  assert.deepEqual(sampleTrend(newer, 160, 20)?.points.filter((point) => point !== null), [30, 20]);
+  assert.equal(sampleTrend(newer, 219, null), undefined);
+  assert.deepEqual(sampleTrend(newer, 99, 25)?.points, [25]);
 });
 
 test("existing display preferences pick the live basis and preserve the user's window", () => {

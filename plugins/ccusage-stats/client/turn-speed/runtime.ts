@@ -6,6 +6,7 @@ import { DEFAULT_MAX_TOK_PER_SEC, type MeterState, type TurnSummary } from "./me
 import { observeAgent, type AgentInfo } from "./observe";
 import { createAgentSpeedStore, type AgentSpeedStore } from "./store";
 import { summarizeTeam, type TeamMemberView, type TeamView } from "./team";
+import { sampleTrend, type SpeedTrend } from "./trend";
 
 export interface LiveTurnSpeed {
   phase: MeterState["phase"];
@@ -15,6 +16,7 @@ export interface LiveTurnSpeed {
   model: string | null;
   charsPerToken: number;
   liveTokPerSec: number | null;
+  trend: readonly (number | null)[];
   summary: TurnSummary;
   team: TeamView | null;
 }
@@ -24,6 +26,7 @@ interface Attachment {
   stream?: ReturnType<typeof observeAgent>;
   unsubscribe: () => void;
   settleTimer?: ReturnType<typeof setTimeout>;
+  trend?: SpeedTrend;
 }
 
 /** Scoped to one ccusage installation. The token pill's existing agent list supplies topology. */
@@ -31,7 +34,7 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
   const calibration = createCalibration(client);
   const book = new Map<string, AgentInfo>();
   const attachments = new Map<string, Attachment>();
-  const watchers = new Map<string, Set<() => void>>();
+  const watchers = new Map<string, { listeners: Set<() => void>; windowSeconds: number }>();
   const parents = new Map<string, string>();
   const unavailable = new Set<string>();
   const toolParents = new Map<string, string>();
@@ -53,7 +56,7 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
     redraw = setTimeout(() => {
       redraw = undefined;
       revision++;
-      for (const set of watchers.values()) for (const fn of set) fn();
+      for (const { listeners } of watchers.values()) for (const fn of listeners) fn();
     }, 100);
   }
   function members(id: string) {
@@ -88,6 +91,22 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
       visited.add(id);
     }
     return false;
+  }
+  function sampleTrends() {
+    const second = Math.floor(Date.now() / 1_000);
+    let changed = false;
+    for (const id of roots) {
+      const entry = attachments.get(id);
+      const viewer = watchers.get(id);
+      if (!entry || !viewer || entry.trend?.second === second) continue;
+      const rate = entry.store.liveTokPerSec(viewer.windowSeconds, DEFAULT_MAX_TOK_PER_SEC);
+      const trend = sampleTrend(entry.trend, second, rate);
+      if (trend !== entry.trend) {
+        entry.trend = trend;
+        changed = true;
+      }
+    }
+    return changed;
   }
   function record(agentId: string, store: AgentSpeedStore) {
     const { turnId, endedAt, phase, provisional } = store.state;
@@ -244,11 +263,14 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
       unavailable.clear();
       if (watchers.size) sync();
     },
-    watch(id: string, fn: () => void) {
+    watch(id: string, fn: () => void, windowSeconds = 5) {
       if (disposed || !id) return () => {};
-      const listeners = watchers.get(id) ?? new Set();
-      listeners.add(fn);
-      watchers.set(id, listeners);
+      const viewer = watchers.get(id) ?? { listeners: new Set<() => void>(), windowSeconds };
+      const entry = attachments.get(id);
+      if (entry && viewer.windowSeconds !== windowSeconds) entry.trend = undefined;
+      viewer.listeners.add(fn);
+      viewer.windowSeconds = windowSeconds;
+      watchers.set(id, viewer);
       calibration.load();
       sync();
       clock ??= setInterval(() => {
@@ -258,11 +280,11 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
           const focused = watchedRoots();
           if (focused.size !== roots.size || [...focused].some(id => !roots.has(id))) sync();
         }
-        if ([...attachments.values()].some(entry => entry.store.isRunning())) notify();
+        if (sampleTrends() || [...attachments.values()].some(entry => entry.store.isRunning())) notify();
       }, 500);
       return () => {
-        listeners.delete(fn);
-        if (!listeners.size) { watchers.delete(id); unavailable.delete(id); }
+        viewer.listeners.delete(fn);
+        if (!viewer.listeners.size) { watchers.delete(id); unavailable.delete(id); }
         // React can transfer a visible pill to its popover in one commit. Let the new
         // observer attach before closing a live timeline and losing its current turn.
         queueMicrotask(() => {
@@ -294,6 +316,7 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
         phase: store.state.phase, turnId: store.state.turnId, state: store.state, model: store.model, provider: store.provider,
         charsPerToken: calibration.effective(store.model), summary,
         liveTokPerSec: store.liveTokPerSec(windowSeconds, DEFAULT_MAX_TOK_PER_SEC),
+        trend: entry.trend?.points ?? [],
         team: team.members.length || team.running ? team : null,
       };
     },

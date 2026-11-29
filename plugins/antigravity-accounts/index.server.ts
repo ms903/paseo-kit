@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { LoginSessions } from "./server/login";
 import type { PluginServerContext, PluginHandlerContext } from "@getpaseo/plugin/server";
 import { ACCOUNT, assigned, cancelLogin, CREATED_MODEL, display, edit, finishLogin, isAgy, LEGACY_RUNTIME, list, login,
@@ -6,7 +7,7 @@ import { ACCOUNT, assigned, cancelLogin, CREATED_MODEL, display, edit, finishLog
 import { modelCatalog, orchestratorEdit } from "./shared/orchestrator";
 import { Attribution, conversation } from "./server/attribution";
 import { Orchestrator } from "./server/orchestrator";
-import { answer, compactTool, questionOf, tasks } from "./shared/tools";
+import { answer, compactTool, questionOf, questionReplyPrefix, tasks } from "./shared/tools";
 import { AccountStore, sessionChoice } from "./server/accounts";
 import { paths, Profiles, recoverFiles } from "./server/profiles";
 import { quotaSource } from "./server/quota";
@@ -241,7 +242,7 @@ export default function contribute(server: PluginServerContext) {
       break;
     }
     if (!pending) throw new Error("This question is no longer waiting for a reply.");
-    await ref.send(response, { activeTurnBehavior: "steer" });
+    await ref.send(response, { activeTurnBehavior: "steer", messageId: questionReplyPrefix + randomUUID() });
     answered.set(key, true);
     if (answered.size > 1000) answered.delete(answered.keys().next().value!);
     return { ok: true as const };
