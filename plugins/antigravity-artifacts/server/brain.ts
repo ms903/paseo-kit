@@ -1,11 +1,12 @@
 import { constants as fs } from "node:fs";
 import { lstat, open, opendir, type FileHandle } from "node:fs/promises";
 import path from "node:path";
+import { z } from "zod";
 import { artifactPath, isArtifactSegment, MAX_DEPTH, uuid, type Artifact } from "../shared/artifacts";
 
 const DIR = fs.O_RDONLY | fs.O_DIRECTORY | fs.O_NOFOLLOW;
 const FILE = fs.O_RDONLY | fs.O_NOFOLLOW | fs.O_NONBLOCK;
-const MAX_TEXT_BYTES = 128 * 1024;
+const MAX_TEXT_BYTES = 256 * 1024;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const imageMimes: ReadonlyMap<string, string> = new Map([
   [".png", "image/png"], [".jpg", "image/jpeg"], [".jpeg", "image/jpeg"], [".webp", "image/webp"], [".gif", "image/gif"],
@@ -134,6 +135,29 @@ export async function previewArtifact(brain: string, conversationId: string, rel
   });
 }
 
+const swarmMember = z.object({ conversationId: uuid.optional(), conversation_id: uuid.optional(), name: z.string().optional() });
+const swarmOutput = z.record(z.string(), z.unknown());
+
+function addedWorkers(content: string): Array<[string, string | null]> {
+  const json = content.match(/[\[{][\s\S]*[\]}]/)?.[0];
+  if (!json) return [];
+  try {
+    const value: unknown = JSON.parse(json);
+    const record = swarmOutput.safeParse(value).data;
+    const candidates = Array.isArray(value) ? value : [value, ...["added", "workers", "members", "spawned"].flatMap((key) => {
+      const group = record?.[key];
+      return Array.isArray(group) ? group : Object.values(swarmOutput.safeParse(group).data ?? {});
+    })];
+    return candidates.flatMap((candidate) => {
+      const member = swarmMember.safeParse(candidate).data;
+      const id = member?.conversationId ?? member?.conversation_id;
+      return id ? [[id, member?.name?.trim().slice(0, 150) || null] as [string, string | null]] : [];
+    }).slice(0, 32);
+  } catch {
+    return [];
+  }
+}
+
 /** Find actual descendants declared by AGY, using only the parent's bounded local transcript. */
 export async function providerChildren(brain: string, rootId: string) {
   const found = new Map<string, string | null>();
@@ -158,7 +182,7 @@ export async function providerChildren(brain: string, rootId: string) {
       return [];
     });
     const children: string[] = [];
-    let calls: Array<{ name?: string; args?: { Role?: unknown } }> = [];
+    let calls: Array<{ name?: string; args?: { Role?: unknown; action?: unknown; Action?: unknown } }> = [];
     for (const line of rows) {
       let record;
       try { record = JSON.parse(line); } catch { continue; }
@@ -166,13 +190,21 @@ export async function providerChildren(brain: string, rootId: string) {
       if (record.type === "PLANNER_RESPONSE") calls = Array.isArray(record.tool_calls) ? record.tool_calls.slice(0, 64) : [];
       if (record.type !== "GENERIC") continue;
       const call = calls.shift();
-      if (call?.name !== "invoke_subagent" || typeof record.content !== "string") continue;
-      const match = /Created the following subagent:[\s\S]*?"conversationId"\s*:\s*"([\da-f-]{36})"/i.exec(record.content);
-      const child = uuid.safeParse(match?.[1]).data;
-      if (!child || seen.has(child) || found.size >= 32) continue;
-      seen.add(child);
-      found.set(child, typeof call.args?.Role === "string" ? call.args.Role.slice(0, 150) : null);
-      children.push(child);
+      if (typeof record.content !== "string") continue;
+      const spawned: Array<[string, string | null]> = [];
+      if (call?.name === "invoke_subagent") {
+        const match = /Created the following subagent:[\s\S]*?"conversationId"\s*:\s*"([\da-f-]{36})"/i.exec(record.content);
+        const child = uuid.safeParse(match?.[1]).data;
+        if (child) spawned.push([child, typeof call.args?.Role === "string" ? call.args.Role.slice(0, 150) : null]);
+      } else if (call?.name === "swarm" && (call.args?.action ?? call.args?.Action) === "add") {
+        spawned.push(...addedWorkers(record.content));
+      }
+      for (const [child, role] of spawned) {
+        if (seen.has(child) || found.size >= 32) continue;
+        seen.add(child);
+        found.set(child, role);
+        children.push(child);
+      }
     }
     for (const child of children) await visit(child, depth + 1);
   }

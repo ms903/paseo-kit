@@ -10,7 +10,7 @@ paseo plugin install git:ms903/paseo-kit:plugins/antigravity-artifacts
 
 产物来自 daemon 用户的 `~/.gemini/antigravity-cli/brain`。如果 daemon 使用 `GEMINI_DIR`，插件从对应目录读取。面板支持当前会话、同一工作区的 Paseo 子代理和 AGY 内部子代理。输入框的附件菜单可搜索其他近期 Antigravity 会话的文本产物。
 
-文本按原文展示，上限 128 KB。图片预览上限 2 MB。可复制大型图片、文档、音视频的路径，在 Paseo 文件预览中打开，或交给现有的 Media Studio 和文件下载功能处理。
+Markdown 可渲染预览。文本预览上限 256 KiB，并支持复制正文。图片预览上限 2 MB。可以按当前 Agent、子 Agent 或已关联的 swarm worker 筛选。可复制大型图片、文档、音视频的路径，在 Paseo 文件预览中打开。
 
 在 Kit 的 **Antigravity 账号** 中管理账号选择和额度。
 

@@ -13,7 +13,7 @@ ms903 maintains this collection against **Paseo 0.18.1**. Plugins installed thro
 | [paseo-latex-companion](plugins/paseo-latex-companion) | Render inline, display and table formulas on web and desktop alongside official Better Paseo with its Markdown renderer enabled. |
 | [host-monitor](plugins/host-monitor) | Read CPU, memory, disk, network and available GPU metrics for the selected host. |
 | [ccusage-stats](plugins/ccusage-stats) | Filter token and cost trends, an activity calendar and model breakdowns by agent source. See output speed in each session. Installation runs npm on the daemon host. |
-| [antigravity-accounts](plugins/antigravity-accounts) | Accounts, quota snapshots, interactive questions, tasks, and Orchestrator | Ubuntu daemon, Paseo 0.18.1 or later |
+| [antigravity-accounts](plugins/antigravity-accounts) | Accounts, live quota, account routing, interactive questions, tasks, and Orchestrator | Ubuntu daemon, Paseo 0.18.1 or later |
 | [antigravity-artifacts](plugins/antigravity-artifacts) | Preview artifacts from the current Antigravity conversation and its Paseo child agents. Requires a Linux daemon and Paseo 0.18.1 or later. |
 
 ## Install and update

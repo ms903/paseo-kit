@@ -6,8 +6,8 @@ const model = z.string().trim().max(160).regex(/^[a-z0-9][a-z0-9._:/+*-]*$/i).nu
 export const roleChoice = z.object({ planner: model, executor: model });
 export const orchestratorEdit = defineRpc({
   name: "orchestrator.edit",
-  input: z.object({ accountId: accountId.optional(), choice: roleChoice.partial().optional() }),
-  output: roleChoice,
+  input: z.object({ accountId: accountId.optional(), choice: roleChoice.partial().optional(), inherit: z.boolean().optional() }),
+  output: roleChoice.extend({ inherited: z.boolean().optional() }),
 });
 
 export const modelCatalog = defineRpc({

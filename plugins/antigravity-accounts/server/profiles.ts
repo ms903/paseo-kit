@@ -1,13 +1,17 @@
-import { access, lstat, mkdir, open, readdir, readlink, realpath, stat, symlink } from "node:fs/promises";
+import { access, lstat, mkdir, open, readdir, readlink, realpath, stat, symlink, unlink } from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { LAUNCH_HOME, profileId } from "../shared/accounts";
-import { missing, privateDirectory } from "./files";
+import { z } from "zod";
+import { LAUNCH_HOME, profileId, SYSTEM } from "../shared/accounts";
+import { missing, privateDirectory, readObject } from "./files";
 
 const agySubdir = "antigravity-cli";
 const tokens = new Set(["antigravity-oauth-token", "oauth-token.json", "oauth_token.json", "oauth-tokens.json", "oauth_creds.json", "token.json"]);
 const sharedData = ["conversations", "brain", "implicit"];
+const daemonCommand = z.object({
+  agents: z.object({ providers: z.object({ antigravity: z.object({ command: z.array(z.string()).min(1) }) }) }),
+});
 
 export function paths(paseoHome = process.env.PASEO_HOME || join(homedir(), ".paseo"),
   sharedGemini = process.env.GEMINI_DIR || join(homedir(), ".gemini")) {
@@ -22,11 +26,11 @@ export class Profiles {
   }
 
   /** Inspect only metadata of known, private credential files in the isolated home. */
-  async signInFiles(id: string): Promise<Set<string>> {
+  private async credentials(id: string) {
     const home = this.home(id);
     const gemini = join(home, ".gemini");
     const cli = join(gemini, agySubdir);
-    const files = new Set<string>();
+    const files = new Map<string, string>();
     try {
       for (const dir of [join(this.data, "profiles"), dirname(home), home, gemini, cli]) {
         const stat = await lstat(dir);
@@ -41,7 +45,7 @@ export class Profiles {
           });
           if (stat?.isFile() && stat.uid === process.getuid?.() && stat.nlink === 1 &&
               (stat.mode & 0o077) === 0 && stat.size > 0) {
-            files.add(`${file}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`);
+            files.set(file, `${file}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`);
           }
         }
       }
@@ -51,8 +55,18 @@ export class Profiles {
     return files;
   }
 
+  async signInFiles(id: string): Promise<Set<string>> {
+    return new Set((await this.credentials(id)).values());
+  }
+
   async ready(id: string): Promise<boolean> {
-    return (await this.signInFiles(id)).size > 0;
+    return (await this.credentials(id)).size > 0;
+  }
+
+  async signOut(id: string) {
+    for (const file of (await this.credentials(id)).keys()) {
+      await unlink(file).catch((error: unknown) => { if (!missing(error)) throw error; });
+    }
   }
 
   environment(id: string): Record<string, string> {
@@ -79,6 +93,13 @@ export class Profiles {
 
   async canPrepare() {
     return process.platform === "linux" && await access("/usr/bin/bwrap", constants.X_OK).then(() => true, () => false);
+  }
+
+  async agyCommand() {
+    const config = await readObject(join(this.data, "..", "..", "config.json")).catch(() => null);
+    const command = daemonCommand.safeParse(config).data?.agents.providers.antigravity.command ?? ["agy", "acp"];
+    const acp = command.indexOf("acp");
+    return acp > 0 ? command.slice(0, acp) : command;
   }
 
   async prepareLogin(id: string, args: string[] = []) {
@@ -119,19 +140,21 @@ export class Profiles {
     ];
     for (const [name, value] of Object.entries(this.environment(id))) launcher.push("--setenv", name, value);
     // Keep newly created credentials private even when the daemon runs with umask 022.
-    return launcher.concat("--", "/bin/sh", "-c", 'umask 077; exec "$@"', "agy-login",
-      "agy", ...args, "--gemini-dir", join(home, ".gemini"));
+    // agy accepts --gemini-dir on its ACP command. Print mode and models use the isolated HOME.
+    const scoped = args[0] === "acp" ? [...args, "--gemini-dir", join(home, ".gemini")] : args;
+    return launcher.concat("--", "/bin/sh", "-c", 'umask 077; exec "$@"', "agy-profile",
+      ...await this.agyCommand(), ...scoped);
   }
 
   async loginCommand(id: string) {
-    const args = await this.prepareLogin(id);
+    const args = id === SYSTEM ? await this.agyCommand() : await this.prepareLogin(id);
     // The shell expands only arguments individually quoted for the daemon's terminal.
     return args.map((arg) => "'" + arg.replaceAll("'", "'\\''") + "'").join(" ");
   }
 }
 
 /** Copy saved workspace files from a profile without reading its login or following old home links. */
-export async function recoverFiles(profiles: Profiles, id: string): Promise<{ folder: string | null; items: string[] }> {
+export async function recoverFiles(profiles: Profiles, id: string, preview = false): Promise<{ folder: string | null; items: string[] }> {
   const { createWriteStream } = await import("node:fs");
   const { mkdtemp } = await import("node:fs/promises");
   const { pipeline } = await import("node:stream/promises");
@@ -167,7 +190,7 @@ export async function recoverFiles(profiles: Profiles, id: string): Promise<{ fo
   await privateDirectory(dirname(current));
   await collect(current, "", "kit-profile", 0);
   await collect(legacy, "", "previous-profile", 0);
-  if (!targets.length) return { folder: null, items: [] };
+  if (preview || !targets.length) return { folder: null, items: targets.map(({ path }) => path) };
   if (targets.reduce((total, entry) => total + entry.size, 0) > 256 * 1024 * 1024) {
     throw new Error("The saved files exceed the 256 MB recovery limit.");
   }

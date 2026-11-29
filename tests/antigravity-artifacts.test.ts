@@ -10,11 +10,18 @@ test("artifact RPCs list only the current Antigravity session and verified child
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-artifacts-test-"));
   t.after(async () => rm(root, { force: true, recursive: true }));
   const brain = path.join(root, "brain");
-  const ids = [0, 1, 2, 3].map((n) => `cc68c2da-8dda-47b2-8c6b-07d543415ba${n}`);
-  const [current, child, neighbor, otherWorkspace] = ids;
+  const ids = [0, 1, 2, 3, 4].map((n) => `cc68c2da-8dda-47b2-8c6b-07d543415ba${n}`);
+  const [current, child, neighbor, otherWorkspace, worker] = ids;
   await Promise.all(ids.map((id) => mkdir(path.join(brain, id, "reports"), { recursive: true })));
   await Promise.all(ids.map((id) => writeFile(path.join(brain, id, "reports", "result.md"), `Report for ${id}`)));
-  await writeFile(path.join(brain, current, "notes.txt"), "x".repeat(128 * 1024 - 1) + "汉字");
+  await writeFile(path.join(brain, current, "notes.txt"), "x".repeat(256 * 1024 - 1) + "汉字");
+  const logs = path.join(brain, current, ".system_generated", "logs");
+  await mkdir(logs, { recursive: true });
+  await writeFile(path.join(logs, "transcript.jsonl"), [
+    { type: "PLANNER_RESPONSE", tool_calls: [{ name: "swarm", args: { action: "add" } }, { name: "swarm", args: { action: "status" } }] },
+    { type: "GENERIC", content: JSON.stringify({ added: [{ conversation_id: worker, name: "Fixture worker" }] }) },
+    { type: "GENERIC", content: JSON.stringify({ members: [{ conversation_id: neighbor, name: "Unrelated" }] }) },
+  ].map((row) => JSON.stringify(row)).join("\n"));
   await writeFile(path.join(brain, current, "plot.png"), Buffer.alloc(2 * 1024 * 1024 + 1));
   await writeFile(path.join(brain, current, "report.metadata.json"), "{}");
   await symlink(path.join(brain, neighbor, "reports", "result.md"), path.join(brain, current, "linked.md"));
@@ -53,15 +60,19 @@ test("artifact RPCs list only the current Antigravity session and verified child
   const listing = await list(scope) as { status: string; items: { ownerAgentId: string; path: string }[] };
   assert.equal(listing.status, "ready");
   assert.deepEqual(listing.items.map(({ ownerAgentId, path }) => `${ownerAgentId}/${path}`).sort(), [
-    "child/reports/result.md", "main/notes.txt", "main/plot.png", "main/reports/result.md",
+    "child/reports/result.md", "main/notes.txt", "main/plot.png", "main/reports/result.md", "main/reports/result.md",
   ]);
   assert.deepEqual(await list({ ...scope, workspaceId: "elsewhere" }), { status: "unavailable" });
   const preview = await read("child", child, "reports/result.md");
   assert.deepEqual(preview, { kind: "text", truncated: false, absolutePath: path.join(brain, child, "reports", "result.md"), text: `Report for ${child}` });
+  assert.deepEqual(await read("main", worker, "reports/result.md"), {
+    kind: "text", truncated: false, absolutePath: path.join(brain, worker, "reports", "result.md"), text: `Report for ${worker}`,
+  });
+  await assert.rejects(read("main", neighbor, "reports/result.md"), /outside/);
   assert.deepEqual(await read("main", current, "plot.png"), { kind: "tooLarge", absolutePath: path.join(brain, current, "plot.png") });
   const text = await read("main", current, "notes.txt") as { text: string; truncated: boolean };
   assert.equal(text.truncated, true);
-  assert.equal(text.text, "x".repeat(128 * 1024 - 1));
+  assert.equal(text.text, "x".repeat(256 * 1024 - 1));
   for (const relative of ["linked.md", "hardlinked.md", "linked-reports/result.md", "../result.md", "report.metadata.json"]) {
     await assert.rejects(read("main", current, relative), /Artifact is unavailable/);
   }

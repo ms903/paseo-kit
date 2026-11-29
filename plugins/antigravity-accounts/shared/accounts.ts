@@ -1,11 +1,14 @@
 import { defineRpc, defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
+import { cooldown, defaultRouting, routingSettings } from "./routing";
 
 export const SYSTEM = "default";
 export const ACCOUNT = "antigravity-accounts.account";
 export const PENDING = "antigravity-accounts.pendingAccount";
 export const LEGACY_RUNTIME = "antigravity-accounts.runtimeAccount";
 export const LAUNCH_HOME = "PASEO_KIT_AGY_HOME";
+export const MANUAL_ACCOUNT = "antigravity-accounts.manual";
+export const CREATED_MODEL = "antigravity-accounts.createdModel";
 export const profileId = z.string().regex(/^a[0-9a-f]{8,24}$/);
 export const accountId = z.union([z.literal(SYSTEM), profileId]);
 export const label = z.string().trim().min(1).max(40);
@@ -25,8 +28,11 @@ export const quota = z.object({
   observedAt: z.iso.datetime({ offset: true }),
   plan: z.string().max(100).nullable(),
   windows: z.array(quotaWindow).max(64),
+  source: z.enum(["agy", "snapshot"]).optional(),
 });
 export type Quota = z.infer<typeof quota>;
+export const quotaIssue = z.enum(["sign-in", "agy-unavailable", "no-quota", "network", "timeout", "error"]);
+export type QuotaIssue = z.infer<typeof quotaIssue>;
 
 export const account = z.object({
   id: accountId,
@@ -34,12 +40,17 @@ export const account = z.object({
   note,
   availability: z.enum(["system", "ready", "sign-in", "unverified"]),
   quota: quota.nullable(),
+  quotaIssue: quotaIssue.optional(),
+  manualOnly: z.boolean().default(false),
+  models: z.array(z.string()).optional(),
+  cooldowns: z.array(cooldown).optional(),
 });
 
 export const accounts = z.object({
   entries: z.array(account),
   defaultId: z.union([accountId, z.literal("auto")]),
   canPrepareLogin: z.boolean(),
+  routing: routingSettings.default(defaultRouting),
 });
 
 export const display = defineSettings({
@@ -51,6 +62,12 @@ export const list = defineRpc({ name: "accounts.list", input: z.object({}), outp
 const scope = z.object({ accountId });
 const done = z.object({ ok: z.literal(true) });
 
+export const refreshQuotas = defineRpc({
+  name: "accounts.refresh-quotas",
+  input: z.object({ accountId: accountId.optional(), force: z.boolean().optional() }),
+  output: accounts,
+});
+
 export const edit = defineRpc({
   name: "accounts.edit",
   input: z.discriminatedUnion("action", [
@@ -59,6 +76,8 @@ export const edit = defineRpc({
     scope.extend({ action: z.literal("move"), by: z.union([z.literal(-1), z.literal(1)]) }),
     z.object({ action: z.literal("default"), accountId: accounts.shape.defaultId }),
     scope.extend({ action: z.literal("quota"), snapshot: quota.nullable() }),
+    scope.extend({ action: z.literal("manual"), enabled: z.boolean() }),
+    z.object({ action: z.literal("routing"), options: routingSettings.partial() }),
     scope.extend({ action: z.literal("remove") }),
   ]),
   output: accounts,
@@ -70,7 +89,7 @@ export const login = defineRpc({
 
 export const sessionAccount = defineRpc({
   name: "accounts.session", input: z.object({ agentId: entityId }),
-  output: z.object({ effective: accountId, next: accountId.nullable() }),
+  output: z.object({ effective: accountId, next: accountId.nullable(), model: z.string().nullish(), busy: z.boolean().optional() }),
 });
 
 export const sessionSwitch = defineRpc({
@@ -93,7 +112,7 @@ export const migrate = defineRpc({
 
 export const recover = defineRpc({
   name: "accounts.recover",
-  input: z.object({ accountId: profileId }),
+  input: z.object({ accountId: profileId, preview: z.boolean().optional() }),
   output: z.object({ folder: z.string().nullable(), items: z.array(z.string()) }),
 });
 
@@ -118,3 +137,9 @@ export const finishLogin = defineRpc({
 export const cancelLogin = defineRpc({
   name: "accounts.login-cancel", input: z.object({ id: z.uuid() }), output: done,
 });
+
+export const signOut = defineRpc({
+  name: "accounts.sign-out", input: z.object({ accountId: profileId }), output: accounts,
+});
+
+export const resumeAccount = defineRpc({ name: "accounts.resume", input: scope, output: accounts });

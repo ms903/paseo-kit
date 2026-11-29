@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useRpc, useTranslation, type PluginButtonContentProps, type PluginClientContext,
@@ -8,6 +8,7 @@ import type { z } from "zod";
 import { answer, answerText, compactTool, questionCard, questionKind, questionOf, recommended, skipped,
   tasks, toolCard, toolKind, type Step } from "../shared/tools";
 import { messages } from "./messages";
+import { routingNote, routingNoteKind } from "../shared/routing";
 
 type Theme = PluginHostProps["theme"];
 const choices = { flexDirection: "row", flexWrap: "wrap", gap: 8 } as const;
@@ -127,15 +128,20 @@ function ToolCard({ theme, item }: PluginTimelineItemProps<z.infer<typeof toolCa
   </View>;
 }
 
-export function TaskPopover(props: PluginButtonContentProps) {
+export function TaskPopover(props: PluginButtonContentProps & { report(done: number, total: number): void }) {
   if (props.context !== "agent") return null;
   return <TaskSnapshot {...props} />;
 }
 
-function TaskSnapshot({ theme, agentId, host }: PluginHostProps & { agentId: string }) {
+function TaskSnapshot({ theme, agentId, host, report }: PluginHostProps & { agentId: string; report(done: number, total: number): void }) {
   const { t } = useTranslation(messages);
   const read = useRpc(tasks);
-  const result = useQuery({ queryKey: ["kit-agy-tasks", host.id, agentId], queryFn: () => read({ agentId }), staleTime: 0 });
+  const result = useQuery({ queryKey: ["kit-agy-tasks", host.id, agentId], queryFn: () => read({ agentId }),
+    staleTime: 1_000, refetchInterval: 4_000 });
+  const entries = result.data?.steps;
+  useEffect(() => {
+    if (entries) report(entries.filter(({ status }) => status === "done").length, entries.length);
+  }, [entries, report]);
   if (result.data?.steps.length) return <StepList entries={result.data.steps} theme={theme} />;
   return <Text style={{ color: theme.colors.foregroundMuted, padding: 8 }}>
     {result.error?.message ?? (result.isPending ? t("loading") : t("noTasks"))}
@@ -171,6 +177,18 @@ export function contributeTools(client: PluginClientContext) {
         void composer.focus();
       }} /> }),
     client.addTimelineRenderer({ kind: toolKind, version: 1, schema: toolCard, Component: ToolCard }),
+    client.addTimelineRenderer({ kind: routingNoteKind, version: 1, schema: routingNote, Component: ({ theme, item }) => {
+      const { t } = useTranslation(messages);
+      const data = item.data;
+      const reasons = { quota: "routeQuota", auth: "routeAuth", transient: "routeTransient", "low-quota": "routeLow" } as const;
+      return <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 4 }}>
+        <Icon name="RefreshCw" size={13} color={theme.colors.accent} />
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, flex: 1 }}>
+          {data.action === "retry" ? t("retried", { attempt: data.attempt, account: data.from }) :
+            t("routed", { from: data.from, to: data.to })} · {t(reasons[data.reason])}
+        </Text>
+      </View>;
+    } }),
   ];
   return () => stop.forEach((off) => off());
 }

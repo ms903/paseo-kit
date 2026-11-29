@@ -13,7 +13,7 @@
 | [paseo-latex-companion](plugins/paseo-latex-companion) | 在 Better Paseo 接管的 Markdown 正文及表格中排版公式 | 网页或桌面端，同时启用官方 Better Paseo 及其 Markdown 设置 |
 | [host-monitor](plugins/host-monitor) | 在侧边栏查看所选主机的 CPU、内存、磁盘、网络和 GPU 指标 | GPU 指标取决于主机硬件及驱动 |
 | [ccusage-stats](plugins/ccusage-stats) | 按 Agent 来源查看 token 和估算费用趋势、用量日历、模型分布与会话输出速度 | daemon 使用 npm 安装锁定的 ccusage 运行时依赖 |
-| [antigravity-accounts](plugins/antigravity-accounts) | 多账号、额度快照、交互提问、任务和 Orchestrator | Ubuntu daemon，Paseo 0.18.1 及以上 |
+| [antigravity-accounts](plugins/antigravity-accounts) | 多账号、实时额度、自动选账号、交互提问、任务和 Orchestrator | Ubuntu daemon，Paseo 0.18.1 及以上 |
 | [antigravity-artifacts](plugins/antigravity-artifacts) | 在 Antigravity 会话中查看产物，复制路径或插入输入框 | Linux daemon，Paseo 0.18.1 及以上 |
 
 ## 安装和更新
@@ -63,7 +63,7 @@ foreach ($id in $plugins) {
 
 Git 安装跟随记录的来源。若某个插件仍显示其他仓库为来源，请先核对安装记录和设置。需要重现某个版本时，在安装命令后加 `--ref <tag-or-commit>`，或运行 `paseo plugin update <id> --ref <tag-or-commit>`。[Paseo 的 Git 插件安装说明](https://github.com/getpaseo/paseo/blob/v0.18.1/docs/plugins.md#install-a-git-source)
 
-通过 **设置 → Antigravity 账号** 管理账号，或用 `/account` 切换当前会话。额度快照会显示在原生「使用情况」，Token Usage 的 **Antigravity** 标签提供会话分析。
+通过 **设置 → Antigravity 账号** 管理账号，或用 `/account` 切换当前会话。原生「使用情况」读取各账号的套餐额度，Token Usage 的 **Antigravity** 标签提供会话分析。[原 Console 功能对照](docs/antigravity-parity.md)
 
 ## 在 Paseo 内配置
 
