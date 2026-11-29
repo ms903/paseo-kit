@@ -4,7 +4,7 @@
   "description": "Token usage and cost of your coding agents, including Antigravity",
   "license": "Apache-2.0",
   "categories": [
-    "utilities"
+    "monitoring"
   ],
   "author": {
     "github": "ms903"

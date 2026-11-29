@@ -4,7 +4,7 @@
   "description": "Review the images, video and audio your agents make: inline cards in the chat, a player with a filmstrip and waveform timeline, and uploads and downloads of large files",
   "license": "Apache-2.0",
   "categories": [
-    "utilities"
+    "files-media"
   ],
   "author": {
     "github": "ms903"

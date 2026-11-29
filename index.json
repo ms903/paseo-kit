@@ -6,8 +6,24 @@
   },
   "categories": [
     {
-      "slug": "utilities",
-      "label": "Utilities"
+      "slug": "sessions",
+      "label": "Sessions"
+    },
+    {
+      "slug": "antigravity",
+      "label": "Antigravity"
+    },
+    {
+      "slug": "monitoring",
+      "label": "Usage & monitoring"
+    },
+    {
+      "slug": "files-media",
+      "label": "Files & media"
+    },
+    {
+      "slug": "reading",
+      "label": "Reading"
     }
   ],
   "plugins": [
@@ -23,7 +39,7 @@
       },
       "license": "Apache-2.0",
       "categories": [
-        "utilities"
+        "antigravity"
       ],
       "author": {
         "github": "ms903"
@@ -56,7 +72,7 @@
       },
       "license": "Apache-2.0",
       "categories": [
-        "utilities"
+        "antigravity"
       ],
       "author": {
         "github": "ms903"
@@ -83,7 +99,7 @@
       "description": "Token usage and cost of your coding agents, including Antigravity",
       "license": "Apache-2.0",
       "categories": [
-        "utilities"
+        "monitoring"
       ],
       "author": {
         "github": "ms903"
@@ -113,7 +129,7 @@
       "description": "Download the file you are previewing with Cmd+S or Ctrl+S, including files outside the workspace",
       "license": "Apache-2.0",
       "categories": [
-        "utilities"
+        "files-media"
       ],
       "author": {
         "github": "ms903"
@@ -136,30 +152,36 @@
     },
     {
       "id": "ms903/heartbeat-status",
-      "name": "Heartbeat Status",
-      "description": "Shows which Paseo agents have an active heartbeat, including heartbeats on descendant agents.",
+      "name": "Workspace Sessions",
+      "description": "Workspace layout, running subagents and scheduled heartbeats.",
+      "translations": {
+        "zh-CN": {
+          "name": "会话管理",
+          "description": "调整工作区列表布局，查看运行中的子 Agent 和心跳。"
+        }
+      },
       "license": "Apache-2.0",
       "categories": [
-        "utilities"
+        "sessions"
       ],
       "author": {
         "github": "ms903"
       },
       "repository": {
         "url": "https://github.com/ms903/paseo-kit",
-        "commit": "bad4dbabce6e23abf8fe52021e00efe83e5cf515"
+        "commit": "3a8e9a6ba3b96f58e37e2dd124516b379c2e4774"
       },
       "artifact": {
         "kind": "git",
         "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "bad4dbabce6e23abf8fe52021e00efe83e5cf515",
+        "commit": "3a8e9a6ba3b96f58e37e2dd124516b379c2e4774",
         "pluginPath": "plugins/heartbeat-status"
       },
       "media": [],
-      "submittedAt": "2026-11-27T22:00:44Z",
-      "reviewedAt": "2026-11-27T22:00:44Z",
-      "updatedAt": "2026-11-27T22:00:44Z",
-      "publishedAt": "2026-11-27T22:00:44Z"
+      "submittedAt": "2026-11-29T16:33:31Z",
+      "reviewedAt": "2026-11-29T16:33:31Z",
+      "updatedAt": "2026-11-29T16:33:31Z",
+      "publishedAt": "2026-11-29T16:33:31Z"
     },
     {
       "id": "ms903/host-monitor",
@@ -167,7 +189,7 @@
       "description": "CPU, memory, GPU, disk and network usage of the daemon host in the sidebar footer",
       "license": "Apache-2.0",
       "categories": [
-        "utilities"
+        "monitoring"
       ],
       "author": {
         "github": "ms903"
@@ -196,7 +218,7 @@
       "description": "Review the images, video and audio your agents make: inline cards in the chat, a player with a filmstrip and waveform timeline, and uploads and downloads of large files",
       "license": "Apache-2.0",
       "categories": [
-        "utilities"
+        "files-media"
       ],
       "author": {
         "github": "ms903"
@@ -222,7 +244,7 @@
       "name": "LaTeX Companion for Better Paseo",
       "description": "Render LaTeX inside Better Paseo web and desktop replies. Enable alongside the official Better Paseo plugin.",
       "categories": [
-        "utilities"
+        "reading"
       ],
       "author": {
         "github": "ms903"
@@ -249,7 +271,7 @@
       "description": "Reopen agent tabs that were closed, and so archived, by accident",
       "license": "Apache-2.0",
       "categories": [
-        "utilities"
+        "sessions"
       ],
       "author": {
         "github": "ms903"
@@ -272,5 +294,5 @@
     }
   ],
   "featured": [],
-  "generatedAt": "2026-11-29T15:27:04.000Z"
+  "generatedAt": "2026-11-29T16:33:31.000Z"
 }

@@ -4,7 +4,7 @@
   "description": "Download the file you are previewing with Cmd+S or Ctrl+S, including files outside the workspace",
   "license": "Apache-2.0",
   "categories": [
-    "utilities"
+    "files-media"
   ],
   "author": {
     "github": "ms903"

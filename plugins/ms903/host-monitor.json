@@ -4,7 +4,7 @@
   "description": "CPU, memory, GPU, disk and network usage of the daemon host in the sidebar footer",
   "license": "Apache-2.0",
   "categories": [
-    "utilities"
+    "monitoring"
   ],
   "author": {
     "github": "ms903"

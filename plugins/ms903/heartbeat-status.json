@@ -1,28 +1,34 @@
 {
   "id": "ms903/heartbeat-status",
-  "name": "Heartbeat Status",
-  "description": "Shows which Paseo agents have an active heartbeat, including heartbeats on descendant agents.",
+  "name": "Workspace Sessions",
+  "description": "Workspace layout, running subagents and scheduled heartbeats.",
+  "translations": {
+    "zh-CN": {
+      "name": "会话管理",
+      "description": "调整工作区列表布局，查看运行中的子 Agent 和心跳。"
+    }
+  },
   "license": "Apache-2.0",
   "categories": [
-    "utilities"
+    "sessions"
   ],
   "author": {
     "github": "ms903"
   },
   "repository": {
     "url": "https://github.com/ms903/paseo-kit",
-    "commit": "bad4dbabce6e23abf8fe52021e00efe83e5cf515"
+    "commit": "3a8e9a6ba3b96f58e37e2dd124516b379c2e4774"
   },
   "artifact": {
     "kind": "git",
     "remote": "https://github.com/ms903/paseo-kit.git",
-    "commit": "bad4dbabce6e23abf8fe52021e00efe83e5cf515",
+    "commit": "3a8e9a6ba3b96f58e37e2dd124516b379c2e4774",
     "pluginPath": "plugins/heartbeat-status"
   },
   "media": [],
-  "submittedAt": "2026-11-27T22:00:44Z",
-  "reviewedAt": "2026-11-27T22:00:44Z",
-  "updatedAt": "2026-11-27T22:00:44Z",
-  "publishedAt": "2026-11-27T22:00:44Z",
-  "readme": "Shows which Paseo agents have an active heartbeat, including heartbeats on descendant agents.\n\nVersion 0.1.2. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/bad4dbabce6e23abf8fe52021e00efe83e5cf515/plugins/heartbeat-status)"
+  "submittedAt": "2026-11-29T16:33:31Z",
+  "reviewedAt": "2026-11-29T16:33:31Z",
+  "updatedAt": "2026-11-29T16:33:31Z",
+  "publishedAt": "2026-11-29T16:33:31Z",
+  "readme": "Workspace layout, running subagents and scheduled heartbeats.\n\nVersion 0.2.0. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/3a8e9a6ba3b96f58e37e2dd124516b379c2e4774/plugins/heartbeat-status)"
 }

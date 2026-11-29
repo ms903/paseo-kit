@@ -4,7 +4,7 @@
   "description": "Reopen agent tabs that were closed, and so archived, by accident",
   "license": "Apache-2.0",
   "categories": [
-    "utilities"
+    "sessions"
   ],
   "author": {
     "github": "ms903"
