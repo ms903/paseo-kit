@@ -165,9 +165,9 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
             <SpeedRow key={`${sample.basis}:${sample.source}`} sample={sample} copy={copy} theme={theme} />
           )) : null}
         </>
-      ) : (
+      ) : pause ? null : (
         <Text style={muted}>
-          {t(pause ?? (active ? "collecting" : query.isError ? "error" : query.isPending ? "loading" : "missing"))}
+          {t(active ? "collecting" : query.isError ? "error" : query.isPending ? "loading" : "missing")}
         </Text>
       )}
       {reference ? <Text style={muted}>
