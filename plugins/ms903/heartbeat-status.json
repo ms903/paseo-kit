@@ -1,11 +1,11 @@
 {
   "id": "ms903/heartbeat-status",
   "name": "Workspace Sessions",
-  "description": "Workspace layout, running subagents and scheduled heartbeats.",
+  "description": "Customize workspace lists, track subagents and heartbeats, and reopen closed sessions.",
   "translations": {
     "zh-CN": {
       "name": "会话管理",
-      "description": "调整工作区列表布局，查看运行中的子 Agent 和心跳。"
+      "description": "自定义工作区列表，查看子 Agent 和心跳，找回已关闭的会话。"
     }
   },
   "license": "Apache-2.0",
@@ -17,18 +17,18 @@
   },
   "repository": {
     "url": "https://github.com/ms903/paseo-kit",
-    "commit": "3a8e9a6ba3b96f58e37e2dd124516b379c2e4774"
+    "commit": "1ddd1f0cfb886bcf340963f5db1d8dd1e948ef36"
   },
   "artifact": {
     "kind": "git",
     "remote": "https://github.com/ms903/paseo-kit.git",
-    "commit": "3a8e9a6ba3b96f58e37e2dd124516b379c2e4774",
+    "commit": "1ddd1f0cfb886bcf340963f5db1d8dd1e948ef36",
     "pluginPath": "plugins/heartbeat-status"
   },
   "media": [],
-  "submittedAt": "2026-11-29T16:33:31Z",
-  "reviewedAt": "2026-11-29T16:33:31Z",
-  "updatedAt": "2026-11-29T16:33:31Z",
-  "publishedAt": "2026-11-29T16:33:31Z",
-  "readme": "Workspace layout, running subagents and scheduled heartbeats.\n\nVersion 0.2.0. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/3a8e9a6ba3b96f58e37e2dd124516b379c2e4774/plugins/heartbeat-status)"
+  "submittedAt": "2026-11-29T16:35:32Z",
+  "reviewedAt": "2026-11-29T16:35:32Z",
+  "updatedAt": "2026-11-29T16:35:32Z",
+  "publishedAt": "2026-11-29T16:35:32Z",
+  "readme": "Customize workspace lists, track subagents and heartbeats, and reopen closed sessions.\n\nVersion 0.3.0. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/1ddd1f0cfb886bcf340963f5db1d8dd1e948ef36/plugins/heartbeat-status)"
 }
