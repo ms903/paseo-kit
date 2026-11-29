@@ -1,5 +1,12 @@
 # 更新记录
 
+## Antigravity 账号 0.5.0、Token Usage 0.3.1 与 Antigravity 产物 0.2.1
+
+- 新登录的账号自动读取实时套餐额度，并与原生「使用情况」共享。账号设置和快捷额度面板改用按模型池分组的卡片。
+- 恢复按策略选账号、低额度换号、失败续跑、单独退出登录、查看及回收文件。Orchestrator 支持全局设置和每个账号的覆盖。
+- Token Usage 补上可排序的按账号汇总、子代理归属链和逐模型价格设置。
+- 产物支持按归属筛选、Markdown 预览、复制正文与关联 swarm worker。[逐项验证](docs/antigravity-parity.md)
+
 ## Token Usage 0.2.0 与 Antigravity Artifacts 0.1.0
 
 - Token Usage 新增总量、估算费用、输出量和缓存命中率的可切换趋势图。用量日历和可搜索的模型表跟随 Agent 来源筛选。Total 支持按会话累计 token 用量排名。

@@ -125,6 +125,7 @@ export async function summarizeAntigravity(
   const totals = emptyMetrics();
   const intervals = new Map<string, AgyMetrics>();
   const models = new Map<string, AgyMetrics>();
+  const byAccount = new Map<string, AgyMetrics>();
   const sessions = new Map<string, AgyMetrics>();
   const sessionModel = new Map<string, string>();
   const choices = new Set<string>();
@@ -143,7 +144,13 @@ export async function summarizeAntigravity(
     const parent = parents.get(sample.conversation);
     if (filters.scope === "main" && parent !== null && !agents.has(sample.conversation)) continue;
     if (filters.scope === "subagent" && !parent) continue;
-    const account = accountAt(byId.get(sample.conversation) ?? (parent ? byId.get(parent) : undefined), sample) ?? unknownAccount;
+    let source: string | null | undefined = sample.conversation;
+    const ancestry = new Set<string>();
+    while (source && !byId.has(source) && ancestry.size < 16 && !ancestry.has(source)) {
+      ancestry.add(source);
+      source = parents.get(source);
+    }
+    const account = accountAt(source ? byId.get(source) : undefined, sample) ?? unknownAccount;
     choices.add(account);
     if (filters.account && filters.account !== account) continue;
     if (!filters.model || filters.model === sample.model) include(bucket(days, sample.day), sample);
@@ -151,6 +158,7 @@ export async function summarizeAntigravity(
     include(bucket(models, sample.model), sample);
     if (filters.model && filters.model !== sample.model) continue;
     include(totals, sample);
+    include(bucket(byAccount, account), sample);
     const key = filters.range === "24h" ? new Date(sample.hour).toISOString() :
       filters.range === "7d" ? sample.day + " " + String(6 * Math.floor(Number(hours.format(sample.hour)) / 6)).padStart(2, "0") + ":00" : sample.day;
     include(bucket(intervals, key), sample);
@@ -158,11 +166,13 @@ export async function summarizeAntigravity(
     include(session, sample);
     sessionModel.set(sample.conversation, sample.model);
   }
+  const labelFor = (id: string) => labels.get(id) ?? (id === unknownAccount ? "Unattributed" : id === "default" ? "System sign-in" : id);
   return {
     totals,
     intervals: [...intervals].sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => ({ key, ...value })),
     daily: [...days].map(([day, value]) => ({ day, sources: [{ agent: "antigravity", tokens: value.input + value.cached + value.output }] })),
-    accounts: [...choices].sort().map((id) => ({ id, label: labels.get(id) ?? (id === unknownAccount ? "Unattributed" : id === "default" ? "System sign-in" : id) })),
+    accounts: [...choices].sort().map((id) => ({ id, label: labelFor(id) })),
+    byAccount: [...byAccount].map(([id, value]) => ({ id, label: labelFor(id), ...value })),
     models: [...models].map(([key, value]) => ({ key, ...value })),
     sessions: [...sessions].map(([id, value]) => ({ id, ...value, key: sessionModel.get(id) ?? "",
       agentId: agents.get(id)?.id ?? null, title: agents.get(id)?.title ?? null }))

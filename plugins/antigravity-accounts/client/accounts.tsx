@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Linking, Pressable, Text, View } from "react-native";
+import { Linking, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useComposer, useRpc, useSettings, useTranslation, type PluginHostProps, type PluginPopoverProps,
   type PluginScreenProps, type PluginSidebarItemProps, type PluginSurfaceProps,
@@ -7,15 +7,14 @@ import { useComposer, useRpc, useSettings, useTranslation, type PluginHostProps,
 import { copyText, Icon, ScrollView, Select, SettingsAction, SettingsCard, SettingsSelect,
   SettingsSwitch, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
-import { ACCOUNT, assigned, cancelLogin, display, edit, finishLogin, isAgy, list, login, migrate, quota, recover, sessionAccount, sessionSwitch, startLogin, SYSTEM,
+import { ACCOUNT, assigned, cancelLogin, display, edit, finishLogin, isAgy, login, migrate, quota, recover, resumeAccount,
+  sessionAccount, sessionSwitch, signOut, startLogin, SYSTEM,
   type LoginProblem } from "../shared/accounts";
+import { quotaPool } from "../shared/routing";
+import { supportsVariant } from "../shared/orchestrator";
 import { OrchestratorEditor } from "./orchestrator";
 import { messages } from "./messages";
-
-type Entry = RpcOutput<typeof list>["entries"][number];
-type Theme = PluginHostProps["theme"];
-const queryKey = (host: string) => ["kit-agy-accounts", host] as const;
-const selectable = (account: Entry) => account.availability === "ready" || account.availability === "system";
+import { AccountHeader, Quotas, RefreshButton, queryKey, selectable, useAccounts, useQuotaPanel, type Entry, type Theme } from "./quotas";
 const loginMessages = {
   "invalid-code": "loginInvalidCode",
   "different-attempt": "loginDifferentAttempt",
@@ -29,48 +28,25 @@ const loginMessages = {
   "credentials-not-saved": "loginCredentials",
   "cli-failed": "loginCliFailed",
 } as const satisfies Record<LoginProblem["issue"], string>;
+const strategies = { order: "strategyOrder", quota: "strategyQuota", reset: "strategyReset" } as const;
 
-function useAccounts(hostId: string) {
-  const rpc = useRpc(list);
-  return useQuery({ queryKey: queryKey(hostId), queryFn: () => rpc({}), staleTime: 10_000 });
+function shortQuota(entry: Entry, model: string | null | undefined) {
+  const pool = quotaPool(model);
+  const buckets = entry.quota?.windows.filter((item) => (pool === "all" || quotaPool(item.pool) === pool) &&
+    item.remaining !== null && (item.period === "5h" || item.period === "weekly")) ?? [];
+  return [...new Set(buckets.map(({ period, remaining }) =>
+    (period === "weekly" ? "7D" : "5H") + " " + Math.round((remaining ?? 0) * 100) + "%"))].slice(0, 2).join(" · ");
 }
 
-function Action({ text, onPress, theme, disabled = false }: {
-  text: string; onPress(): void; theme: Theme; disabled?: boolean;
+function Action({ text, onPress, theme, disabled = false, primary = false }: {
+  text: string; onPress(): void; theme: Theme; disabled?: boolean; primary?: boolean;
 }) {
   return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress}
-    style={({ pressed }) => ({ minHeight: 36, paddingHorizontal: 12, paddingVertical: 8, justifyContent: "center",
-      borderRadius: 7, borderWidth: 1, borderColor: theme.colors.border,
-      backgroundColor: pressed ? theme.colors.surface2 : theme.colors.surface1, opacity: disabled ? 0.45 : 1 })}>
-    <Text style={{ color: theme.colors.foreground, fontSize: 13 }}>{text}</Text>
+    style={({ pressed }) => ({ minHeight: 38, paddingHorizontal: 12, paddingVertical: 8, justifyContent: "center",
+      borderRadius: 8, borderWidth: primary ? 1 : 0, borderColor: theme.colors.accent,
+      backgroundColor: pressed || primary ? theme.colors.surface2 : theme.colors.surface1, opacity: disabled ? 0.45 : 1 })}>
+    <Text style={{ color: primary ? theme.colors.accent : theme.colors.foreground, fontSize: 13, fontWeight: primary ? "600" : "500" }}>{text}</Text>
   </Pressable>;
-}
-
-function Quotas({ value, theme }: { value: Entry["quota"]; theme: Theme }) {
-  const { t, locale } = useTranslation(messages);
-  if (!value) return <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("noQuota")}</Text>;
-  return <View style={{ gap: 9 }}>
-    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-      {[value.plan, t("history", { time: new Date(value.observedAt).toLocaleString(locale) })].filter(Boolean).join(" · ")}
-    </Text>
-    {value.windows.map((bucket) => (
-      <View key={bucket.pool + "." + bucket.id} style={{ gap: 4 }}>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 5 }}>
-          <Text style={{ color: theme.colors.foreground, fontSize: 13 }}>{bucket.pool} · {bucket.label}</Text>
-          <Text style={{ color: theme.colors.foreground, fontVariant: ["tabular-nums"], fontSize: 13 }}>
-            {bucket.remaining === null ? "—" : new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 1 }).format(bucket.remaining)}
-          </Text>
-        </View>
-        <View style={{ height: 4, borderRadius: 3, backgroundColor: theme.colors.surface2 }}>
-          <View style={{ height: 4, borderRadius: 3, backgroundColor: theme.colors.accent,
-            width: `${(bucket.remaining ?? 0) * 100}%` }} />
-        </View>
-        {bucket.resetAt && <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-          {new Date(bucket.resetAt).toLocaleString(locale)}
-        </Text>}
-      </View>
-    ))}
-  </View>;
 }
 
 const actionRow = { flexDirection: "row", flexWrap: "wrap", gap: 6 } as const;
@@ -93,29 +69,42 @@ function EditEntry({ theme, initial, onSave, onCancel, busy }: {
   </View>;
 }
 
-export function AccountsScreen({ theme, host, layout, navigation, params }: PluginSurfaceProps & { params?: PluginScreenProps["params"] }) {
+type AccountsProps = PluginSurfaceProps & { params?: PluginScreenProps["params"] };
+
+export function AccountsScreen(props: AccountsProps) {
+  return <HostAccounts key={props.host.id} {...props} />;
+}
+
+function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps) {
   const { t } = useTranslation(messages);
   const data = useAccounts(host.id);
+  const quotaPanel = useQuotaPanel(host.id);
+  const { width } = useWindowDimensions();
   const settings = useSettings(display);
   const save = useRpc(edit);
   const loginRpc = useRpc(login);
   const start = useRpc(startLogin);
   const finish = useRpc(finishLogin);
   const cancel = useRpc(cancelLogin);
-  const [pendingLogin, setPendingLogin] = useState<RpcOutput<typeof startLogin>>();
+  const [pendingLogin, setPendingLogin] = useState<RpcOutput<typeof startLogin> & { accountId: string }>();
   const [loginCode, setLoginCode] = useState("");
   const [signingIn, setSigningIn] = useState(false);
   const lookup = useRpc(assigned);
   const moveSessions = useRpc(migrate);
   const recoverRpc = useRpc(recover);
+  const endLogin = useRpc(signOut);
+  const clearCooldowns = useRpc(resumeAccount);
   const [transfer, setTransfer] = useState<string>();
   const [recoverFrom, setRecoverFrom] = useState<string>();
+  const [files, setFiles] = useState<{ accountId: string; items: string[] }>();
+  const [confirmSignOut, setConfirmSignOut] = useState<string>();
   const query = useQueryClient();
   const toast = useToast();
   const [edited, setEdited] = useState<string | null>(null);
   const [snapshotId, setSnapshotId] = useState<string | null>(null);
   const [snapshotText, setSnapshotText] = useState("");
-  const [command, setCommand] = useState<string | null>(null);
+  const [command, setCommand] = useState<{ accountId: string; value: string }>();
+  const [menu, setMenu] = useState<string>();
   const [remove, setRemove] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const state = data.data;
@@ -144,141 +133,226 @@ export function AccountsScreen({ theme, host, layout, navigation, params }: Plug
   };
   const options = state?.entries.filter(selectable).map((entry) => ({ label: entry.label, value: entry.id })) ?? [];
   const caption = { color: theme.colors.foregroundMuted, fontSize: 13 };
+  const twoColumns = !layout.compact && width >= 780;
   return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: layout.compact ? 14 : 24, alignItems: "center" }}>
-    <View style={{ width: "100%", maxWidth: 740, gap: 14 }}>
-      <View style={actionRow}>
-        <Action theme={theme} text={t("add")} onPress={() => setEdited("new")} />
-        <Action theme={theme} text={t("refresh")} onPress={() => void data.refetch()} disabled={data.isFetching} />
+    <View style={{ width: "100%", maxWidth: 1000, gap: 14 }}>
+      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+        <Text style={{ color: theme.colors.foreground, fontSize: 19, fontWeight: "700", flexShrink: 1 }}>{t("accountsHeading")}</Text>
+        <View style={{ ...actionRow, justifyContent: "flex-end" }}>
+          <RefreshButton theme={theme} busy={quotaPanel.checking} onPress={() => quotaPanel.refresh()} />
+          <Action theme={theme} primary text={t("add")} onPress={() => setEdited("new")} />
+        </View>
       </View>
       {params?.agentId && <SwitchOptions host={host} theme={theme} layout={layout} agentId={params.agentId} />}
-      {data.error && <Text style={caption}>{data.error.message}</Text>}
-      {edited === "new" && <EditEntry theme={theme} initial={null} busy={mutation.isPending} onCancel={() => setEdited(null)}
-        onSave={(label) => mutation.mutate({ action: "add", label })} />}
+      {(data.error ?? quotaPanel.error) && <Text style={caption}>{(data.error ?? quotaPanel.error)?.message}</Text>}
+      {edited === "new" && <SettingsCard>
+        <View style={{ padding: 14 }}>
+          <EditEntry theme={theme} initial={null} busy={mutation.isPending} onCancel={() => setEdited(null)}
+            onSave={(label) => mutation.mutate({ action: "add", label })} />
+        </View>
+      </SettingsCard>}
+      {state && !state.canPrepareLogin && <Text style={caption}>{t("setup")}</Text>}
+      <View style={{ flexDirection: twoColumns ? "row" : "column", flexWrap: twoColumns ? "wrap" : "nowrap", gap: 12 }}>
+        {state?.entries.map((account, index) => {
+          const canSignIn = account.id !== SYSTEM && state.canPrepareLogin;
+          const openLogin = () => {
+            setSigningIn(true);
+            setLoginCode("");
+            setCommand(undefined);
+            void start({ accountId: account.id }).then(
+              (attempt) => setPendingLogin({ ...attempt, accountId: account.id }), (error) => toast.error(String(error)),
+            ).finally(() => setSigningIn(false));
+          };
+          const terminal = () => void loginRpc({ accountId: account.id }).then(
+            ({ command }) => setCommand({ accountId: account.id, value: command }), (error) => toast.error(String(error)),
+          );
+          return <View key={account.id} style={twoColumns ? { flexBasis: "48%", flexGrow: 1, minWidth: 320 } : { width: "100%" }}>
+            <SettingsCard>
+              <View style={{ padding: 14, gap: 13 }}>
+                <AccountHeader theme={theme} entry={account} current={state.defaultId === account.id}>
+                  <RefreshButton theme={theme} busy={quotaPanel.checking} iconOnly onPress={() => quotaPanel.refresh(account.id)} />
+                  <Pressable accessibilityRole="button" accessibilityLabel={t("manageAccount", { name: account.label })}
+                    accessibilityState={{ expanded: menu === account.id }} onPress={() => setMenu(menu === account.id ? undefined : account.id)}
+                    style={({ pressed }) => ({ minWidth: 36, minHeight: 38, borderRadius: 8, alignItems: "center", justifyContent: "center",
+                      backgroundColor: pressed || menu === account.id ? theme.colors.surface2 : theme.colors.surface1 })}>
+                    <Icon name="Ellipsis" size={20} color={theme.colors.foregroundMuted} />
+                  </Pressable>
+                </AccountHeader>
+                <View style={{ height: 1, backgroundColor: theme.colors.border }} />
+                <Quotas theme={theme} entry={account} checking={quotaPanel.checkingAccount(account.id)} />
+                <View style={actionRow}>
+                  {canSignIn && !selectable(account) && <Action theme={theme} primary text={t("guiLogin")}
+                    disabled={signingIn || !!pendingLogin} onPress={openLogin} />}
+                  <Action theme={theme} text={t("sessions")} onPress={() => {
+                    setExpanded(expanded === account.id ? null : account.id);
+                    setTransfer(undefined);
+                  }} />
+                </View>
+            {pendingLogin?.accountId === account.id && <SettingsCard>
+              <View style={{ padding: 12, gap: 9 }}>
+                <Action theme={theme} text={t("openGoogle")} onPress={() => void Linking.openURL(pendingLogin.url)
+                  .catch((error) => toast.error(String(error)))} />
+                <TextInput autoCapitalize="none" autoCorrect={false} secureTextEntry value={loginCode} onChangeText={setLoginCode}
+                  maxLength={4096} accessibilityLabel={t("loginCode")} placeholder={t("loginCode")} />
+                <View style={actionRow}>
+                  <Action theme={theme} text={t("completeLogin")} disabled={signingIn || !loginCode.trim()} onPress={() => {
+                    setSigningIn(true);
+                    setLoginCode("");
+                    void finish({ id: pendingLogin.id, code: loginCode.trim() }).then((result) => {
+                      if (!result.ok) {
+                        if (result.issue !== "different-attempt" && result.issue !== "invalid-code") setPendingLogin(undefined);
+                        toast.error(t(loginMessages[result.issue]));
+                        return;
+                      }
+                      setPendingLogin(undefined);
+                      quotaPanel.refresh(pendingLogin.accountId);
+                      void data.refetch();
+                    }, (error) => {
+                      setPendingLogin(undefined);
+                      toast.error(error instanceof Error ? error.message : t("loginRestart"));
+                    }).finally(() => setSigningIn(false));
+                  }} />
+                  <Action theme={theme} text={t("cancel")} disabled={signingIn} onPress={() => {
+                    void cancel({ id: pendingLogin.id }).catch(() => {});
+                    setPendingLogin(undefined);
+                    setLoginCode("");
+                  }} />
+                </View>
+              </View>
+            </SettingsCard>}
+            {command?.accountId === account.id && <SettingsCard>
+              <View style={{ padding: 12, gap: 9 }}>
+                <Text style={caption}>{t("loginHint")}</Text>
+                <View style={actionRow}>
+                  <Action theme={theme} text={t("copy")} onPress={() => copy(command.value)} />
+                  <Action theme={theme} text={t("cancel")} onPress={() => setCommand(undefined)} />
+                </View>
+              </View>
+            </SettingsCard>}
+                {edited === account.id && <EditEntry theme={theme} initial={account} busy={mutation.isPending}
+                  onCancel={() => setEdited(null)} onSave={(label, note) => mutation.mutate({ action: "rename", accountId: account.id, label, note })} />}
+                {snapshotId === account.id && <View style={{ gap: 6 }}>
+                  <Text style={caption}>{t("snapshotHint")}</Text>
+                  <TextInput multiline accessibilityLabel={t("snapshot")} value={snapshotText} onChangeText={setSnapshotText} />
+                  <View style={actionRow}>
+                    <Action theme={theme} text={t("save")} disabled={mutation.isPending} onPress={() => saveQuota(account.id)} />
+                    <Action theme={theme} text={t("snapshotCopy")} onPress={() => copy(JSON.stringify(SAMPLE_QUOTA, null, 2))} />
+                    <Action theme={theme} text={t("cancel")} onPress={() => setSnapshotId(null)} />
+                  </View>
+                </View>}
+                {remove === account.id && <View style={{ gap: 6 }}>
+                  <Text style={caption}>{t("removeHint")}</Text>
+                  <View style={actionRow}>
+                    <Action theme={theme} text={t("remove")} disabled={mutation.isPending} onPress={() => mutation.mutate({ action: "remove", accountId: account.id })} />
+                    <Action theme={theme} text={t("cancel")} onPress={() => setRemove(null)} />
+                  </View>
+                </View>}
+                {menu === account.id && <SettingsCard>
+                  <SettingsAction label={t("name")} actionLabel={t("edit")} onPress={() => setEdited(account.id)} />
+                  {canSignIn && selectable(account) && <SettingsAction label={t("ready")} actionLabel={t("signInAgain")}
+                    disabled={signingIn || !!pendingLogin} onPress={openLogin} />}
+                  {canSignIn && account.availability === "ready" && <SettingsAction label={t("privateSignIn")}
+                    actionLabel={t("signOut")} disabled={signingIn || !!pendingLogin}
+                    onPress={() => setConfirmSignOut(account.id)} />}
+                  <SettingsSwitch label={t("manualOnly")} value={account.manualOnly} disabled={mutation.isPending}
+                    onValueChange={(enabled) => mutation.mutate({ action: "manual", accountId: account.id, enabled })} />
+                  {!!account.cooldowns?.length && <SettingsAction label={t("cooldown")}
+                    hint={account.cooldowns.map(({ pool, until }) => (pool === "all" ? t("allPools") :
+                      pool === "gemini" ? "Gemini" : "Claude / GPT") + " · " + new Date(until).toLocaleTimeString()).join(" / ")}
+                    actionLabel={t("resumeNow")} onPress={() => void clearCooldowns({ accountId: account.id }).then(
+                      (value) => query.setQueryData(queryKey(host.id), value), (error) => toast.error(String(error)))} />}
+                  <SettingsAction label={t("login")} actionLabel={t("settings")} disabled={signingIn || !!pendingLogin} onPress={terminal} />
+                  <SettingsAction label={t("snapshot")} actionLabel={t("edit")} onPress={() => {
+                    setSnapshotText(JSON.stringify(account.quota ?? SAMPLE_QUOTA, null, 2));
+                    setSnapshotId(account.id);
+                  }} />
+                  {account.availability === "ready" && <OrchestratorEditor host={host} theme={theme} layout={layout} accountId={account.id} />}
+                  {account.id !== SYSTEM && <SettingsAction label={t("savedFiles")} actionLabel={t("inspectFiles")}
+                    disabled={recoverFrom !== undefined} onPress={() => {
+                      setRecoverFrom(account.id);
+                      void recoverRpc({ accountId: account.id, preview: true }).then(
+                        ({ items }) => setFiles({ accountId: account.id, items }),
+                        (error) => toast.error(String(error)),
+                      ).finally(() => setRecoverFrom(undefined));
+                    }} />}
+                  <View style={{ ...actionRow, padding: 8 }}>
+                    <Action theme={theme} text={t("moveUp")} disabled={index === 0} onPress={() =>
+                      mutation.mutate({ action: "move", accountId: account.id, by: -1 })} />
+                    <Action theme={theme} text={t("moveDown")} disabled={index === state.entries.length - 1} onPress={() =>
+                      mutation.mutate({ action: "move", accountId: account.id, by: 1 })} />
+                    {account.id !== SYSTEM && <Action theme={theme} text={t("remove")} onPress={() => setRemove(account.id)} />}
+                  </View>
+                </SettingsCard>}
+                {confirmSignOut === account.id && <View style={{ gap: 7 }}>
+                  <Text style={caption}>{t("signOutHint")}</Text>
+                  <View style={actionRow}>
+                    <Action theme={theme} text={t("signOut")} disabled={signingIn} onPress={() => {
+                      setSigningIn(true);
+                      void endLogin({ accountId: account.id }).then((value) => {
+                        query.setQueryData(queryKey(host.id), value);
+                        setConfirmSignOut(undefined);
+                      }, (error) => toast.error(String(error))).finally(() => setSigningIn(false));
+                    }} />
+                    <Action theme={theme} text={t("cancel")} disabled={signingIn} onPress={() => setConfirmSignOut(undefined)} />
+                  </View>
+                </View>}
+                {files?.accountId === account.id && <View style={{ gap: 7 }}>
+                  <Text style={caption}>{files.items.length ? t("savedFileCount", { count: files.items.length }) : t("nothingToRecover")}</Text>
+                  {files.items.slice(0, 12).map((path) => <Text key={path} numberOfLines={2} style={caption}>{path}</Text>)}
+                  <View style={actionRow}>
+                    {!!files.items.length && <Action theme={theme} text={t("recover")} disabled={recoverFrom !== undefined} onPress={() => {
+                      setRecoverFrom(account.id);
+                      void recoverRpc({ accountId: account.id }).then(({ folder }) => {
+                        if (folder) copy(folder);
+                      }, (error) => toast.error(String(error))).finally(() => setRecoverFrom(undefined));
+                    }} />}
+                    <Action theme={theme} text={t("close")} onPress={() => setFiles(undefined)} />
+                  </View>
+                </View>}
+                {expanded === account.id && <View style={{ gap: 6 }}>
+                  {sessions.data?.entries.map((session) => <Action theme={theme} key={session.id} text={session.title || session.id}
+                    onPress={() => navigation?.openAgent({ agentId: session.id, serverId: host.id })} />)}
+                  {sessions.data?.entries.length === 0 && <Text style={caption}>{t("noSessions")}</Text>}
+                  {!!sessions.data?.entries.length && <SettingsCard>
+                    <SettingsSelect label={t("moveSessions")} value={transfer ?? ""} options={[
+                      { label: t("choose"), value: "" }, ...options.filter((option) => option.value !== account.id),
+                    ]} onValueChange={setTransfer} />
+                    {transfer && <View style={{ ...actionRow, padding: 8 }}>
+                      {(["on-open", "closed", "now"] as const).map((mode) => <Action theme={theme} key={mode}
+                        text={t(mode === "on-open" ? "queue" : mode === "closed" ? "moveClosed" : "now")}
+                        onPress={() => void moveSessions({ from: account.id, to: transfer, mode }).then(
+                          ({ changed, skipped }) => toast.show(t("transferResult", { changed, skipped })),
+                          (error) => toast.error(String(error)),
+                        ).finally(() => void sessions.refetch())} />)}
+                    </View>}
+                  </SettingsCard>}
+                  {sessions.error && <Text style={caption}>{sessions.error.message}</Text>}
+                </View>}
+              </View>
+            </SettingsCard>
+          </View>;
+        })}
+      </View>
+      <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "600" }}>{t("settings")}</Text>
       {state && <SettingsCard>
         <SettingsSelect label={t("default")} value={state.defaultId} options={[{ label: t("auto"), value: "auto" }, ...options]}
           onValueChange={(accountId) => mutation.mutate({ action: "default", accountId })} disabled={mutation.isPending} />
+        <SettingsSelect label={t("strategy")} value={state.routing.strategy}
+          options={(Object.keys(strategies) as Array<keyof typeof strategies>).map((value) => ({ value, label: t(strategies[value]) }))}
+          disabled={mutation.isPending} onValueChange={(strategy) => mutation.mutate({ action: "routing", options: { strategy } })} />
+        <SettingsSelect label={t("lowQuota")} value={String(state.routing.threshold)}
+          options={[0, 0.05, 0.10, 0.15, 0.20].map((value) => ({ value: String(value),
+            label: value ? t("atThreshold", { value: Math.round(value * 100) }) : t("off") }))}
+          disabled={mutation.isPending} onValueChange={(value) => mutation.mutate({ action: "routing", options: { threshold: Number(value) } })} />
+        <SettingsSwitch label={t("autoResume")} hint={t("autoResumeHint")} value={state.routing.enabled}
+          disabled={mutation.isPending} onValueChange={(enabled) => mutation.mutate({ action: "routing", options: { enabled } })} />
+        {state.routing.enabled && <SettingsSelect label={t("retryCount")} value={String(state.routing.retries)}
+          options={[0, 1, 2, 3].map((value) => ({ value: String(value), label: String(value) }))}
+          disabled={mutation.isPending} onValueChange={(value) => mutation.mutate({ action: "routing", options: { retries: Number(value) } })} />}
         {settings.status === "ready" && <SettingsSwitch label={t("showShortcut")} value={settings.values.showQuotaShortcut}
           disabled={settings.saving} onValueChange={(showQuotaShortcut) => void settings.save({ showQuotaShortcut }, settings.revision)} />}
       </SettingsCard>}
       <OrchestratorEditor host={host} theme={theme} layout={layout} />
-      {pendingLogin && <SettingsCard>
-        <View style={{ padding: 12, gap: 9 }}>
-          <Action theme={theme} text={t("openGoogle")} onPress={() => void Linking.openURL(pendingLogin.url)
-            .catch((error) => toast.error(String(error)))} />
-          <TextInput autoCapitalize="none" autoCorrect={false} secureTextEntry value={loginCode} onChangeText={setLoginCode}
-            maxLength={4096} accessibilityLabel={t("loginCode")} placeholder={t("loginCode")} />
-          <View style={actionRow}>
-            <Action theme={theme} text={t("completeLogin")} disabled={signingIn || !loginCode.trim()} onPress={() => {
-              setSigningIn(true);
-              setLoginCode("");
-              void finish({ id: pendingLogin.id, code: loginCode.trim() }).then((result) => {
-                if (!result.ok) {
-                  if (result.issue !== "different-attempt" && result.issue !== "invalid-code") setPendingLogin(undefined);
-                  toast.error(t(loginMessages[result.issue]));
-                  return;
-                }
-                setPendingLogin(undefined);
-                void data.refetch();
-              }, (error) => {
-                setPendingLogin(undefined);
-                toast.error(error instanceof Error ? error.message : t("loginRestart"));
-              }).finally(() => setSigningIn(false));
-            }} />
-            <Action theme={theme} text={t("cancel")} disabled={signingIn} onPress={() => {
-              void cancel({ id: pendingLogin.id }).catch(() => {});
-              setPendingLogin(undefined);
-              setLoginCode("");
-            }} />
-          </View>
-        </View>
-      </SettingsCard>}
-      {command && <SettingsCard>
-        <View style={{ padding: 12, gap: 9 }}>
-          <Text style={caption}>{t("loginHint")}</Text>
-          <View style={actionRow}>
-            <Action theme={theme} text={t("copy")} onPress={() => copy(command)} />
-            <Action theme={theme} text={t("cancel")} onPress={() => setCommand(null)} />
-          </View>
-        </View>
-      </SettingsCard>}
-      {state?.entries.map((account, index) => <SettingsCard key={account.id}>
-        <View style={{ padding: 14, gap: 10 }}>
-          <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "600" }}>{account.label}</Text>
-          <Text style={caption}>{[account.note, t(account.availability)].filter(Boolean).join(" · ")}</Text>
-          <Quotas theme={theme} value={account.quota} />
-          {edited === account.id && <EditEntry theme={theme} initial={account} busy={mutation.isPending}
-            onCancel={() => setEdited(null)} onSave={(label, note) => mutation.mutate({ action: "rename", accountId: account.id, label, note })} />}
-          {snapshotId === account.id && <View style={{ gap: 6 }}>
-            <Text style={caption}>{t("snapshotHint")}</Text>
-            <TextInput multiline accessibilityLabel={t("snapshot")} value={snapshotText} onChangeText={setSnapshotText} />
-            <View style={actionRow}>
-              <Action theme={theme} text={t("save")} disabled={mutation.isPending} onPress={() => saveQuota(account.id)} />
-              <Action theme={theme} text={t("snapshotCopy")} onPress={() => copy(JSON.stringify(SAMPLE_QUOTA, null, 2))} />
-              <Action theme={theme} text={t("cancel")} onPress={() => setSnapshotId(null)} />
-            </View>
-          </View>}
-          {remove === account.id && <View style={{ gap: 6 }}>
-            <Text style={caption}>{t("removeHint")}</Text>
-            <View style={actionRow}>
-              <Action theme={theme} text={t("remove")} disabled={mutation.isPending} onPress={() => mutation.mutate({ action: "remove", accountId: account.id })} />
-              <Action theme={theme} text={t("cancel")} onPress={() => setRemove(null)} />
-            </View>
-          </View>}
-          <View style={actionRow}>
-            <Action theme={theme} text={t("edit")} onPress={() => setEdited(account.id)} />
-            {account.id !== SYSTEM && state.canPrepareLogin && <Action theme={theme} text={t("guiLogin")}
-              disabled={signingIn || !!pendingLogin} onPress={() => {
-                setSigningIn(true);
-                setLoginCode("");
-                setCommand(null);
-                void start({ accountId: account.id }).then(setPendingLogin, (error) =>
-                  toast.error(String(error))).finally(() => setSigningIn(false));
-              }} />}
-            <Action theme={theme} text={t("login")} disabled={signingIn || !!pendingLogin}
-              onPress={() => void loginRpc({ accountId: account.id }).then(
-                ({ command }) => setCommand(command), (error) => toast.error(String(error)))} />
-            <Action theme={theme} text={t("snapshot")} onPress={() => {
-              setSnapshotText(JSON.stringify(account.quota ?? SAMPLE_QUOTA, null, 2));
-              setSnapshotId(account.id);
-            }} />
-            <Action theme={theme} text={t("sessions")} onPress={() => setExpanded(expanded === account.id ? null : account.id)} />
-            <Action theme={theme} text={t("moveUp")} disabled={index === 0} onPress={() =>
-              mutation.mutate({ action: "move", accountId: account.id, by: -1 })} />
-            <Action theme={theme} text={t("moveDown")} disabled={index === state.entries.length - 1} onPress={() =>
-              mutation.mutate({ action: "move", accountId: account.id, by: 1 })} />
-            {account.id !== SYSTEM && <Action theme={theme} text={t("remove")} onPress={() => setRemove(account.id)} />}
-          </View>
-          {account.availability === "ready" && <OrchestratorEditor host={host} theme={theme} layout={layout} accountId={account.id} />}
-          {account.id !== SYSTEM && <View style={actionRow}>
-            <Action theme={theme} text={t("recover")} disabled={recoverFrom !== undefined} onPress={() => {
-              setRecoverFrom(account.id);
-              void recoverRpc({ accountId: account.id }).then(
-                ({ folder }) => folder ? copy(folder) : toast.show(t("nothingToRecover")),
-                (error) => toast.error(String(error)),
-              ).finally(() => setRecoverFrom(undefined));
-            }} />
-          </View>}
-          {expanded === account.id && <View style={{ gap: 6 }}>
-            {sessions.data?.entries.map((session) => <Action theme={theme} key={session.id} text={session.title || session.id}
-              onPress={() => navigation?.openAgent({ agentId: session.id, serverId: host.id })} />)}
-            {sessions.data?.entries.length === 0 && <Text style={caption}>{t("noSessions")}</Text>}
-            {!!sessions.data?.entries.length && <SettingsCard>
-              <SettingsSelect label={t("moveSessions")} value={transfer ?? ""} options={[
-                { label: t("choose"), value: "" }, ...options.filter((option) => option.value !== account.id),
-              ]} onValueChange={setTransfer} />
-              {transfer && <View style={{ ...actionRow, padding: 8 }}>
-                {(["on-open", "closed", "now"] as const).map((mode) => <Action theme={theme} key={mode}
-                  text={t(mode === "on-open" ? "queue" : mode === "closed" ? "moveClosed" : "now")}
-                  onPress={() => void moveSessions({ from: account.id, to: transfer, mode }).then(
-                    ({ changed, skipped }) => toast.show(t("transferResult", { changed, skipped })),
-                    (error) => toast.error(String(error)),
-                  ).finally(() => void sessions.refetch())} />)}
-              </View>}
-            </SettingsCard>}
-            {sessions.error && <Text style={caption}>{sessions.error.message}</Text>}
-          </View>}
-        </View>
-      </SettingsCard>)}
     </View>
   </ScrollView>;
 }
@@ -287,12 +361,11 @@ export function DraftAccount({ host }: PluginHostProps) {
   const { t } = useTranslation(messages);
   const composer = useComposer();
   const eligible = composer.context !== "agent" && isAgy(composer.agent.provider);
-  const rpc = useRpc(list);
-  const state = useQuery({ queryKey: queryKey(host.id), queryFn: () => rpc({}), enabled: eligible, staleTime: 10_000 }).data;
+  const state = useAccounts(host.id, eligible).data;
   if (!eligible || !state) return null;
   const selected = composer.agent.metadata[ACCOUNT];
   const options = [{ label: t("auto"), value: "auto" }, ...state.entries.filter(selectable).map((entry) => ({
-    label: entry.label, value: entry.id, description: entry.note || t(entry.availability),
+    label: entry.label, value: entry.id, description: [entry.note, shortQuota(entry, composer.agent.model)].filter(Boolean).join(" · ") || t(entry.availability),
   }))];
   return <Select title={t("choose")} icon="UserRound"
     value={typeof selected === "string" ? selected : state.defaultId} options={options}
@@ -316,20 +389,23 @@ export function SwitchOptions({ host, theme, agentId }: PluginHostProps & { agen
   const active = lookup(current.data?.effective);
   const next = lookup(current.data?.next);
   const choice = target ?? next?.id ?? active?.id ?? SYSTEM;
+  const selected = lookup(choice);
+  const compatible = !current.data?.model || !selected?.models || supportsVariant(selected.models, current.data.model);
   return <View style={{ gap: 8, padding: 10 }}>
     <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{t("active")} · {active?.label ?? "…"}</Text>
     {next && <Text style={{ color: theme.colors.foregroundMuted }}>{t("next")} · {next.label}</Text>}
     {current.error && <Text style={{ color: theme.colors.statusDanger }}>{current.error.message}</Text>}
     <SettingsCard>
       <SettingsSelect label={t("choose")} value={choice} options={accounts.data?.entries.filter(selectable).map((entry) => ({
-        label: entry.label, value: entry.id,
+        label: [entry.label, shortQuota(entry, current.data?.model)].filter(Boolean).join(" · "), value: entry.id,
       })) ?? []} onValueChange={setTarget} />
     </SettingsCard>
-    <Quotas theme={theme} value={lookup(choice)?.quota ?? null} />
+    {!compatible && <Text style={{ color: theme.colors.statusWarning }}>{t("incompatibleModel")}</Text>}
+    <Quotas theme={theme} entry={selected} model={current.data?.model} />
     <View style={actionRow}>
-      <Action text={t("queue")} theme={theme} disabled={update.isPending || choice === active?.id}
+      <Action text={t("queue")} theme={theme} disabled={update.isPending || choice === active?.id || !compatible}
         onPress={() => update.mutate({ next: choice, when: "on-open" })} />
-      <Action text={t("now")} theme={theme} disabled={update.isPending || choice === active?.id}
+      <Action text={t("now")} theme={theme} disabled={update.isPending || choice === active?.id || !compatible || current.data?.busy}
         onPress={() => update.mutate({ next: choice, when: "now" })} />
       {next && <Action text={t("clear")} theme={theme} onPress={() => update.mutate({ next: null, when: "on-open" })} />}
     </View>
@@ -346,11 +422,19 @@ function QuotaPopover({ theme, host, close, openScreen }: PluginPopoverProps) {
   const write = useRpc(edit);
   const query = useQueryClient();
   const toast = useToast();
-  return <ScrollView contentContainerStyle={{ padding: 12, gap: 12 }}>
-    {state?.entries.map((account) => <View key={account.id} style={{ gap: 5 }}>
-      <Text style={{ fontWeight: "600", color: theme.colors.foreground }}>{account.label}</Text>
-      <Quotas value={account.quota} theme={theme} />
-    </View>)}
+  const panel = useQuotaPanel(host.id);
+  return <ScrollView contentContainerStyle={{ padding: 14, gap: 11 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+      <Text style={{ color: theme.colors.foreground, fontSize: 17, fontWeight: "700", flexShrink: 1 }}>{t("quotaTitle")}</Text>
+      <RefreshButton theme={theme} busy={panel.checking} onPress={() => panel.refresh()} />
+    </View>
+    {panel.error && <Text style={{ color: theme.colors.statusWarning }}>{panel.error.message}</Text>}
+    {state?.entries.map((account) => <SettingsCard key={account.id}>
+      <View style={{ padding: 12, gap: 11 }}>
+        <AccountHeader entry={account} theme={theme} current={state.defaultId === account.id} />
+        <Quotas entry={account} theme={theme} checking={panel.checkingAccount(account.id)} />
+      </View>
+    </SettingsCard>)}
     {state && <SettingsCard>
       <SettingsSelect label={t("default")} value={state.defaultId} options={[
         { value: "auto", label: t("auto") }, ...state.entries.filter(selectable).map(({ id, label }) => ({ label, value: id })),

@@ -7,10 +7,10 @@
 | 设置或命令面板 → Antigravity 账号 | 管理账号、登录和重新授权、备注、排序、默认账号、查询及批量迁移会话、回收 profile 文件 |
 | 新会话输入框 → 账号 | 选择系统登录、已授权 profile 或按优先级自动选择 |
 | 已有会话输入框 → 账号 | 立即切换空闲会话，或在下次打开时切换。也可用 `/account [名称或编号]` |
-| 原生使用情况 | 每台 daemon 的系统登录和附加账号。卡片显示套餐、已保存余量、重置时间和采集时间 |
-| 设置中的侧栏开关 | 显示快捷额度弹层。默认隐藏该行，命令面板和输入框旁的入口仍可使用 |
+| 原生使用情况 | 按 daemon 显示系统登录和附加账号。读取套餐、各模型池的余额、重置时间和更新时间 |
+| 设置中的侧栏开关 | 打开带刷新和默认账号选择的快捷额度弹层。默认隐藏，命令面板和输入框旁的入口仍可使用 |
 | 时间线和输入框旁 | `ask_question` 的单选、多选、自定义回复和跳过。任务清单与 `schedule`、`run_workflow`、`send_message` 摘要 |
-| Orchestrator | 从账号页设置 Planner 和 Executor，也可用 `/orchestrator planner <model>`、`executor <model>` 或 `default`。刷新账号可用模型后，也可选择均衡或最高质量预设 |
+| Orchestrator | 从账号页或 Orchestrator 会话的输入区设置 Planner 和 Executor。支持全局值、账号覆盖、均衡或最高质量预设，以及 `/orchestrator` 命令 |
 
 Token 统计和用量筛选在独立的 **Token Usage** 插件中。浏览及引用会话产物使用 **Antigravity 产物**。AGY 内部子代理接入的是 Paseo 的原生列表，需要 daemon 上的 [Antigravity provider 补丁](https://github.com/ms903/paseo/tree/fix/antigravity-native-subagents)。
 
@@ -24,4 +24,8 @@ Token 统计和用量筛选在独立的 **Token Usage** 插件中。浏览及引
 
 ## 套餐额度
 
-首次加载会导入已有的额度快照。也可在账号页录入经过核实的额度及采集时间。额度数据只作展示，已用 Token 和估算费用由 Token Usage 单独统计。实时配额刷新与依赖实时额度的自动切换需要 AGY 支持的数据接口。参见 [Paseo 0.18.1 的变更说明](https://github.com/getpaseo/paseo/pull/10953)。
+账号登录后会调用 daemon 上的 `agy -p /usage --output-format json` 查询额度，账号页和原生「使用情况」共享读数。账号卡片可以刷新单个账号，顶部按钮可以刷新全部。获取失败时保留上次读数并提示原因。账号管理菜单仍支持录入一份有时间戳的快照。
+
+「自动选择」可以按优先顺序、剩余额度或重置时间挑选账号。可以设置低额度时在打开会话阶段换号，把某个账号设为仅手动使用，或清除其暂停时间。打开「失败后自动续跑」后，已识别的临时错误可先在当前账号重试，遇到额度或授权错误可切换到其他可用账号再发送 `Continue.`。该开关默认关闭，自动恢复会留下时间线记录。
+
+原版的逐项对照与验证范围见[功能对照](../../docs/antigravity-parity.md)。

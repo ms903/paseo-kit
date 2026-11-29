@@ -85,7 +85,15 @@ export class LoginSessions {
 
   constructor(private readonly profiles: Profiles) {}
 
-  async start(profile: string) {
+  profileOf(id: string) {
+    return this.active.get(id)?.profile;
+  }
+
+  busy(profile: string) {
+    return this.starting.has(profile) || [...this.active.values()].some((session) => session.profile === profile);
+  }
+
+  async start(profile: string, beforeSpawn?: () => Promise<void>) {
     if (this.disposed || this.starting.has(profile)) throw new Error("A sign-in is already being prepared.");
     this.starting.add(profile);
     try {
@@ -95,6 +103,7 @@ export class LoginSessions {
         this.cancel(id);
         await session.done;
       }
+      await beforeSpawn?.();
 
       const [executable, ...args] = await this.profiles.prepareLogin(profile, ["acp", "--login"]);
       if (this.disposed) throw new Error("The plugin stopped.");

@@ -39,7 +39,7 @@ function previousQuota(id: string, previous: Record<string, unknown>): Quota | n
     resetAt: bucket.disabled ? null : z.iso.datetime({ offset: true }).safeParse(bucket.resetTime).data ?? null,
   })));
   return quota.safeParse({
-    observedAt: checkedAt, plan: plan?.name.slice(0, 100) || null, windows,
+    observedAt: checkedAt, plan: plan?.name.slice(0, 100) || null, windows, source: "snapshot",
   }).data ?? null;
 }
 

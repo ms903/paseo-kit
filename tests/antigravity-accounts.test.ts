@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { AccountStore, sessionChoice } from "../plugins/antigravity-accounts/server/accounts";
 import { LoginSessions } from "../plugins/antigravity-accounts/server/login";
+import { LiveQuota } from "../plugins/antigravity-accounts/server/live-quota";
+import { Orchestrator } from "../plugins/antigravity-accounts/server/orchestrator";
 import { Profiles } from "../plugins/antigravity-accounts/server/profiles";
 import { quotaSource } from "../plugins/antigravity-accounts/server/quota";
+import { pickAccount } from "../plugins/antigravity-accounts/server/routing";
 import { answerText, compactTool, questionOf } from "../plugins/antigravity-accounts/shared/tools";
-import { ACCOUNT, LAUNCH_HOME, LEGACY_RUNTIME, PENDING, SYSTEM } from "../plugins/antigravity-accounts/shared/accounts";
+import { account, ACCOUNT, LAUNCH_HOME, LEGACY_RUNTIME, PENDING, SYSTEM } from "../plugins/antigravity-accounts/shared/accounts";
+import { defaultRouting } from "../plugins/antigravity-accounts/shared/routing";
 
 test("imports saved accounts and quota dates and reports the daemon's system account", async () => {
   const root = await mkdtemp(join(tmpdir(), "paseo-kit-agy-"));
@@ -187,6 +191,121 @@ test("reports sign-in failures without exposing output or treating an unchanged 
       }
     }
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+test("reads verified profile quota and plan through agy and shares the reading with native Usage", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-agy-quota-"));
+  const profile = "a012a6789";
+  const executable = join(root, "fixture.cjs");
+  const failure = join(root, "fail");
+  class QuotaProfiles extends Profiles {
+    override async prepareLogin(id: string, args: string[]) {
+      assert.equal(id, profile);
+      return [process.execPath, executable, failure, ...args];
+    }
+  }
+  const profiles = new QuotaProfiles(root, join(root, "gemini"));
+  const store = new AccountStore(profiles);
+  const live = new LiveQuota(store, () => false);
+  try {
+    const home = join(profiles.home(profile), ".gemini", "antigravity-cli");
+    await mkdir(home, { recursive: true, mode: 0o700 });
+    await writeFile(join(home, "antigravity-oauth-token"), "inert profile marker", { mode: 0o600 });
+    await writeFile(join(root, "accounts.json"), JSON.stringify({ accounts: [{ id: profile, label: "Ultra" }] }), { mode: 0o600 });
+    await writeFile(executable, String.raw`
+const [fail, command, ...args] = process.argv.slice(2);
+const fs = require("node:fs");
+if (command === "-p") {
+  require("node:assert/strict").deepEqual(args, ["/usage", "--output-format", "json"]);
+  if (fs.existsSync(fail)) {
+    process.stderr.write("dial tcp: lookup oauth2.googleapis.com: no such host\n");
+    process.exit(1);
+  }
+  console.log(JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [
+    { name: "Gemini Models", buckets: [
+      { id: "weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0, reset_time: "2031-05-05T00:00:00Z" },
+      { id: "5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 0.62, reset_time: "1970-01-01T00:00:00Z" },
+      { id: "daily", name: "Daily limit", window: "daily", disabled: true },
+    ] },
+    { name: "Claude and GPT models", buckets: [
+      { id: "weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.91 },
+    ] },
+  ] } } }));
+} else if (command === "acp") {
+  require("node:readline").createInterface({input:process.stdin}).on("line", (line) => {
+    const { id, method, params } = JSON.parse(line);
+    if (method === "initialize") console.log(JSON.stringify({id, result:{
+      agentCapabilities:{_meta:{antigravity:{tier:true}}}, authMethods:[{id:"oauth-personal"}],
+    }}));
+    if (method === "authenticate" && params.methodId === "oauth-personal") console.log(JSON.stringify({id, result:{
+      _meta:{antigravity:{tier:{id:"ultra", name:"Google AI Ultra"}}},
+    }}));
+  });
+}
+`, { mode: 0o600 });
+    const running = live.refresh(profile);
+    assert.equal(live.refresh(profile), running);
+    const reading = await running;
+    assert.equal(reading.issue, undefined);
+    assert.equal(reading.quota?.plan, "Google AI Ultra");
+    assert.deepEqual(reading.quota?.windows.map(({ remaining }) => remaining), [0, 0.62, 0.91]);
+    assert.equal(reading.quota?.windows[1].resetAt, null);
+    const report = await quotaSource(store, live).fetch({ id: profile });
+    assert.equal(report.status, "available");
+    if (report.status === "available") assert.equal(report.windows[0].remainingPct, 0);
+    assert.equal((await new AccountStore(profiles).read()).accounts.find(({ id }) => id === profile)?.quota?.source, "agy");
+    await writeFile(failure, "", { mode: 0o600 });
+    const failed = await live.refresh(profile, true);
+    assert.equal(failed.issue, "network");
+    assert.equal(failed.quota?.observedAt, reading.quota?.observedAt);
+  } finally {
+    live.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("routes only to an eligible account with room in the requested model pool", () => {
+  const now = Date.parse("2026-11-29T12:00:00Z");
+  const budget = (gemini: number, other: number, reset: string) => ({
+    observedAt: new Date(now).toISOString(), plan: null, source: "agy",
+    windows: [["Gemini Models", gemini], ["Claude and GPT models", other]].map(([pool, remaining]) => ({
+      id: "weekly", pool, label: "Weekly", period: "weekly", remaining, resetAt: reset,
+    })),
+  });
+  const profile = "a01234567";
+  const system = account.parse({ id: SYSTEM, availability: "system", label: "Primary", note: "",
+    quota: budget(0, 0.96, "2026-11-30T12:00:00Z") });
+  const ultra = account.parse({ id: profile, availability: "ready", label: "Ultra", note: "",
+    quota: budget(0.84, 0.66, "2026-12-01T12:00:00Z"), models: ["gemini-4-neon-xhigh", "claude-opus-5-5-high"] });
+  const entries = [system, ultra];
+  assert.equal(pickAccount(entries, "gemini-4-neon", defaultRouting, undefined, undefined, now), profile);
+  assert.equal(pickAccount(entries, "claude-opus-5-5-high", { ...defaultRouting, strategy: "quota" }, undefined, undefined, now), SYSTEM);
+  assert.equal(pickAccount([system, { ...ultra, manualOnly: true }], "gemini-4-neon", defaultRouting, undefined, undefined, now), undefined);
+  assert.equal(pickAccount(entries, "gemini-4-neon", defaultRouting, undefined, 0.2, now), profile);
+  assert.equal(pickAccount(entries, "gemini-4-neon", defaultRouting, undefined, 0.2, now + 6 * 60_000), undefined);
+});
+
+test("profile Orchestrator inherits global choices, keeps an override, and can inherit again", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-agy-orchestrator-"));
+  const id = "a01234567";
+  const profiles = new Profiles(root, join(root, "global-gemini"));
+  const controls = new Orchestrator(profiles);
+  try {
+    const file = join(profiles.home(id), ".gemini", "antigravity-cli", "settings.json");
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+    await writeFile(file, JSON.stringify({ other: true }), { mode: 0o600 });
+    await controls.edit(SYSTEM, { planner: "gemini-4-neon-xhigh" });
+    await controls.apply(id);
+    assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { other: true, orchestrator: { planner: "gemini-4-neon-xhigh" } });
+    await controls.edit(id, { planner: "gemini-4-carbon-high" });
+    await controls.edit(SYSTEM, { planner: "gemini-4-hydrogen-medium" });
+    await controls.apply(id);
+    assert.equal((await controls.read(id)).planner, "gemini-4-carbon-high");
+    await controls.edit(id, {}, true);
+    assert.equal((await controls.read(id)).planner, "gemini-4-hydrogen-medium");
+  } finally {
+    controls.stop();
     await rm(root, { recursive: true, force: true });
   }
 });

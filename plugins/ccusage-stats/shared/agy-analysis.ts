@@ -22,6 +22,7 @@ export const agyAnalysis = defineRpc({
     daily: z.array(z.object({ day: z.iso.date(), sources: z.array(z.object({ agent: z.string(), tokens: z.number() })) })),
     models: z.array(metrics.extend({ key: z.string() })),
     accounts: z.array(z.object({ id: z.string(), label: z.string() })),
+    byAccount: z.array(metrics.extend({ id: z.string(), label: z.string() })),
     sessions: z.array(metrics.extend({ id: z.string(), key: z.string(), agentId: z.string().nullable(), title: z.string().nullable() })),
   }),
 });

@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
-import { useRpc, useSettings, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { SettingsAction, SettingsCard, SettingsSelect, TextInput } from "@getpaseo/plugin/client/ui";
-import { agyAnalysis, agyPricing, rateTable, type AgyFilters, type AgyMetrics } from "../shared/agy-analysis";
+import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { SettingsCard, SettingsSelect } from "@getpaseo/plugin/client/ui";
+import { agyAnalysis, type AgyFilters, type AgyMetrics } from "../shared/agy-analysis";
+import { AgyPricingEditor } from "./agy-pricing";
 import { ActivityCalendar } from "./dashboard";
 import { formatCost, formatPercent, formatTokens } from "./format";
 
@@ -46,9 +47,6 @@ export function AntigravityAnalysis({ theme, host, navigation }: PluginScreenPro
   const [selected, setSelected] = useState<string>();
   const [width, setWidth] = useState(300);
   const request = useRpc(agyAnalysis);
-  const pricing = useSettings(agyPricing);
-  const [priceText, setPriceText] = useState<string>();
-  const [priceError, setPriceError] = useState<string>();
   const analysis = useQuery({ queryKey: ["agy-analysis", host.id, filters], queryFn: () => request(filters),
     staleTime: 2 * 60_000, placeholderData: (old) => old });
   const results = analysis.data;
@@ -69,25 +67,7 @@ export function AntigravityAnalysis({ theme, host, navigation }: PluginScreenPro
         { label: "All models", value: "" }, ...results?.models.map(({ key }) => ({ label: key, value: key })) ?? [],
       ]} onValueChange={(model) => setFilters({ ...filters, model: model || undefined })} />
     </SettingsCard>
-    {pricing.status === "ready" && <SettingsCard>
-      <SettingsAction label="Custom prices per million tokens" actionLabel={priceText === undefined ? "Edit" : "Close"}
-        onPress={() => setPriceText(priceText === undefined ? JSON.stringify(pricing.values.overrides ?? {}, null, 2) : undefined)} />
-      {priceText !== undefined && <View style={{ gap: 6, padding: 10 }}>
-        <Text style={muted}>Use the model ID and its input, cached, and output rates in USD.</Text>
-        <TextInput multiline value={priceText} onChangeText={setPriceText} accessibilityLabel="Custom price JSON"
-          placeholder={'{"gemini-4-neon":{"input":3,"cached":0.15,"output":15}}'} />
-        <SettingsAction label="Apply price overrides" actionLabel="Save" disabled={pricing.saving} onPress={() => {
-          try {
-            const overrides = rateTable.parse(JSON.parse(priceText));
-            setPriceError(undefined);
-            void pricing.save({ overrides }, pricing.revision).then(() => void analysis.refetch());
-          } catch {
-            setPriceError("Enter a price table with model IDs and valid USD rates.");
-          }
-        }} />
-        {priceError && <Text style={{ color: theme.colors.statusDanger }}>{priceError}</Text>}
-      </View>}
-    </SettingsCard>}
+    <AgyPricingEditor theme={theme} models={results?.models.map(({ key }) => key) ?? []} onSaved={() => void analysis.refetch()} />
     {analysis.isFetching && <ActivityIndicator color={theme.colors.accent} />}
     {analysis.error && <Text style={{ color: theme.colors.statusDanger }} onPress={() => void analysis.refetch()}>
       {analysis.error.message}
@@ -129,6 +109,19 @@ export function AntigravityAnalysis({ theme, host, navigation }: PluginScreenPro
         <SettingsSelect label="Sort by" value={sort}
           options={Object.entries(names).map(([value, label]) => ({ value, label }))}
           onValueChange={(key) => setSort(key as Metric)} />
+        <View style={{ gap: 5, padding: 12 }}>
+          <Text style={heading}>By account</Text>
+          {[...results.byAccount].sort((a, b) => (value(b, sort) ?? -1) - (value(a, sort) ?? -1)).map((row) =>
+            <Pressable key={row.id} accessibilityRole="button" onPress={() => setFilters({
+              ...filters, account: filters.account === row.id ? undefined : row.id,
+            })} style={{ flexDirection: "row", alignItems: "center", minHeight: 34, gap: 6 }}>
+              <Text style={{ color: theme.colors.foreground, flex: 1 }}>{row.label}</Text>
+              <Text style={muted}>{reading(value(row, sort), sort)}</Text>
+            </Pressable>)}
+          <View style={{ flexDirection: "row", justifyContent: "space-between", paddingTop: 6, borderTopWidth: 1, borderColor: theme.colors.border }}>
+            <Text style={muted}>Total</Text><Text style={heading}>{reading(value(results.totals, sort), sort)}</Text>
+          </View>
+        </View>
         <View style={{ gap: 5, padding: 12 }}>
           <Text style={heading}>Models</Text>
           {[...results.models].sort((a, b) => (value(b, sort) ?? -1) - (value(a, sort) ?? -1)).map((row) =>

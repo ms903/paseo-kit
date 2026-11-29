@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useComposers, useRpc, useTranslation, type PluginAgentPanelProps } from "@getpaseo/plugin/client";
-import { copyText, Icon, useToast } from "@getpaseo/plugin/client/ui";
+import { copyText, Icon, Markdown, SettingsSelect, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { ActivityIndicator, Image, Pressable, ScrollView, Text, TextInput, View, type PressableStateCallbackType } from "react-native";
@@ -64,11 +64,10 @@ function Preview({ theme, hostId, scope, item, rootConversationId }: {
   });
   const data = result.isError ? undefined : result.data;
   const caption = { fontSize: 12, color: colors.foregroundMuted };
-  const copy = async () => {
-    if (!data) return;
+  const copy = async (value: string, message: string) => {
     try {
-      await copyText(data.absolutePath);
-      toast.show(t("copied"));
+      await copyText(value);
+      toast.show(message);
     } catch {
       toast.show(t("copyError"));
     }
@@ -95,7 +94,9 @@ function Preview({ theme, hostId, scope, item, rootConversationId }: {
       {data ? (
         <>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            <Action theme={theme} label={t("copy")} icon="Copy" onPress={() => void copy()} />
+            <Action theme={theme} label={t("copy")} icon="Copy" onPress={() => void copy(data.absolutePath, t("copied"))} />
+            {data.kind === "text" ? <Action theme={theme} label={t("copyContent")} icon="Clipboard"
+              onPress={() => void copy(data.text, t("copiedContent"))} /> : null}
             {composer ? <Action theme={theme} label={t("insert")} icon="TextCursorInput" onPress={() => void insert()} /> : null}
           </View>
           {data.kind === "image" ? (
@@ -105,8 +106,9 @@ function Preview({ theme, hostId, scope, item, rootConversationId }: {
           {data.kind === "text" ? (
             <>
               {data.truncated ? <Text style={caption}>{t("previewLimit")}</Text> : null}
-              <Text selectable style={{ padding: 10, backgroundColor: colors.surface1, color: colors.foreground,
-                borderRadius: 8, fontSize: 13, lineHeight: 20 }}>{data.text}</Text>
+              {/\.(md|markdown)$/i.test(item.path) ? <Markdown>{data.text}</Markdown> :
+                <Text selectable style={{ padding: 10, backgroundColor: colors.surface1, color: colors.foreground,
+                  borderRadius: 8, fontSize: 13, lineHeight: 20 }}>{data.text}</Text>}
             </>
           ) : null}
           {data.kind === "tooLarge" ? <Text style={caption}>{t("imageLimit")}</Text> : null}
@@ -126,6 +128,7 @@ function Panel({ theme, host, workspaceId, params }: PluginAgentPanelProps) {
   const { t } = useTranslation(messages);
   const [width, setWidth] = useState(0);
   const [search, setSearch] = useState("");
+  const [owner, setOwner] = useState("");
   const [selected, select] = useState<string | null>(null);
   const list = useRpc(listArtifacts);
   const scope = { workspaceId, agentId: params.agentId };
@@ -137,7 +140,12 @@ function Panel({ theme, host, workspaceId, params }: PluginAgentPanelProps) {
   const ready = data?.status === "ready" ? data : undefined;
   const items = ready?.items ?? [];
   const match = search.trim().toLowerCase();
-  const visible = items.filter((item) => item.path.toLowerCase().includes(match));
+  const ownerLabel = (artifact: Artifact) => artifact.conversationId === ready?.conversationId ? t("main") :
+    artifact.ownerTitle ?? t("child");
+  const owners = new Map(items.map((artifact) => [artifact.conversationId, ownerLabel(artifact)]));
+  const ownerFilter = owners.has(owner) ? owner : "";
+  const visible = items.filter((item) => (!ownerFilter || item.conversationId === ownerFilter) &&
+    (item.path + " " + ownerLabel(item)).toLowerCase().includes(match));
   const item = visible.find((item) => artifactKey(item) === selected);
   const split = width >= 680;
   const caption = { fontSize: 12, color: colors.foregroundMuted };
@@ -150,6 +158,9 @@ function Panel({ theme, host, workspaceId, params }: PluginAgentPanelProps) {
           borderRightWidth: split ? 1 : 0, borderColor: colors.border }}>
           <View style={{ padding: 12, gap: 8 }}>
             <Action theme={theme} label={t("refresh")} icon="RefreshCw" disabled={query.isFetching} onPress={() => void query.refetch()} />
+            {owners.size > 1 && <SettingsSelect label={t("owner")} value={ownerFilter} options={[
+              { value: "", label: t("allOwners") }, ...[...owners].map(([value, label]) => ({ value, label })),
+            ]} onValueChange={(next) => { setOwner(next); select(null); }} />}
             {items.length > 1 ? (
               <TextInput accessibilityLabel={t("search")} placeholder={t("search")} placeholderTextColor={colors.foregroundMuted}
                 value={search} onChangeText={setSearch} autoCapitalize="none" autoCorrect={false} maxLength={160}
@@ -164,9 +175,9 @@ function Panel({ theme, host, workspaceId, params }: PluginAgentPanelProps) {
             {visible.map((artifact) => {
               const key = artifactKey(artifact);
               const active = key === selected;
-              const owner = artifact.ownerAgentId === scope.agentId ? t("main") : artifact.ownerTitle ?? t("child");
+              const ownerName = ownerLabel(artifact);
               return (
-                <Pressable key={key} accessibilityRole="button" accessibilityLabel={`${artifact.path}, ${owner}`}
+                <Pressable key={key} accessibilityRole="button" accessibilityLabel={`${artifact.path}, ${ownerName}`}
                   accessibilityState={{ selected: active }} onPress={() => select(key)}
                   style={({ hovered, pressed }: HoverState) => ({
                     padding: 8, minHeight: 46, flexDirection: "row", gap: 8, alignItems: "center", borderRadius: 7,
@@ -175,7 +186,7 @@ function Panel({ theme, host, workspaceId, params }: PluginAgentPanelProps) {
                   <Icon name={fileIcons[artifact.kind]} size={16} color={active ? colors.accent : colors.foregroundMuted} />
                   <View style={{ flex: 1, gap: 3 }}>
                     <Text numberOfLines={2} style={{ fontSize: 13, fontWeight: "500", color: colors.foreground }}>{artifact.path}</Text>
-                    <Text numberOfLines={1} style={caption}>{owner} · {bytesLabel(artifact.bytes)}</Text>
+                    <Text numberOfLines={1} style={caption}>{ownerName} · {bytesLabel(artifact.bytes)}</Text>
                   </View>
                 </Pressable>
               );

@@ -7,12 +7,15 @@ import { ACCOUNT, account, accountId, accounts, edit, label, LEGACY_RUNTIME, not
 import { privateDirectory, readObject, writeObject } from "./files";
 import { migrateAccounts } from "./legacy";
 import { Profiles } from "./profiles";
+import { defaultRouting, routingSettings } from "../shared/routing";
 
-const storedAccount = z.object({ id: accountId, label, note, quota: quota.nullable(), legacy: z.boolean() });
+const storedAccount = z.object({ id: accountId, label, note, quota: quota.nullable(), legacy: z.boolean(),
+  manualOnly: z.boolean().default(false) });
 const stateSchema = z.object({
   version: z.literal(1),
   accounts: z.array(storedAccount),
   defaultId: accounts.shape.defaultId,
+  routing: routingSettings.default(defaultRouting),
 });
 type State = z.infer<typeof stateSchema>;
 type Metadata = Readonly<Record<string, unknown>>;
@@ -58,7 +61,7 @@ export class AccountStore {
         await this.profiles.ready(entry.id) ? "ready" : legacy ? "unverified" : "sign-in";
       return { ...entry, availability };
     }));
-    return { entries, defaultId: state.defaultId, canPrepareLogin: await this.profiles.canPrepare() };
+    return { entries, defaultId: state.defaultId, canPrepareLogin: await this.profiles.canPrepare(), routing: state.routing };
   }
 
   async selectable(id: string) {
@@ -82,10 +85,12 @@ export class AccountStore {
   }
 
   edit(input: RpcInput<typeof edit>) {
-    const task = this.queue.then(async () => {
-      const state = structuredClone(await this.read());
+    return this.update(async (state) => {
       if (input.action === "add") {
-        state.accounts.push({ id: "a" + randomBytes(8).toString("hex"), label: input.label, note: "", quota: null, legacy: false });
+        state.accounts.push({ id: "a" + randomBytes(8).toString("hex"), label: input.label, note: "", quota: null,
+          legacy: false, manualOnly: false });
+      } else if (input.action === "routing") {
+        state.routing = { ...state.routing, ...input.options };
       } else {
         const index = state.accounts.findIndex((entry) => entry.id === input.accountId);
         const entry = state.accounts[index];
@@ -103,7 +108,10 @@ export class AccountStore {
             break;
           case "quota":
             if (input.snapshot && Date.parse(input.snapshot.observedAt) > Date.now()) throw new Error("The quota snapshot is dated in the future.");
-            entry.quota = input.snapshot;
+            entry.quota = input.snapshot ? { ...input.snapshot, source: "snapshot" } : null;
+            break;
+          case "manual":
+            entry.manualOnly = input.enabled;
             break;
           case "move": {
             const next = index + input.by;
@@ -119,9 +127,25 @@ export class AccountStore {
             break;
         }
       }
-      await writeObject(this.file, state);
-      this.state = Promise.resolve(state);
-      return this.view(state);
+    }).then((state) => this.view(state));
+  }
+
+  async recordQuota(id: string, reading: z.infer<typeof quota> | null) {
+    await this.update((state) => {
+      const entry = state.accounts.find((item) => item.id === id);
+      if (!entry) return false;
+      entry.quota = reading;
+    });
+  }
+
+  private update(change: (state: State) => void | false | Promise<void | false>) {
+    const task = this.queue.then(async () => {
+      const state = structuredClone(await this.read());
+      if (await change(state) !== false) {
+        await writeObject(this.file, state);
+        this.state = Promise.resolve(state);
+      }
+      return state;
     });
     this.queue = task.catch(() => undefined);
     return task;
