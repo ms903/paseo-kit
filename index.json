@@ -29,12 +29,12 @@
   "plugins": [
     {
       "id": "ms903/antigravity-accounts",
-      "name": "Antigravity accounts",
-      "description": "Manage Antigravity accounts and quota snapshots on an Ubuntu daemon.",
+      "name": "Antigravity Workbench",
+      "description": "Manage Antigravity accounts, quotas, interactive tools and session artifacts on an Ubuntu daemon.",
       "translations": {
         "zh-CN": {
-          "name": "Antigravity 账号",
-          "description": "管理 Ubuntu daemon 上的 Antigravity 账号和额度快照。"
+          "name": "Antigravity 工作台",
+          "description": "管理 Ubuntu 主机上的 Antigravity 账号、额度、交互工具和会话产物。"
         }
       },
       "license": "Apache-2.0",
@@ -46,52 +46,19 @@
       },
       "repository": {
         "url": "https://github.com/ms903/paseo-kit",
-        "commit": "85b2f1342597bcc729100e176d0f76f8535ea567"
+        "commit": "ecdd12914bb798db33a296bb4bac121a37c7f54b"
       },
       "artifact": {
         "kind": "git",
         "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "85b2f1342597bcc729100e176d0f76f8535ea567",
+        "commit": "ecdd12914bb798db33a296bb4bac121a37c7f54b",
         "pluginPath": "plugins/antigravity-accounts"
       },
       "media": [],
-      "submittedAt": "2026-11-29T15:27:03Z",
-      "reviewedAt": "2026-11-29T15:27:03Z",
-      "updatedAt": "2026-11-29T15:27:03Z",
-      "publishedAt": "2026-11-29T15:27:03Z"
-    },
-    {
-      "id": "ms903/antigravity-artifacts",
-      "name": "Antigravity Artifacts",
-      "description": "Find and preview artifacts from the current Antigravity agent and its Paseo child agents on a Linux daemon.",
-      "translations": {
-        "zh-CN": {
-          "name": "Antigravity 产物",
-          "description": "在 Linux daemon 上查看当前 Antigravity 会话及其 Paseo 子 Agent 的产物。"
-        }
-      },
-      "license": "Apache-2.0",
-      "categories": [
-        "antigravity"
-      ],
-      "author": {
-        "github": "ms903"
-      },
-      "repository": {
-        "url": "https://github.com/ms903/paseo-kit",
-        "commit": "1ce749b3f250379365b4680834e27f59253cff05"
-      },
-      "artifact": {
-        "kind": "git",
-        "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "1ce749b3f250379365b4680834e27f59253cff05",
-        "pluginPath": "plugins/antigravity-artifacts"
-      },
-      "media": [],
-      "submittedAt": "2026-11-29T08:32:00Z",
-      "reviewedAt": "2026-11-29T08:32:00Z",
-      "updatedAt": "2026-11-29T08:32:00Z",
-      "publishedAt": "2026-11-29T08:32:00Z"
+      "submittedAt": "2026-11-29T16:36:09Z",
+      "reviewedAt": "2026-11-29T16:36:09Z",
+      "updatedAt": "2026-11-29T16:36:09Z",
+      "publishedAt": "2026-11-29T16:36:09Z"
     },
     {
       "id": "ms903/ccusage-stats",
@@ -267,5 +234,5 @@
     }
   ],
   "featured": [],
-  "generatedAt": "2026-11-29T16:35:32.000Z"
+  "generatedAt": "2026-11-29T16:36:09.000Z"
 }
