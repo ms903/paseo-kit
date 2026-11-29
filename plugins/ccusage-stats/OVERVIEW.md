@@ -16,6 +16,8 @@ A live stream can show an estimated rate before the provider reports token count
 
 The live meter uses Drenalol’s MIT-licensed Turn Speed implementation. [Upstream](https://github.com/Drenalol/paseo-turn-speed) · [MIT license and copyright](client/turn-speed/LICENSE)
 
+The session panel samples the current speed once a second for a 60-second chart, with gaps when no speed can be measured. While collecting output, it can show a separately labeled reference from recent measured turns in the same session. After a turn ends, an available provider reading for that turn takes priority. The sampling and recent-speed reference follow [Agent Speed's measurement design](https://github.com/zoefix/agent-speed/blob/1f4ee58/spec/METRICS.md#6-engine).
+
 ## How sessions are matched
 
 Paseo stores each agent's provider session id. For Claude Code this is the session id ccusage reports. For Codex it is the thread id at the end of the rollout name. For Antigravity it is the conversation id inside the provider's saved session, which matches the name of the conversation database. The pill follows the provider session when an agent resumes into a new session.

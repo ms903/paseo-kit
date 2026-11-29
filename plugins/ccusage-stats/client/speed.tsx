@@ -2,17 +2,18 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useAgent, useRpc, useSettings } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/react-native";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Pressable, Text, View, type TextStyle } from "react-native";
 import { CCUSAGE_SETTINGS } from "../shared/settings";
 import { sessionSpeedRpc, type SessionSpeedSample } from "../shared/speed";
 import { useFocusedAgentComposer, type ReadAgentComposer } from "./composer-focus";
 import { chartColors } from "./data";
 import { formatDuration, LiveTurnDetails, observedMeasurement, observedPause, outputRate, type ObservedTurn } from "./live-speed-display";
-import { groupTurnSpeeds } from "./speed-format";
+import { groupTurnSpeeds, recentSpeedReference } from "./speed-format";
 import { useSpeedMessages } from "./speed-messages";
 import { FONT } from "./summary";
 import { useLiveSpeed, type TurnSpeedRuntime } from "./turn-speed";
+import { TREND_SECONDS } from "./turn-speed/trend";
 
 type SpeedTarget = { agentId: string } | { sessionId: string; provider: string };
 type Copy = ReturnType<typeof useSpeedMessages>;
@@ -107,14 +108,25 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
       void refetch();
     }
   }, [agentRunning, refetch]);
+  const completedTurnId = observed?.phase === "completed" ? observed.turnId : null;
+  useEffect(() => {
+    if (!completedTurnId) return;
+    // Completed measurements can arrive after the stream has announced its terminal event.
+    const timer = setTimeout(() => void refetch(), 650);
+    return () => clearTimeout(timer);
+  }, [completedTurnId, refetch]);
   const groups = groupTurnSpeeds(query.data?.turns ?? []);
   const active = observed && observed.phase !== "idle" ? observed.phase === "running" : agentRunning ?? query.data?.active === true;
   const pause = observedPause(observed);
   const measured = observedMeasurement(observed);
   const latest = groups[0];
   const primary = latest?.[0];
-  const useObserved = !!measured && (active || !primary || Date.parse(measured.sample.measuredAt) >= Date.parse(primary.measuredAt));
-  const main = useObserved ? measured.sample : active ? undefined : primary;
+  const finalProvider = !active && measured && latest?.find((sample) =>
+    sample.turnId === measured.sample.turnId && sample.source === "provider");
+  const useObserved = !!measured && !finalProvider &&
+    (active || !primary || Date.parse(measured.sample.measuredAt) >= Date.parse(primary.measuredAt));
+  const main = finalProvider || (useObserved ? measured.sample : active ? undefined : primary);
+  const reference = active && !main && !pause ? recentSpeedReference(groups, Date.now(), observed?.turnId) : null;
   const alternates = main && latest?.filter((sample) => sample.turnId === main.turnId &&
     (sample.basis !== main.basis || sample.source !== main.source));
   const liveDetails = observed && observed.phase !== "idle" && (active || useObserved) ? observed : null;
@@ -155,9 +167,13 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
         </>
       ) : (
         <Text style={muted}>
-          {t(active ? "collecting" : query.isError ? "error" : query.isPending ? "loading" : "missing")}
+          {t(pause ?? (active ? "collecting" : query.isError ? "error" : query.isPending ? "loading" : "missing"))}
         </Text>
       )}
+      {reference ? <Text style={muted}>
+        {t("speedReference", { value: `${outputRate(reference.rate, false, copy)} · ${t(basisLabels[reference.basis])}` })}
+      </Text> : null}
+      {observed?.trend.length ? <OutputTrend points={observed.trend} theme={theme} /> : null}
       {query.isError && (main || active) ? <Text style={muted}>{t(active || useObserved ? "historyError" : "error")}</Text> : null}
       {query.isError ? (
         <Pressable accessibilityRole="button" onPress={() => void query.refetch()} style={{ alignSelf: "flex-start", paddingVertical: 6 }}>
@@ -188,6 +204,33 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
     </View>
   );
 }
+
+const OutputTrend = memo(function OutputTrend({ points, theme }: {
+  points: readonly (number | null)[];
+  theme: PluginTheme;
+}) {
+  const copy = useSpeedMessages();
+  const peak = Math.max(...points.map((point) => point ?? 0));
+  if (peak <= 0) return null;
+  const color = chartColors(theme)[0];
+  const label = copy.t("trend", { value: String(TREND_SECONDS) });
+  const scale = copy.t("trendPeak", { value: outputRate(peak, true, copy) });
+  const start = TREND_SECONDS - points.length;
+  return <View testID="usage-speed-trend" accessibilityRole="image" accessibilityLabel={`${label}. ${scale}`} style={{ gap: 4 }}>
+    <View style={{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+      <Text style={{ fontSize: FONT.caption, color: theme.colors.foregroundMuted }}>{label}</Text>
+      <Text style={{ fontSize: FONT.caption, fontVariant: ["tabular-nums"], color: theme.colors.foregroundMuted }}>{scale}</Text>
+    </View>
+    <View importantForAccessibility="no-hide-descendants" style={{ flexDirection: "row", alignItems: "flex-end", gap: 1, height: 30,
+      backgroundColor: theme.colors.surface2, borderRadius: 4, overflow: "hidden" }}>
+      {Array.from({ length: TREND_SECONDS }, (_, index) => {
+        const point = points[index - start];
+        return <View key={index} style={{ flex: 1, minWidth: 0, minHeight: point ? 1 : 0,
+          height: `${point ? point / peak * 100 : 0}%`, borderTopLeftRadius: 1, borderTopRightRadius: 1, backgroundColor: color }} />;
+      })}
+    </View>
+  </View>;
+});
 
 function SpeedExpander({ label, expanded, onChange, theme, testID }: {
   label: string;
