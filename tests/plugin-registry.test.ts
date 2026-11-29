@@ -70,5 +70,30 @@ test("registry advances one published plugin while preserving the other plugin's
   const index = JSON.parse(await readFile(join(after, "index.json"), "utf8"));
   assert.deepEqual(index.plugins.map(({ id }: { id: string }) => id), ["ms903/tabs", "ms903/usage"]);
 
+  await plugin("heartbeat-status", "0.2.0");
+  await plugin("tab-recovery", "0.1.1");
+  await plugin("antigravity-accounts", "0.5.2");
+  await plugin("antigravity-artifacts", "0.2.1");
+  commit("Standalone panels");
+  const sources = [release("heartbeat-status", "0.2.0"), release("tab-recovery", "0.1.1"),
+    release("antigravity-accounts", "0.5.2"), release("antigravity-artifacts", "0.2.1"), tabs];
+  const visible = async (dir: string) => JSON.parse(await readFile(join(dir, "index.json"), "utf8")).plugins.map((row: { id: string }) => row.id);
+  const start = build("standalone", sources);
+  await plugin("heartbeat-status", "0.3.0");
+  commit("Merge session recovery");
+  sources.push(release("heartbeat-status", "0.3.0"));
+  const sessions = build("sessions", sources);
+  assert.ok((await visible(start)).includes("ms903/tab-recovery"));
+  assert.ok(!(await visible(sessions)).includes("ms903/tab-recovery"));
+  assert.ok((await visible(sessions)).includes("ms903/antigravity-artifacts"));
+  await plugin("antigravity-accounts", "0.6.0");
+  commit("Merge Workbench");
+  const workbench = build("workbench", [...sources, release("antigravity-accounts", "0.6.0")]);
+  assert.deepEqual(await visible(workbench), ["ms903/antigravity-accounts", "ms903/heartbeat-status", "ms903/tabs"]);
+  for (const id of ["tabs", "antigravity-artifacts", "tab-recovery"]) {
+    assert.equal(await detail(start, id), await detail(workbench, id));
+  }
+  assert.deepEqual(JSON.parse(await detail(workbench, "heartbeat-status")).categories, ["sessions"]);
+
   assert.throws(() => build("mismatch", [{ ...prerelease, isPrerelease: false }]), /does not match its plugin ID and version/);
 });

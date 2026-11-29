@@ -50,6 +50,15 @@ Paseo 0.18.1 要求先移除同 ID 的旧来源才能换来源，`plugin remove`
 
 新安装默认启用。原来停用的插件可用 `paseo plugin disable <id>` 恢复停用状态。如果安装失败，可用 `paseo plugin install git:ms903/paseo-kit:plugins/<id> --ref <旧提交>` 回到原 Git 安装。通过 `paseo plugin ls --json` 确认 `installation.identity.registry` 指向 Kit 后，日常在 App 的插件页更新即可。
 
+## 两个合并插件的交接
+
+1. 在原 daemon 更新 `heartbeat-status` 到 0.3.0 或更新版本，更新 `antigravity-accounts` 到 0.6.0 或更新版本。同一安装来源可直接在 App 插件页更新。只装了旧独立插件时，先安装对应的合并插件。
+2. 两套都启用时，旧插件继续提供恢复菜单或产物附件。已有产物标签页绑定旧插件 ID，可在同一 Agent 的命令面板选择「在工作台接续此会话的产物面板」，确认文件可读后关闭旧标签页。已选入草稿的产物保留选择时的正文。
+3. 停用旧 `tab-recovery` 和 `antigravity-artifacts`。会话管理会提供「已关闭的会话」，工作台会提供产物面板与附件搜索。首次加载会继承旧插件的停用偏好及恢复条数。之后可在新插件设置单独开关模块。归档记录、账号及产物文件继续使用原 daemon 数据。
+4. 需要回到旧入口时重新启用独立插件。两个旧 ID 仍有各自的注册表详情和固定安装提交。
+
+在每台设备的「设置 → 侧栏 → 侧栏视图」选择「会话管理」。从列表右上的调节按钮设置外观。每台设备可独立选择视图和布局。
+
 ## 维护发布目录
 
 照常在 `main` 合并代码，为要发布的插件创建对应的 GitHub Release，例如 `ccusage-stats-v0.2.0`。**Publish plugin registry** 工作流从各插件最新的正式 Release 生成目录，并将完整目录写入 `plugin-registry` 分支。单纯向 `main` 合并代码时，已发布的条目仍指向各自的 Release。

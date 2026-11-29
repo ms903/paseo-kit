@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
-import { registerArtifacts } from "../plugins/antigravity-artifacts/index.server";
+import { registerArtifacts } from "../plugins/antigravity-accounts/server/artifacts/register";
+import { inheritArtifactPreference } from "../plugins/antigravity-accounts/server/artifacts/module";
 
 test("artifact RPCs list only the current Antigravity session and verified child files on Linux", { skip: process.platform !== "linux" }, async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-artifacts-test-"));
@@ -51,7 +52,8 @@ test("artifact RPCs list only the current Antigravity session and verified child
   const server = {
     handle: (contract: { name: string }, callback: (input: unknown, context: PluginHandlerContext) => Promise<unknown>) => handlers.set(contract.name, callback),
   } as unknown as PluginServerContext;
-  registerArtifacts(server, brain);
+  let enabled = true;
+  registerArtifacts(server, brain, async () => enabled);
   const scope = { agentId: "main", workspaceId: "workspace" };
   const list = (scope: { agentId: string; workspaceId: string }) => handlers.get("artifacts.list")!(scope, { paseo });
   const read = (ownerAgentId: string, conversationId: string, relative: string) => handlers.get("artifacts.read")!({
@@ -81,4 +83,20 @@ test("artifact RPCs list only the current Antigravity session and verified child
   assert.ok(agents.child.labels);
   agents.child.labels["paseo.parent-agent-id"] = "neighbor";
   await assert.rejects(read("child", child, "reports/result.md"), /outside/);
+  enabled = false;
+  assert.deepEqual(await list(scope), { status: "unavailable" });
+  assert.deepEqual(await handlers.get("artifacts.search")!({ query: "" }, { paseo }), { items: [] });
+  await assert.rejects(read("main", current, "notes.txt"), /disabled/);
+});
+
+test("Workbench preserves the old disabled setting and never overwrites later user choices", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "kit-workbench-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "plugin-settings", "antigravity-accounts", "artifacts.json");
+  await writeFile(path.join(root, "config.json"), JSON.stringify({ plugins: { "antigravity-artifacts": { enabled: false } } }));
+  inheritArtifactPreference(root);
+  assert.equal(JSON.parse(await readFile(file, "utf8")).values.enabled, false);
+  await writeFile(file, JSON.stringify({ version: 1, values: { enabled: true } }));
+  inheritArtifactPreference(root);
+  assert.equal(JSON.parse(await readFile(file, "utf8")).values.enabled, true);
 });

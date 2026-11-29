@@ -27,9 +27,9 @@ npm run smoke:host
 需要试用改动时，在隔离的 Paseo 主机中按绝对路径安装相应目录。修改已安装的本地源码后，可单独重新加载插件并查看状态。
 
 ```sh
-paseo plugin reload tab-recovery
+paseo plugin reload heartbeat-status
 paseo plugin ls
-paseo plugin logs tab-recovery
+paseo plugin logs heartbeat-status
 ```
 
 对公式插件的源码修改还需要在其目录执行 `npm run build`，同时提交重新生成的 `index.client.ts`。Git 安装直接加载这个入口。[构建说明](../plugins/paseo-latex-companion/README.md)
@@ -43,22 +43,22 @@ paseo plugin logs tab-recovery
 
 | 插件 | 验证操作 |
 | --- | --- |
-| tab-recovery | 在隔离工作区归档一个可恢复的顶层 agent，从 **Closed agents** 重新打开，确认 agent 和工作区正确。重复点击时只应恢复一次。 |
+| heartbeat-status | 在隔离工作区归档一个可恢复的顶层 agent，从 **Closed sessions** 重新打开，确认 agent 和工作区正确。重复点击时只应恢复一次。 |
 | media-studio | 在 Media 面板打开一段本地素材并播放或定位；上传并重新下载一个跨分块大小的文件，比较原始内容。单独记录 SSH、硬件编码和原生端覆盖情况。 |
 | file-download | 在网页文件预览中按保存快捷键，核对下载名和内容；在编辑器内检查正常保存。多主机连接要核对下载来自当前主机。 |
 
 ## 发布和回退
 
-插件独立发布。在修改了运行时代码的插件里更新 `package.json` 版本及其锁文件根条目，并在仓库更新记录写明影响与验证范围。验证合并后的提交后，给该插件建立形如 `tab-recovery-v0.1.0` 的标签。Release 说明中写入安装命令、依赖和用户能观察到的变化。
+插件独立发布。在修改了运行时代码的插件里更新 `package.json` 版本及其锁文件根条目，并在仓库更新记录写明影响与验证范围。验证合并后的提交后，给该插件建立形如 `heartbeat-status-v0.3.0` 的标签。Release 说明中写入安装命令、依赖和用户能观察到的变化。
 
 发布正式 GitHub Release 后，**Publish plugin registry** 根据各插件的发布标签更新 `plugin-registry` 分支。注册表安装使用对应插件的提交，普通 Git 安装使用仓库默认分支。[注册表发布和迁移](plugin-registry.md)
 
-下面以标签恢复为例。Git 的 `--ref` 可选择分支、标签或提交。安装时选择某个标签只影响这次选择；以后运行普通的 `update` 仍会检查远端默认分支。
+下面以会话管理为例。Git 的 `--ref` 可选择分支、标签或提交。安装时选择某个标签只影响这次选择；以后运行普通的 `update` 仍会检查远端默认分支。
 
 ```sh
-paseo plugin install git:ms903/paseo-kit:plugins/tab-recovery --ref tab-recovery-v0.1.0
-paseo plugin update tab-recovery --check
-paseo plugin update tab-recovery --ref tab-recovery-v0.1.0
+paseo plugin install git:ms903/paseo-kit:plugins/heartbeat-status --ref heartbeat-status-v0.3.0
+paseo plugin update heartbeat-status --check
+paseo plugin update heartbeat-status --ref heartbeat-status-v0.3.0
 ```
 
 ## 来源与历史

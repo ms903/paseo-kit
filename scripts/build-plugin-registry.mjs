@@ -11,6 +11,12 @@ function git(...args) {
 }
 
 const publishedTag = /^([a-z0-9]+(?:-[a-z0-9]+)*)-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+function compareVersion(left, right) {
+  const index = left.findIndex((part, index) => part !== right[index]);
+  if (index < 0) return 0;
+  return left[index] < right[index] ? -1 : 1;
+}
+
 const latest = new Map();
 for await (const line of createInterface({ input: process.stdin })) {
   if (!line.trim()) continue;
@@ -23,10 +29,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const [, id, ...numbers] = match;
   const version = numbers.map(BigInt);
   const previous = latest.get(id);
-  if (previous) {
-    const difference = version.findIndex((part, index) => part !== previous.version[index]);
-    if (difference === -1 || version[difference] < previous.version[difference]) continue;
-  }
+  if (previous && compareVersion(version, previous.version) <= 0) continue;
   latest.set(id, { tag: release.tagName, version, versionText: numbers.join("."), publishedAt: release.publishedAt });
 }
 if (latest.size === 0) throw new Error("No stable plugin releases found");
@@ -42,7 +45,23 @@ const [owner] = repoPath.toLowerCase().split("/");
 const repository = `${repo.origin}/${repoPath}`;
 const raw = `https://raw.githubusercontent.com/${repoPath}`;
 const registry = { name: "Paseo Kit", url: `${raw}/plugin-registry` };
-const categories = [{ slug: "utilities", label: "Utilities" }];
+const sections = [
+  { slug: "sessions", label: "Sessions", ids: ["heartbeat-status", "tab-recovery"] },
+  { slug: "antigravity", label: "Antigravity", ids: ["antigravity-accounts", "antigravity-artifacts"] },
+  { slug: "monitoring", label: "Usage & monitoring", ids: ["ccusage-stats", "host-monitor"] },
+  { slug: "files-media", label: "Files & media", ids: ["file-download", "media-studio"] },
+  { slug: "reading", label: "Reading", ids: ["paseo-latex-companion"] },
+  { slug: "utilities", label: "Utilities", ids: [] },
+];
+const replacements = new Map([
+  ["tab-recovery", { id: "heartbeat-status", since: [0n, 3n, 0n] }],
+  ["antigravity-artifacts", { id: "antigravity-accounts", since: [0n, 6n, 0n] }],
+]);
+function discoverable(id) {
+  const replacement = replacements.get(id);
+  const survivor = replacement && latest.get(replacement.id);
+  return !survivor || compareVersion(survivor.version, replacement.since) < 0;
+}
 
 const listings = [];
 for (const [id, release] of [...latest].sort(([a], [b]) => a.localeCompare(b))) {
@@ -72,7 +91,7 @@ for (const [id, release] of [...latest].sort(([a], [b]) => a.localeCompare(b))) 
     description,
     ...(manifest.translations ? { translations: manifest.translations } : {}),
     ...(pkg.license ? { license: pkg.license } : {}),
-    categories: [categories[0].slug],
+    categories: [sections.find(section => section.ids.includes(id))?.slug ?? "utilities"],
     author: { github: owner },
     repository: { url: repository, commit },
     artifact: { kind: "git", remote: `${repository}.git`, commit, pluginPath },
@@ -84,19 +103,23 @@ for (const [id, release] of [...latest].sort(([a], [b]) => a.localeCompare(b))) 
     publishedAt: release.publishedAt,
   };
   const readme = `${description}\n\nVersion ${release.versionText}. [Plugin documentation](${repository}/tree/${commit}/${pluginPath})`;
-  listings.push({ listing, readme });
+  listings.push({ listing, readme, discoverable: discoverable(id) });
 }
 
 const destination = resolve(output);
 await mkdir(join(destination, "plugins", owner), { recursive: true });
 const write = (file, content) => writeFile(join(destination, file), JSON.stringify(content, null, 2) + "\n");
 for (const { listing, readme } of listings) await write(`plugins/${listing.id}.json`, { ...listing, readme });
+// The updater reads per-ID detail documents directly, including ones retired from discovery.
+const active = listings.filter(item => item.discoverable).map(item => item.listing);
+const categories = sections.filter(section => active.some(item => item.categories.includes(section.slug)))
+  .map(({ slug, label }) => ({ slug, label }));
 await write("index.json", {
   schemaVersion: 1,
   registry,
   categories,
-  plugins: listings.map(({ listing }) => listing),
+  plugins: active,
   featured: [],
   generatedAt: new Date(Math.max(...listings.map(({ listing }) => Date.parse(listing.publishedAt)))).toISOString(),
 });
-console.log(`Built registry for ${listings.length} plugins`);
+console.log(`Built registry for ${active.length} discoverable plugins and ${listings.length} update sources`);
