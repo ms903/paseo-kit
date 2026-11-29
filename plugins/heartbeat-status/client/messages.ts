@@ -20,7 +20,7 @@ export const messages = defineTranslations({ resources: {
     title: "会话管理", layout: "工作区布局", activity: "会话活动",
     running: "{{count}} 个子 Agent 运行中", one: "1 个子 Agent 运行中", heartbeat: "心跳",
     preview: "预览", sample: "核对训练结果并生成报告", sampleGroup: "研究项目",
-    layoutHint: "在「设置 → 侧栏 → 侧栏视图」选择「会话管理」即可使用此布局。外观偏好保存在当前设备。",
+    layoutHint: "在「设置 → 侧边栏 → 侧边栏视图」选择「会话管理」即可使用此布局。外观偏好保存在当前设备。",
     preset: "布局预设", compact: "紧凑", standard: "标准", spacious: "宽松", custom: "自定义",
     showLastActivity: "最近活动时间", showChanges: "Git 增删行数", sampleTwo: "整理实验方法",
     spacing: "字号与间距", content: "行内内容", groupGap: "项目组间距", rowGap: "工作区行间距",
