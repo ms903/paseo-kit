@@ -9,7 +9,7 @@ import { activityRpc } from "./shared/activity";
 export default function contribute(client: PluginClientContext) {
   const cleanup = [
     client.addSettingsScreen({ id: "appearance", title: messages.message("layout"), icon: "SlidersHorizontal", Component: LayoutScreen }),
-    client.addWorkspaceRowBadgeItem({ id: "scheduled-heartbeats", title: messages.message("activity"), icon: "Activity", Component: WorkspaceBadge }),
+    client.addWorkspaceRowBadgeItem({ id: "scheduled-heartbeats", title: messages.message("activity"), icon: "Bot", Component: WorkspaceBadge }),
     client.addSidebarView({ id: "workspaces", title: messages.message("title"),
       Component: props => <Sidebar {...props} settings={() => client.openSettings("appearance")} /> }),
     contributeRecovery(client),

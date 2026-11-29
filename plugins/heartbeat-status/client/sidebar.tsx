@@ -1,6 +1,6 @@
 import type { PluginTheme, PluginWorkspaceSnapshot } from "@getpaseo/plugin";
-import { useHosts, useSettings, useTranslation, useWorkspace, useWorkspaces, type PluginSidebarViewProps, type WorkspaceRef } from "@getpaseo/plugin/client";
-import { FlatList, Icon } from "@getpaseo/plugin/client/ui";
+import { useHosts, useSettings, useTranslation, useWorkspace, useWorkspaces, type PluginSidebarViewProps, type PluginWorkspaceRowBadgeItemProps, type WorkspaceRef } from "@getpaseo/plugin/client";
+import { FlatList, Icon, WorkspaceRowBadge } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { defaultLayout, layoutSettings, type Layout } from "../shared/layout";
@@ -13,20 +13,24 @@ function useActivity(hostId: string, id: string) {
   return useSyncExternalStore(activityStore.subscribe, read, read);
 }
 
-export function ActivityText({ item, layout, theme }: { item?: Activity; layout: Layout; theme: PluginTheme }) {
+function ActivityBadges({ item, layout }: { item?: Activity; layout: Layout }) {
   const { t } = useTranslation(messages);
   if (!item) return null;
-  const count = layout.showActivity ? t(item.count === 1 ? "one" : "running", { count: item.count }) : "";
-  const beat = item.heartbeat && layout.showHeartbeat ? t("heartbeat") : "";
-  if (!count && !beat) return null;
-  return <Text numberOfLines={1} style={{ fontSize: Math.max(11, layout.fontSize - 2), color: theme.colors.foregroundMuted }}>
-    {count}{count && beat ? " · " : ""}{beat ? <Text style={{ color: theme.colors.statusSuccess }}>{beat}</Text> : null}
-  </Text>;
+  const count = layout.showActivity && item.count > 0
+    ? <WorkspaceRowBadge icon="Bot" tone="info" label={t(item.count === 1 ? "one" : "running", { count: item.count })} />
+    : null;
+  const heartbeat = layout.showHeartbeat && item.heartbeat
+    ? <WorkspaceRowBadge icon="Activity" tone="success" label={t("heartbeat")} />
+    : null;
+  if (!count || !heartbeat) return count ?? heartbeat;
+  return <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0, flexShrink: 1 }}>
+    {count}{heartbeat}
+  </View>;
 }
-export function WorkspaceBadge({ host, workspaceId, theme }: { host: { id: string }; workspaceId: string; theme: PluginTheme }) {
+export function WorkspaceBadge({ host, workspaceId }: PluginWorkspaceRowBadgeItemProps) {
   const item = useActivity(host.id, workspaceId);
   const settings = useSettings(layoutSettings);
-  return <ActivityText item={item} layout={settings.status === "ready" ? settings.values : defaultLayout} theme={theme} />;
+  return <ActivityBadges item={item} layout={settings.status === "ready" ? settings.values : defaultLayout} />;
 }
 
 export function RowContent({ title, details, indicator, activity, theme, layout, time }: {
@@ -49,7 +53,7 @@ export function RowContent({ title, details, indicator, activity, theme, layout,
         {layout.showLastActivity && time ? <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: Math.max(11, size - 3) }}>{time}</Text> : null}
       </View>
       {details.length ? <Text numberOfLines={1} style={{ fontSize: Math.max(11, size - 2), color: theme.colors.foregroundMuted }}>{details.join(" · ")}</Text> : null}
-      <ActivityText item={activity} layout={layout} theme={theme} />
+      <ActivityBadges item={activity} layout={layout} />
     </View>
   </View>;
 }
