@@ -13,7 +13,7 @@
 | Orchestrator | 从账号页或 Orchestrator 会话的输入区设置 Planner 和 Executor。支持全局值、账号覆盖、均衡或最高质量预设，以及 `/orchestrator` 命令 |
 | 会话产物 | 查看当前会话和已关联子 Agent 的 Markdown、文本、图片，筛选归属，复制正文或路径，将产物作为附件加入输入框 |
 
-Token 统计和用量筛选在独立的 **Token Usage** 插件中。AGY 内部子代理接入的是 Paseo 的原生列表，需要 daemon 上的 [Antigravity provider 补丁](https://github.com/ms903/paseo/tree/fix/antigravity-native-subagents)。
+Token 统计和用量筛选在独立的 **Token Usage** 插件中。要在输入框上方的「运行中」里点开 AGY 内部子代理，请在对应的 Ubuntu daemon 安装原生列表适配器。[安装和回退](../../docs/agy-native-subagents.md)
 
 ## 安装和迁移
 
