@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { createGpuSampler, parseNvidiaGpus, readDrmGpus } from "../plugins/host-monitor/server/gpus";
 import { startSampler } from "../plugins/host-monitor/server/sampler";
-import { gpuSummary } from "../plugins/host-monitor/client/format";
+import { gpuActivityRatio, gpuSummary } from "../plugins/host-monitor/client/format";
 
 const MIB = 1024 * 1024;
 
@@ -17,9 +17,23 @@ test("the footer hides absent GPUs and distinguishes idle devices from missing u
   ].join("\n"));
   assert.equal(gpuSummary(undefined), null);
   assert.equal(gpuSummary([]), null);
-  assert.equal(gpuSummary([gpus[0]])?.text, "0%");
-  assert.deepEqual(gpuSummary(gpus), { percent: 81, text: "×3 81%", wide: true, description: "3 GPUs, peak utilization 81%" });
-  assert.deepEqual(gpuSummary([gpus[2]]), { text: "×1", wide: false, description: "1 GPU" });
+  assert.equal(gpuSummary([gpus[0]])?.average, 0);
+  assert.deepEqual(gpuSummary(gpus), { total: 3, active: 1, unknown: 1, average: 40.5, peak: 81 });
+  assert.equal(gpuActivityRatio(gpuSummary(gpus)!), "1–2/3");
+  assert.deepEqual(gpuSummary([gpus[2]]), { total: 1, active: 0, unknown: 1, average: null, peak: null });
+  assert.equal(gpuActivityRatio(gpuSummary([gpus[2], gpus[2]])!), "—/2");
+});
+
+test("four busy GPUs among eight report occupancy and group load separately from the busiest device", () => {
+  const gpus = parseNvidiaGpus(Array.from({ length: 8 }, (_, index) =>
+    `${index}, 0000:0${index}:00.0, RTX 4090, ${index < 4 ? 0 : 99}, 800, 24576, 45`).join("\n"));
+  const summary = gpuSummary(gpus)!;
+  assert.deepEqual(summary, { total: 8, active: 4, unknown: 0, average: 49.5, peak: 99 });
+  assert.equal(gpuActivityRatio(summary), "4/8");
+  for (const load of [0, 0.5]) {
+    const group = gpuSummary(gpus.map(gpu => ({ ...gpu, utilizationPercent: load })))!;
+    assert.equal(gpuActivityRatio(group), load ? "8/8" : "0/8");
+  }
 });
 
 test("reads separate NVIDIA devices and preserves counters the driver omits", () => {
@@ -75,7 +89,7 @@ test("all eight GPUs retain driver indices and share one probe across views", as
     assert.equal(new Set(gpus.map((gpu) => gpu.id)).size, 8);
     assert.deepEqual(gpus.map((gpu) => gpu.deviceLabel), ["0", "1", "2", "3", "4", "5", "6", "7"]);
     assert.equal(gpus[7].vramUsedBytes, 7 * 1024 * MIB);
-    assert.equal(gpuSummary(gpus)?.text, "×8 96%");
+    assert.equal(gpuActivityRatio(gpuSummary(gpus)!), "1/8");
     assert.equal(popover, gpus);
     assert.equal(detail, gpus);
     t.mock.timers.tick(9_999);

@@ -14,7 +14,8 @@ import {
 } from "react-native";
 import { defaults, footerMetrics, settingsDefinition, type MetricKey, type MonitorSettings } from "../shared/settings";
 import type { GpuUsage, hostStatsRpc } from "../shared/stats";
-import { formatBytes, formatCompactRate, formatPercent, formatRate, formatUptime, gpuSummary } from "./format";
+import { formatBytes, formatCompactRate, formatPercent, formatRate, formatUptime, gpuActivityRatio, gpuSummary } from "./format";
+import { useLabels } from "./messages";
 import { GpuSection } from "./gpus";
 import {
   Meter,
@@ -59,7 +60,7 @@ interface Metric {
   icon: string;
   /** One number, or two (download and upload) sharing the icon. */
   texts: readonly string[];
-  wideValue?: boolean;
+  valueWidth?: number;
   percent?: number;
   /** Sets the color of a metric with a percent. */
   severity?: Severity;
@@ -68,7 +69,7 @@ interface Metric {
 // Keep the processor readings together when space is tight.
 const DROP_ORDER: readonly MetricKey[] = ["network", "disk"];
 
-function metricsOf(stats: HostStats, gpu: ReturnType<typeof gpuSummary>): Metric[] {
+function metricsOf(stats: HostStats, gpu: ReturnType<typeof gpuSummary>, gpuText: string, gpuWidth: number): Metric[] {
   const { current, memory, network, disks } = stats;
   const ram = memoryPercent(memory);
   const metrics: Metric[] = [
@@ -88,13 +89,14 @@ function metricsOf(stats: HostStats, gpu: ReturnType<typeof gpuSummary>): Metric
     },
   ];
   if (gpu) {
+    const percent = gpu.total === 1 ? gpu.average ?? undefined : undefined;
     metrics.push({
       key: "gpu",
       icon: "CircuitBoard",
-      texts: [gpu.text],
-      wideValue: gpu.wide,
-      percent: gpu.percent,
-      severity: gpu.percent === undefined ? undefined : percentSeverity(gpu.percent),
+      texts: [gpuText],
+      valueWidth: gpu.total > 1 ? gpuWidth : undefined,
+      percent,
+      severity: percent === undefined ? undefined : percentSeverity(percent),
     });
   }
   if (disks.length > 0) {
@@ -166,7 +168,7 @@ function MetricLine({
             right-aligned; a pair hugs the separator between them. */}
         <Text
           numberOfLines={1}
-          style={[textStyle, { width: metric.wideValue ? 2 * slotWidth : slotWidth, marginLeft: metered ? METER_GAP : TEXT_GAP, textAlign: "right" }]}
+          style={[textStyle, { width: metric.valueWidth ?? slotWidth, marginLeft: metered ? METER_GAP : TEXT_GAP, textAlign: "right" }]}
         >
           {first}
         </Text>
@@ -195,9 +197,8 @@ function MetricLine({
 /** Width of a meterless line; depends only on fixed sizes, never on values. */
 function lineWidth(metrics: readonly Metric[], slotWidth: number): number {
   let width = Math.max(metrics.length - 1, 0) * METRIC_GAP;
-  for (const { texts, wideValue } of metrics) {
-    const slots = texts.length + (wideValue ? 1 : 0);
-    width += ICON_SIZE + TEXT_GAP + slots * slotWidth + (texts.length - 1) * PAIR_SEPARATOR_WIDTH;
+  for (const { texts, valueWidth } of metrics) {
+    width += ICON_SIZE + TEXT_GAP + (valueWidth ?? slotWidth) + (texts.length - 1) * (slotWidth + PAIR_SEPARATOR_WIDTH);
   }
   return width;
 }
@@ -232,13 +233,13 @@ function triggerStyle(theme: PluginTheme) {
   });
 }
 
-function describe(hostLabel: string, stats: HostStats, gpu: ReturnType<typeof gpuSummary>, settings: MonitorSettings): string {
+function describe(hostLabel: string, stats: HostStats, gpuText: string, settings: MonitorSettings): string {
   const { current, memory, network, disks } = stats;
   const parts: string[] = [];
   if (settings.cpu) parts.push(`CPU ${formatPercent(current.cpuPercent)}`);
   if (settings.memory) parts.push(`memory ${formatPercent(memoryPercent(memory))}`);
   if (settings.memory && memory.pressure) parts.push(`memory pressure ${memory.pressure}`);
-  if (settings.gpu && gpu) parts.push(gpu.description);
+  if (settings.gpu && gpuText) parts.push(`GPU ${gpuText}`);
   if (settings.disk && disks.length > 0) {
     const disk = sumDisks(disks);
     parts.push(`disk ${formatPercent(disk.percent)}, ${formatBytes(disk.availableBytes)} available`);
@@ -257,6 +258,7 @@ function layoutWidth(event: LayoutChangeEvent): number {
 }
 
 export function HostStatusItem({ theme, host, openPopover }: PluginSidebarItemProps) {
+  const { t } = useLabels();
   const preferences = useSettings(settingsDefinition);
   const settings = preferences.status === "ready" ? preferences.values : defaults;
   const refreshMs = Number(settings.refreshSeconds) * 1000;
@@ -265,6 +267,7 @@ export function HostStatusItem({ theme, host, openPopover }: PluginSidebarItemPr
   const { data: gpus } = useHostGpus(host.id, refreshMs, visible && settings.gpu);
   const [available, setAvailable] = useState<number | null>(null);
   const [measuredSlot, setMeasuredSlot] = useState<number | null>(null);
+  const [gpuWidth, setGpuWidth] = useState(2 * ESTIMATED_SLOT_WIDTH);
   const onAvailable = useCallback((e: LayoutChangeEvent) => setAvailable(layoutWidth(e)), []);
   const onTemplate = useCallback((e: LayoutChangeEvent) => {
     const width = Math.ceil(layoutWidth(e));
@@ -274,7 +277,12 @@ export function HostStatusItem({ theme, host, openPopover }: PluginSidebarItemPr
   // Like the built-in usage summary: nothing until there is something to show.
   if (!visible || !data) return null;
   const gpu = settings.gpu ? gpuSummary(gpus) : null;
-  const metrics = metricsOf(data, gpu).filter(metric => settings[metric.key]);
+  let gpuText = "";
+  if (gpu) {
+    gpuText = gpu.total > 1 ? t("active", { value: gpuActivityRatio(gpu) })
+      : gpu.average === null ? "—" : formatPercent(gpu.average);
+  }
+  const metrics = metricsOf(data, gpu, gpuText, gpuWidth).filter(metric => settings[metric.key]);
   if (!metrics.length) return null;
   const slotWidth = measuredSlot ?? ESTIMATED_SLOT_WIDTH;
   const layout = chooseLayout(available, metrics, slotWidth);
@@ -282,7 +290,7 @@ export function HostStatusItem({ theme, host, openPopover }: PluginSidebarItemPr
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={describe(host.label, data, gpu, settings)}
+      accessibilityLabel={describe(host.label, data, gpuText, settings)}
       onPress={() => openPopover(HostPopover)}
       style={triggerStyle(theme)}
     >
@@ -308,6 +316,12 @@ export function HostStatusItem({ theme, host, openPopover }: PluginSidebarItemPr
             {template}
           </Text>
         ))}
+        {gpu && gpu.total > 1 ? (
+          <Text onLayout={e => setGpuWidth(Math.ceil(layoutWidth(e)) + 1)}
+            style={{ alignSelf: "flex-start", fontSize: FONT_SIZE, fontVariant: ["tabular-nums"] }}>
+            {gpuText}
+          </Text>
+        ) : null}
       </View>
     </Pressable>
   );

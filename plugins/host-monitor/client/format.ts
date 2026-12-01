@@ -49,18 +49,28 @@ export function formatPercent(percent: number): string {
   return `${Math.round(value)}%`;
 }
 
-export function gpuSummary(gpus: readonly GpuUsage[] | undefined) {
+export interface GpuSummary {
+  total: number;
+  active: number;
+  unknown: number;
+  average: number | null;
+  peak: number | null;
+}
+
+export function gpuSummary(gpus: readonly GpuUsage[] | undefined): GpuSummary | null {
   if (!gpus?.length) return null;
-  const loads = gpus.map((gpu) => gpu.utilizationPercent).filter((load) => load !== null);
-  const count = `${gpus.length} GPU${gpus.length === 1 ? "" : "s"}`;
-  if (!loads.length) return { text: `×${gpus.length}`, wide: false, description: count };
-  const percent = Math.max(...loads);
-  const load = formatPercent(percent);
-  const multiple = gpus.length > 1;
+  const loads = gpus.map(gpu => gpu.utilizationPercent).filter(load => load !== null);
   return {
-    text: multiple ? `×${gpus.length} ${load}` : load,
-    wide: multiple,
-    percent,
-    description: `${count}, ${multiple ? "peak " : ""}utilization ${load}`,
+    total: gpus.length,
+    active: loads.filter(load => load > 0).length,
+    unknown: gpus.length - loads.length,
+    average: loads.length ? loads.reduce((sum, load) => sum + load, 0) / loads.length : null,
+    peak: loads.length ? Math.max(...loads) : null,
   };
+}
+
+export function gpuActivityRatio({ active, total, unknown }: GpuSummary): string {
+  if (unknown === total) return `—/${total}`;
+  if (unknown) return `${active}–${active + unknown}/${total}`;
+  return `${active}/${total}`;
 }

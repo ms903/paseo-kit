@@ -1,10 +1,12 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Text, View, type TextStyle } from "react-native";
 import type { GpuUsage } from "../shared/stats";
-import { formatBytes, formatPercent } from "./format";
+import { formatBytes, formatPercent, gpuActivityRatio, gpuSummary } from "./format";
+import { useLabels } from "./messages";
 import { Meter, MonitorCard, percentSeverity, severityColor } from "./stats";
 
 function SingleGpu({ theme, gpu }: { theme: PluginTheme; gpu: GpuUsage }) {
+  const { t } = useLabels();
   const muted = { color: theme.colors.foregroundMuted, fontSize: 12 };
   const value: TextStyle = { color: theme.colors.foreground, fontSize: 12, fontVariant: ["tabular-nums"] };
   return (
@@ -16,7 +18,7 @@ function SingleGpu({ theme, gpu }: { theme: PluginTheme; gpu: GpuUsage }) {
       {gpu.utilizationPercent !== null ? (
         <>
           <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
-            <Text style={muted}>Utilization</Text>
+            <Text style={muted}>{t("utilization")}</Text>
             <Text style={value}>{formatPercent(gpu.utilizationPercent)}</Text>
           </View>
           <Meter theme={theme} percent={gpu.utilizationPercent} height={4} />
@@ -24,7 +26,7 @@ function SingleGpu({ theme, gpu }: { theme: PluginTheme; gpu: GpuUsage }) {
       ) : null}
       {gpu.vramUsedBytes !== null || gpu.vramTotalBytes !== null ? (
         <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
-          <Text style={muted}>VRAM</Text>
+          <Text style={muted}>{t("vram")}</Text>
           <Text style={value}>
             {gpu.vramUsedBytes !== null ? formatBytes(gpu.vramUsedBytes) : null}
             {gpu.vramUsedBytes !== null && gpu.vramTotalBytes !== null ? " / " : null}
@@ -83,13 +85,14 @@ function readingColor(theme: PluginTheme, percent: number | null) {
 }
 
 function GpuTable({ theme, gpus, showNames }: { theme: PluginTheme; gpus: readonly GpuUsage[]; showNames: boolean }) {
+  const { t } = useLabels();
   const hasLoad = gpus.some((gpu) => gpu.utilizationPercent !== null);
   const hasMemory = gpus.some((gpu) => gpu.vramUsedBytes !== null || gpu.vramTotalBytes !== null);
   const hasTemp = gpus.some((gpu) => gpu.temperatureCelsius !== null);
   return (
     <View style={{ borderRadius: 7, borderWidth: 1, borderColor: theme.colors.border, overflow: "hidden" }}>
-      <GpuTableRow theme={theme} header device="GPU" load={hasLoad ? "Load" : undefined}
-        memory={hasMemory ? "VRAM (GiB)" : undefined} temperature={hasTemp ? "Temp" : undefined} />
+      <GpuTableRow theme={theme} header device="GPU" load={hasLoad ? t("load") : undefined}
+        memory={hasMemory ? t("vramGib") : undefined} temperature={hasTemp ? t("temperature") : undefined} />
       {gpus.map((gpu, index) => {
         const vramPercent = gpu.vramUsedBytes !== null && gpu.vramTotalBytes
           ? (gpu.vramUsedBytes / gpu.vramTotalBytes) * 100 : null;
@@ -108,14 +111,36 @@ function GpuTable({ theme, gpus, showNames }: { theme: PluginTheme; gpus: readon
 }
 
 export function GpuSection({ theme, gpus }: { theme: PluginTheme; gpus?: readonly GpuUsage[] }) {
-  if (!gpus?.length) return null;
+  const { t } = useLabels();
+  const summary = gpuSummary(gpus);
+  if (!gpus?.length || !summary) return null;
   const first = gpus[0];
   const sharedName = gpus.length > 1 && gpus.every((gpu) => gpu.name === first.name) ? first.name : null;
-  const title = gpus.length > 1 ? `${gpus.length} GPUs` : "GPU";
+  const multiple = gpus.length > 1;
+  const title = multiple ? `GPU · ${t("active", { value: gpuActivityRatio(summary) })}` : "GPU";
+  const detail = [];
+  if (summary.average !== null && summary.peak !== null) {
+    detail.push(t(summary.unknown ? "reportedAverage" : "average", { value: formatPercent(summary.average) }));
+    detail.push(t("peak", { value: formatPercent(summary.peak) }));
+  }
+  if (summary.unknown) detail.push(t("unknown", { value: String(summary.unknown) }));
   return (
     <MonitorCard theme={theme} icon="CircuitBoard" title={title}>
       {sharedName ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{sharedName}</Text> : null}
-      {gpus.length === 1
+      {multiple ? <View style={{ gap: 5 }} testID="gpu-group-activity">
+        <View style={{ flexDirection: "row", gap: 2 }} accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+          {gpus.map(gpu => <View key={gpu.id}
+            style={{ flex: 1, height: 5, overflow: "hidden", borderRadius: 2, backgroundColor: theme.colors.surface2,
+              ...(gpu.utilizationPercent === null ? { borderWidth: 1, borderStyle: "dashed", borderColor: theme.colors.foregroundMuted } : {}) }}>
+            {gpu.utilizationPercent !== null && gpu.utilizationPercent > 0 ? <View style={{ height: "100%", minWidth: 1,
+              width: `${gpu.utilizationPercent}%`, backgroundColor: theme.colors.accent }} /> : null}
+          </View>)}
+        </View>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}>
+          {detail.join(" · ")}
+        </Text>
+      </View> : null}
+      {!multiple
         ? <SingleGpu theme={theme} gpu={first} />
         : <GpuTable theme={theme} gpus={gpus} showNames={!sharedName} />}
     </MonitorCard>

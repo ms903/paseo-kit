@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { defaults, parsePreferences } from "../client/preferences.ts";
-import { displayFormula, inlineFormulas, projectTable, renderCell } from "../client/project.ts";
+import { displayFormula, inlineFormulas, nestedDisplays, projectTable, renderCell } from "../client/project.ts";
 
 test("extracts complete math without interpreting code, URLs, currency or escaped dollars", () => {
   const line = String.raw`**$q_E/q_K$** and \(v=1\) and [the $x$](https://example.org/$u$)`
@@ -52,4 +52,15 @@ test("recovers valid display preferences when a stored field is stale", () => {
   assert.deepEqual(parsePreferences("{"), defaults);
   assert.deepEqual(parsePreferences('{"scale":"500","tables":false}'), { scale: "100", tables: false });
   assert.deepEqual(parsePreferences('{"scale":"125","tables":true}'), { scale: "125", tables: true });
+});
+
+test("recovers display math inside lists and quotes without matching fenced source examples", () => {
+  const source = [
+    "- Model", "  1. Compute $v_t$.", "  2. Output",
+    "     $$", String.raw`     z_t = \big[k_t, (1+\gamma_t)\odot v_t\big]`, "     $$",
+    "", String.raw`> \[`, "> x^2", String.raw`> \]`, "",
+    "```tex", "$$", "literal", "$$", "```", "",
+    "- `$$also literal$$`", "", "$$unfinished"
+  ].join("\n");
+  assert.deepEqual([...nestedDisplays(source)], [String.raw`z_t = \big[k_t, (1+\gamma_t)\odot v_t\big]`, "x^2"]);
 });

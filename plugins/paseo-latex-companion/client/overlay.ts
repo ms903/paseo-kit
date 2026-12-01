@@ -1,8 +1,7 @@
-import { displayFormula, inlineFormulas, projectTable, renderCell, type Typeset } from "./project";
+import { displayFormula, inlineFormulas, nestedDisplays, projectTable, renderCell, type Typeset } from "./project";
 
 const SURFACE = "[data-bcselection]";
 const BLOCK = "[data-bcblock]";
-const ROW = '[data-plugin-row][data-history-row-id^="better-paseo/"]';
 const TABLE = '[data-testid="markdown-table-frame"]';
 const CELL = '[data-testid="markdown-table-cell"]';
 const NATIVE_MATH = "math, mjx-container, .MathJax, .katex, [data-testid=better-paseo-formula-image]";
@@ -47,12 +46,22 @@ function blockSource(element: Element): BlockSource | undefined {
   }
 }
 
-// On versions before data-bctlkind the original timeline renderer's payload
-// identifies assistant replies. Tool results and code previews use the same MarkdownView.
+export function betterPaseoRow(id: string | null): boolean {
+  if (!id) return false;
+  if (id.startsWith("better-paseo/")) return true;
+  try {
+    // Paseo 0.18.2 encodes plugin, item and block IDs as a JSON array.
+    const key: unknown = JSON.parse(id);
+    return Array.isArray(key) && key.length >= 2 && key[0] === "better-paseo";
+  } catch { return false; }
+}
+
 function isAssistant(surface: Element): boolean {
+  if (!betterPaseoRow(surface.closest("[data-plugin-row]")?.getAttribute("data-history-row-id") ?? null)) return false;
   const scope = surface.closest("[data-bctlkind]");
   if (scope) return scope.getAttribute("data-bctlkind") === "assistant_message" &&
     scope.getAttribute("data-bctlstreaming") !== "1";
+  // Older renderers expose the assistant kind on the original timeline payload.
   let fiber = fiberFor(surface);
   for (let i = 0; fiber && i < 75; i++, fiber = fiber.return) {
     const item = fiber.memoizedProps?.item as { kind?: string; data?: { phase?: string } } | undefined;
@@ -177,8 +186,9 @@ function drawTable(frame: Element, typeset: Typeset, undos: Undo[]): void {
   }
 }
 
-function drawProse(block: Element, typeset: Typeset, undos: Undo[]): void {
+function drawProse(block: Element, raw: string, typeset: Typeset, undos: Undo[]): void {
   const seen = new Set<Element>();
+  const displays = nestedDisplays(raw);
   for (const node of textNodes(block)) {
     const element = node.parentElement;
     if (!element || element.closest(TABLE)) continue;
@@ -188,13 +198,22 @@ function drawProse(block: Element, typeset: Typeset, undos: Undo[]): void {
       if (fiber.stateNode?.nodeType === 1) host = fiber.stateNode as Element;
       const props = fiber.memoizedProps;
       if (!props || isBlock(props)) break;
-      if (!host || !props.context || !Array.isArray(props.tokens)) continue;
+      if (!host || !props.context || (!Array.isArray(props.tokens) && typeof props.text !== "string")) continue;
       if (seen.has(host) || !block.contains(host)) break;
       seen.add(host);
-      const runs = props.tokens as Array<{ raw?: unknown }>;
-      if (runs.every(token => typeof token.raw === "string")) {
-        renderRuns(host, runs.map(token => token.raw).join(""), typeset, undos,
-          typeof props.prefix === "string" ? props.prefix : "");
+      if (Array.isArray(props.tokens)) {
+        const runs = props.tokens as Array<{ raw?: unknown }>;
+        if (!runs.every(token => typeof token.raw === "string")) break;
+        const markdown = runs.map(token => token.raw).join("");
+        const display = displayFormula(markdown);
+        if (display && displays.has(display)) {
+          const formula = typeset(display, true);
+          if (formula) appendMirror(host, formula, undos);
+        } else renderRuns(host, markdown, typeset, undos, typeof props.prefix === "string" ? props.prefix : "");
+      } else if (typeof props.text === "string" && displays.has(props.text) && host.hasAttribute("data-pmono")) {
+        // Better Paseo renders a nested math token as one source-only prose node.
+        const formula = typeset(props.text, true);
+        if (formula) appendMirror(host, formula, undos);
       }
       break;
     }
@@ -202,7 +221,7 @@ function drawProse(block: Element, typeset: Typeset, undos: Undo[]): void {
 }
 
 function drawSurface(surface: Element, typeset: Typeset, undos: Undo[], tables: boolean): void {
-  if (!surface.closest(ROW) || !isAssistant(surface) || surface.parentElement?.closest(SURFACE)) return;
+  if (!isAssistant(surface) || surface.parentElement?.closest(SURFACE)) return;
   const blocks = Array.from(surface.children);
   for (const block of blocks) {
     const source = blockSource(block);
@@ -217,7 +236,7 @@ function drawSurface(surface: Element, typeset: Typeset, undos: Undo[], tables: 
     const frames = block.querySelectorAll(TABLE);
     if (!tables && frames.length) continue;
     for (const frame of frames) drawTable(frame, typeset, undos);
-    drawProse(block, typeset, undos);
+    drawProse(block, source.raw, typeset, undos);
   }
 }
 
