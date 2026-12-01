@@ -111,8 +111,8 @@ export function TokenChange({
   );
 }
 
-export function Composition({ theme, usage, legend }: {
-  theme: PluginTheme; usage: Usage; legend?: readonly [string, string, string, string];
+export function Composition({ theme, usage, legend, dense = false }: {
+  theme: PluginTheme; usage: Usage; dense?: boolean; legend?: readonly [string, string, string, string];
 }) {
   const colors = legend ? (isDarkSurface(theme)
     ? ["#38BDF8", "#818CF8", "#FBBF24", "#2DD4BF"]
@@ -146,9 +146,9 @@ export function Composition({ theme, usage, legend }: {
   const total = Math.max(usage.totalTokens, 1);
   if (legend) {
     // Tremor KPI Card 21: a segmented token bar and an inline, wrapping key.
-    return <View style={{ gap: 12 }}>
-      <ShareBar theme={theme} segments={parts} height={7} />
-      <View style={{ flexDirection: "row", flexWrap: "wrap", rowGap: 9, columnGap: 6 }}>
+    return <View style={{ gap: dense ? 5 : 12 }}>
+      <ShareBar theme={theme} segments={parts} height={dense ? 4 : 7} />
+      <View style={{ flexDirection: "row", flexWrap: "wrap", rowGap: dense ? 2 : 9, columnGap: 6 }}>
         {parts.map((part, index) => <View key={part.key} style={{ flexBasis: "46%", flexGrow: 1, flexDirection: "row", alignItems: "center", gap: 6 }}>
           <View style={{ width: 8, height: 8, borderRadius: 2, backgroundColor: part.swatch.color }} />
           <Text style={{ flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: 12 }}>
