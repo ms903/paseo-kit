@@ -1,5 +1,6 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { MonitorSettingsScreen, settingsTitle } from "./client/settings-screen";
+import { MonitorSettingsScreen } from "./client/settings-screen";
+import { settingsTitle } from "./client/messages";
 import { HOST_MONITOR_SCREEN_ID, HostMonitorScreen, HostStatusItem } from "./client/sidebar";
 
 export default function contribute(client: PluginClientContext) {

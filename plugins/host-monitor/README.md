@@ -2,6 +2,8 @@
 
 CPU, memory, GPU, disk and network usage of the daemon host in the sidebar footer.
 
+On a multi-GPU host, the footer shows the number of active GPUs. Open it for the average, peak and individual readings.
+
 See [OVERVIEW.md](OVERVIEW.md) for what it shows, how it works and its limits.
 
 ## Install
