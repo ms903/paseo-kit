@@ -220,21 +220,21 @@
       },
       "repository": {
         "url": "https://github.com/ms903/paseo-kit",
-        "commit": "4e2d90789a5b919cba127b565e898b283bb63cd8"
+        "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59"
       },
       "artifact": {
         "kind": "git",
         "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "4e2d90789a5b919cba127b565e898b283bb63cd8",
+        "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59",
         "pluginPath": "plugins/paseo-latex-companion"
       },
       "media": [],
-      "submittedAt": "2026-11-27T20:52:43Z",
-      "reviewedAt": "2026-11-27T20:52:43Z",
-      "updatedAt": "2026-11-27T20:52:43Z",
-      "publishedAt": "2026-11-27T20:52:43Z"
+      "submittedAt": "2026-12-01T16:50:47Z",
+      "reviewedAt": "2026-12-01T16:50:47Z",
+      "updatedAt": "2026-12-01T16:50:47Z",
+      "publishedAt": "2026-12-01T16:50:47Z"
     }
   ],
   "featured": [],
-  "generatedAt": "2026-12-01T16:50:25.000Z"
+  "generatedAt": "2026-12-01T16:50:47.000Z"
 }
