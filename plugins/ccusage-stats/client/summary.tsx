@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType, type TextStyle, type ViewStyle } from "react-native";
 import type { ModelUsage, TodayPreview, Usage, UsagePeriod, UsageView } from "../shared/usage";
 import { ShareBar, SwatchDot, type ShareSegment } from "./charts";
-import { agentSeriesKey, agentSwatch, chartColors, foldAgents, OTHER_AGENTS_LABEL } from "./data";
+import { agentSeriesKey, agentSwatch, chartColors, isDarkSurface, foldAgents, OTHER_AGENTS_LABEL } from "./data";
 import {
   agentLabel,
   formatCost,
@@ -111,8 +111,12 @@ export function TokenChange({
   );
 }
 
-export function Composition({ theme, usage }: { theme: PluginTheme; usage: Usage }) {
-  const colors = chartColors(theme);
+export function Composition({ theme, usage, legend }: {
+  theme: PluginTheme; usage: Usage; legend?: readonly [string, string, string, string];
+}) {
+  const colors = legend ? (isDarkSurface(theme)
+    ? ["#38BDF8", "#818CF8", "#FBBF24", "#2DD4BF"]
+    : ["#0284C7", "#4F46E5", "#D97706", "#0D9488"]) : chartColors(theme);
   const parts: (ShareSegment & { label: string })[] = [
     {
       key: "input",
@@ -140,6 +144,21 @@ export function Composition({ theme, usage }: { theme: PluginTheme; usage: Usage
     },
   ];
   const total = Math.max(usage.totalTokens, 1);
+  if (legend) {
+    // Tremor KPI Card 21: a segmented token bar and an inline, wrapping key.
+    return <View style={{ gap: 12 }}>
+      <ShareBar theme={theme} segments={parts} height={7} />
+      <View style={{ flexDirection: "row", flexWrap: "wrap", rowGap: 9, columnGap: 6 }}>
+        {parts.map((part, index) => <View key={part.key} style={{ flexBasis: "46%", flexGrow: 1, flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <View style={{ width: 8, height: 8, borderRadius: 2, backgroundColor: part.swatch.color }} />
+          <Text style={{ flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: 12 }}>
+            {legend[index]} <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{formatTokens(part.value)}</Text>
+            {" · " + formatPercent(part.value / total)}
+          </Text>
+        </View>)}
+      </View>
+    </View>;
+  }
   return (
     <View style={{ gap: 8 }}>
       <ShareBar theme={theme} segments={parts} height={8} />

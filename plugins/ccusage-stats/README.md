@@ -4,14 +4,14 @@ Token usage and estimated cost of your coding agents, powered by ccusage.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="preview/session-dark.png">
-  <img src="preview/session-light.png" width="292" alt="Token Usage popover showing session token totals and estimated live output speed">
+  <img src="preview/session-light.png" width="320" alt="Session overview with separate first-token and output-speed cards">
 </picture>
 
 See [OVERVIEW.md](OVERVIEW.md) for what it shows, how it works and its limits.
 
 ## 会话性能
 
-在会话输入栏点 **Token Usage**（空闲时可显示为 **Usage**）。输出速度下方直接显示首 token 延迟。进入插件设置的「输入栏速度口径」可让输入栏在运行期间持续显示首 token 延迟。打开「Agent 与子 Agent」可在当前会话和本机活动列表之间切换，点「性能诊断」可查看近 14 天对照。
+在会话输入栏点 **Token Usage**（空闲时可显示为 **Usage**）。「概览」并排显示首 token 延迟和输出速度，下方的色条列出输入、输出和缓存用量。进入插件设置的「输入栏速度口径」可让输入栏在运行期间持续显示首 token 延迟。打开「Agent 活动」可在当前会话和本机正在工作的 Agent 之间切换。「性能诊断」对比过去 14 天的同模型记录。有 AGY 原始记录时，点「AGY 请求」可查看请求级数据。
 
 | 开源功能 | 在 Paseo Kit 中的位置和口径 |
 | --- | --- |
@@ -21,9 +21,15 @@ See [OVERVIEW.md](OVERVIEW.md) for what it shows, how it works and its limits.
 | 本机历史对比 | 用今日之前 14 个完整 UTC 日的同服务商、同模型、同口径数据做对照。诊断按指标给出样本数。缓存有原始计数时按 token 加权，工具成功率按调用次数加权。 |
 | Antigravity 请求记录 | 在最近有记录的一小时内汇总所选会话和模型的本地请求，独立显示服务商 TTFT、解码、缓存和可读取的思考速度。这个时间窗可包含多个回合。 |
 
-启用「显示输出速度」后，daemon 即使在客户端关闭时也会收集新回合。打开诊断会限量补读已有时间线中带模型名的原生指标。观察开始前已合并的流片段经常缺少首段时间；没有足够依据时显示横线。daemon 的性能索引保留 45 天，仅保存标识、模型、时间和数值。
+启用「显示会话性能」后，daemon 即使在客户端关闭时也会收集新回合。打开诊断会限量补读已有时间线中带模型名的原生指标。观察开始前已合并的流片段经常缺少首段时间；没有足够依据时显示横线。daemon 的性能索引保留 45 天，仅保存标识、模型、时间和数值。
 
 移植参考为 Agent Speed 的 Linux 性能统计和 AGY 数据格式，输入栏实时测量沿用 Turn Speed。两个项目的 MIT 许可证均随插件提供。[Agent Speed 指标规范](https://github.com/zoefix/agent-speed/blob/1f4ee5859c3a8556d90c6d17105464755caefa0c/spec/METRICS.md) · [Agent Speed MIT](server/licenses/agent-speed-MIT.txt) · [Turn Speed MIT](client/turn-speed/LICENSE)
+
+### 界面来源
+
+会话面板直接移植 Tremor Blocks 的指标卡、状态列表和变化徽章，用 React Native 实现浅色与深色界面。概览的 token 色条来自同一项目。对比中的箭头表示数值变化方向，缓存命中率和工具成功率的差值使用百分点。截图使用测试会话的数据。[指标卡](https://github.com/tremorlabs/tremor-blocks/blob/b319e8d3d3678a4f60f4802f7e85bc1abc52d598/src/content/components/kpi-cards/kpi-card-24.tsx) · [Token 构成](https://github.com/tremorlabs/tremor-blocks/blob/b319e8d3d3678a4f60f4802f7e85bc1abc52d598/src/content/components/kpi-cards/kpi-card-21.tsx) · [Agent 状态](https://github.com/tremorlabs/tremor-blocks/blob/b319e8d3d3678a4f60f4802f7e85bc1abc52d598/src/content/components/grid-lists/grid-list-06.tsx) · [变化徽章](https://github.com/tremorlabs/tremor-blocks/blob/b319e8d3d3678a4f60f4802f7e85bc1abc52d598/src/content/components/kpi-cards/kpi-card-06.tsx) · [MIT 许可证](client/tremor/LICENSE)
+
+[Agent 活动截图](preview/session-agents.png) · [14 天对比截图](preview/session-diagnostics.png)
 
 ## Filter the report by agent
 

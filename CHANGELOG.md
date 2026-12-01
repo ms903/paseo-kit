@@ -2,7 +2,7 @@
 
 ## Token Usage 0.4.0
 
-会话用量独立显示首 token 延迟，可固定在输入栏。新增会话及本机 Agent 活动列表、思考和执行模式，以及同机同模型过去 14 天的性能对照。AGY 还可读取已有请求的首 token、解码、思考和缓存数据。[指标与来源](plugins/ccusage-stats/README.md#会话性能)
+会话用量移植 Tremor Blocks 的指标卡、状态列表和变化徽章。首 token 延迟与输出速度并排展示，可在输入栏固定首 token。新增会话及本机 Agent 活动列表、思考和执行模式，以及同机同模型过去 14 天的性能对照。AGY 还可读取已有请求的首 token、解码、思考和缓存数据。[指标与来源](plugins/ccusage-stats/README.md#会话性能)
 
 ## Antigravity 工作台 0.7.0
 

@@ -58,7 +58,7 @@ function ObservedIcon({ agentId, turnSpeed, basis, windowSeconds, publish, size,
     const first = summary.prefillMs != null ? t("firstPill", { value: formatDuration(summary.prefillMs, copy) }) : undefined;
     if (basis === "first" || (!rate && !pause)) {
       label = first ?? (!summary.partial ? t("awaitingFirst") : undefined);
-      detail = first ?? t("firstWaitHint");
+      detail = first ?? t("awaitingFirst");
     } else if (rate !== null && Number.isFinite(rate) && rate > 0) {
       label = t("shortRate", { value: `${actualBasis === "live" || summary.approx ? "≈" : ""}${formatRate(rate, locale)}` });
       const basisLabel = actualBasis === "live" ? "liveBasis" : actualBasis === "decode" ? "decodeBasis" : "adjustedTurn";

@@ -8,6 +8,8 @@ Press the line for a popover. Switch between day, week and month to see the curr
 
 The history chart adapts Tableau’s categorical palette for light and dark Paseo themes. It uses the rounded bars and horizontal guides seen in shadcn/ui’s stacked charts. [D3 categorical palettes](https://d3js.org/d3-scale-chromatic/categorical#schemetableau10) · [shadcn/ui bar charts](https://ui.shadcn.com/charts/bar)
 
+The session panel has three tabs. **Overview** shows first-token latency beside output throughput, **Agents** lists the current session tree or active agents on this daemon, and **Diagnostics** compares like-for-like measurements with the previous 14 complete UTC days. For AGY, select **AGY requests** for timings read from local provider records. The native cards and tabs are adapted from Tremor Blocks. [Source layouts and screenshots](README.md#界面来源)
+
 Open **Token Usage** in an agent’s composer for session tokens, estimated cost, cache hit rate, context, and output speed. On current Paseo the same button shows the speed of the focused conversation during a turn and returns to the session’s token count afterwards. Its details distinguish model output, tool or permission waits, and work delegated to child agents. On older clients without a focused-composer API, opening the panel starts live observation.
 
 **Settings → the host → Plugins → Token usage** controls speed visibility, the composer reading (live, average decode, or whole turn excluding waits), and the live window (3, 5, 10 or 30 seconds). The defaults are on, live, and 5 seconds.

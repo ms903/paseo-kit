@@ -10,8 +10,9 @@ import { Pressable, Text, View } from "react-native";
 import { PARENT_AGENT_LABEL, sessionUsageRpc, type SessionMatch } from "../shared/usage";
 import type { ReadAgentComposer } from "./composer-focus";
 import { cacheHitRate, useSessionUsage } from "./data";
-import { agentLabel, formatAgo, formatCost, formatPercent, formatTokens, shortSessionId } from "./format";
-import { Composition, FONT, ModelRows } from "./summary";
+import { agentLabel, formatCost, formatPercent, formatTokens, shortSessionId } from "./format";
+import { Composition, ModelRows } from "./summary";
+import { cardSurface } from "./tremor/blocks";
 import { SessionSpeed, speedQueryKey } from "./speed";
 import { useSpeedMessages } from "./speed-messages";
 import { UsagePillIcon, type SpeedPillLabel } from "./speed-pill";
@@ -28,7 +29,7 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
   turnSpeed?: TurnSpeedRuntime;
 }) {
   const agentId = target.context === "agent" ? target.agentId : "";
-  const { t } = useSpeedMessages();
+  const { t, locale } = useSpeedMessages();
   const queryClient = useQueryClient();
   const { query, refresh } = useSessionUsage(host.id, agentId);
   const { data } = query;
@@ -37,109 +38,72 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
   const usage = session?.usage ?? data?.latestRequest;
   const cacheHit = usage ? cacheHitRate(usage) : null;
   const { used, limit } = data?.context ?? {};
-  const occupied = used !== undefined && limit !== undefined ? used / limit : undefined;
+  const occupied = used !== undefined && limit !== undefined && limit > 0 ? used / limit : undefined;
   const context = used !== undefined
     ? (limit === undefined ? formatTokens(used) + " tokens" : formatTokens(used) + " / " + formatTokens(limit))
-    : (limit === undefined ? "—" : formatTokens(limit) + " limit");
+    : (limit === undefined ? "—" : t("contextLimit", { value: formatTokens(limit) }));
   const checkedAt = data?.usageCheckedAt ?? (data?.context ? data.checkedAt : undefined);
   const lastActivity = Date.parse(session?.lastActivity ?? "");
-  const muted = { fontSize: FONT.caption, color: theme.colors.foregroundMuted };
-  const targetLabel = session ? agentLabel(session.agent) + " session " + shortSessionId(session.id) : undefined;
+  const muted = { fontSize: 12, color: theme.colors.foregroundMuted };
+  const targetLabel = session ? agentLabel(session.agent) + " · " + shortSessionId(session.id) : undefined;
   const busy = refresh.isPending;
 
   useEffect(() => {
     if (match) onUpdate(match);
   }, [match, onUpdate]);
 
+  const stamp = (at: number) => new Date(at).toLocaleString(locale, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const overview = <>
+    {usage && <View style={[cardSurface(theme), { padding: 14, gap: 14 }]}>
+      <View style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+        <View style={{ gap: 4 }}>
+          <Text style={muted}>{t(session?.recorded ? "recorded" : "totalUsage")}</Text>
+          <Text style={{ color: theme.colors.foreground, fontSize: 24, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{formatTokens(usage.totalTokens)}</Text>
+        </View>
+        {usage.cost !== null && <View style={{ gap: 4, alignItems: "flex-end" }}>
+          <Text style={muted}>{t("costLabel")}</Text>
+          <Text style={{ color: theme.colors.foreground, fontSize: 18, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{formatCost(usage.cost)}</Text>
+        </View>}
+      </View>
+      <Composition theme={theme} usage={usage} legend={[t("inputLabel"), t("outputLabel"), t("cacheWriteLabel"), t("cacheReadLabel")]} />
+    </View>}
+    {(cacheHit !== null || used !== undefined || limit !== undefined) && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12, paddingHorizontal: 3 }}>
+      {cacheHit !== null && <View style={{ flexGrow: 1, gap: 3 }}>
+        <Text style={muted}>{t("cacheLabel")}</Text>
+        <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>{formatPercent(cacheHit)}</Text>
+      </View>}
+      {(used !== undefined || limit !== undefined) && <View style={{ flexGrow: 1, gap: 3 }}>
+        <Text style={muted}>{t("context")}</Text>
+        <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>{context}{occupied === undefined ? "" : " · " + formatPercent(occupied)}</Text>
+      </View>}
+    </View>}
+    {session?.models.length ? <ModelRows theme={theme} models={session.models} /> : null}
+    {!usage && !refresh.isError && !query.isError && <Text style={muted}>{t(query.isPending ? "loadingUsage" : match?.status === "unknown" ? "noSession" : "emptyUsage")}</Text>}
+    {(refresh.isError || (query.isError && !data)) && <Text accessibilityLiveRegion="polite" style={{ ...muted, color: theme.colors.statusWarning }}>{t("refreshFailed")}</Text>}
+    {(targetLabel || checkedAt !== undefined) && <View style={{ gap: 3 }}>
+      {targetLabel && <Text style={muted}>{targetLabel}{Number.isFinite(lastActivity) ? " · " + t("activeAgo", { value: stamp(lastActivity) }) : ""}</Text>}
+      {checkedAt !== undefined && <Text style={muted}>{t("checked", { value: stamp(checkedAt) })}</Text>}
+    </View>}
+  </>;
   return (
-    <View style={{ gap: 12, padding: layout.compact ? 4 : 0, minWidth: layout.compact ? 0 : 260 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-        <Text accessibilityRole="header" style={{ flexGrow: 1, fontSize: FONT.title, fontWeight: "600", color: theme.colors.foreground }}>
+    <View style={{ gap: 8, padding: layout.compact ? 4 : 0, minWidth: layout.compact ? 0 : 260 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <Text accessibilityRole="header" style={{ flexShrink: 1, fontSize: 19, fontWeight: "600", letterSpacing: -0.4, color: theme.colors.foreground }}>
           {t(!session && usage ? "latestRequest" : "sessionUsage")}
         </Text>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Refresh session"
-          accessibilityState={{ busy, disabled: busy }}
-          disabled={busy || !agentId}
-          onPress={() => {
+        <Pressable accessibilityRole="button" accessibilityLabel={t("sessionRefresh")} accessibilityState={{ busy, disabled: busy || !agentId }}
+          disabled={busy || !agentId} onPress={() => {
             void queryClient.invalidateQueries({ queryKey: speedQueryKey(host.id, { agentId }) });
+            void queryClient.invalidateQueries({ queryKey: ["usage-diagnostics", host.id, "agent", agentId] });
+            void queryClient.invalidateQueries({ queryKey: ["usage-agy-request-metrics", host.id, "agent", agentId] });
             refresh.mutate();
-          }}
-          style={({ pressed }) => ({
-            flexDirection: "row", alignItems: "center", gap: 6, minHeight: 36,
-            paddingHorizontal: 8, borderRadius: 7, borderWidth: 1, borderColor: theme.colors.border,
-            backgroundColor: pressed ? theme.colors.surface2 : theme.colors.surface1,
-          })}
-        >
-          <Icon name="RefreshCw" size={14} color={theme.colors.foregroundMuted} />
-          <Text style={{ fontSize: FONT.body, color: theme.colors.foreground }}>
-            {busy ? "Refreshing…" : "Refresh"}
-          </Text>
+          }} style={({ pressed }) => ({ alignItems: "center", justifyContent: "center", minWidth: 42, minHeight: 42,
+            borderRadius: 8, opacity: busy ? 0.5 : 1, backgroundColor: pressed ? theme.colors.surface2 : undefined })}>
+          <Icon name="RefreshCw" size={16} color={theme.colors.foregroundMuted} />
         </Pressable>
       </View>
-      {usage ? (
-        <View style={{ flexDirection: "row", alignItems: "baseline", columnGap: 8, flexWrap: "wrap" }}>
-          <Text style={{ fontSize: 22, fontWeight: "600", color: theme.colors.foreground, fontVariant: ["tabular-nums"] }}>
-            {formatTokens(usage.totalTokens)}
-          </Text>
-          <Text style={muted}>{session?.recorded ? "recorded tokens" : "tokens"}</Text>
-          {usage.cost !== null ? (
-            <Text style={{ fontSize: FONT.title, color: theme.colors.foreground, fontVariant: ["tabular-nums"] }}>
-              {formatCost(usage.cost)}
-            </Text>
-          ) : null}
-        </View>
-      ) : null}
-      {data ? (
-        <View style={{
-          flexDirection: "row", flexWrap: "wrap", gap: 10, borderRadius: 7,
-          backgroundColor: theme.colors.surface1, padding: 9,
-        }}>
-          <View style={{ flexGrow: 1, minWidth: 85, gap: 3 }}>
-            <Text style={muted}>Cache hit rate</Text>
-            <Text style={{ fontSize: FONT.title, fontWeight: "600", color: theme.colors.foreground }}>
-              {cacheHit === null ? "—" : formatPercent(cacheHit)}
-            </Text>
-          </View>
-          <View style={{ flexGrow: 1, minWidth: 116, gap: 3 }}>
-            <Text style={muted}>Context window</Text>
-            <Text style={{ fontSize: FONT.title, fontWeight: "600", color: theme.colors.foreground }}>
-              {context}{occupied === undefined ? "" : " · " + formatPercent(occupied)}
-            </Text>
-          </View>
-        </View>
-      ) : null}
-      {agentId ? <SessionSpeed key={`${host.id}:${agentId}`} theme={theme} hostId={host.id}
-        target={{ agentId }} readAgentComposer={readAgentComposer} runtime={turnSpeed} /> : null}
-      {usage ? (
-        <>
-          <Composition theme={theme} usage={usage} />
-          {session?.models.length ? <ModelRows theme={theme} models={session.models} /> : null}
-        </>
-      ) : query.isPending && !refresh.isError ? (
-        <Text style={muted}>Loading session usage…</Text>
-      ) : match ? (
-        <Text style={muted}>{match.status === "unknown" ? "Provider session not started." : "No usage recorded yet."}</Text>
-      ) : null}
-      {refresh.isError || (query.isError && !data) ? (
-        <Text accessibilityLiveRegion="polite" style={{ ...muted, color: theme.colors.statusWarning }}>
-          {refresh.isError ? "Could not refresh session." : "Could not load session usage."}
-        </Text>
-      ) : null}
-      {targetLabel || checkedAt !== undefined ? (
-        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
-          <Icon name="Link" size={12} color={theme.colors.foregroundMuted} />
-          <View style={{ flex: 1, gap: 2 }}>
-            {targetLabel ? (
-              <Text style={muted}>{targetLabel}{Number.isFinite(lastActivity) ? " · last active " + formatAgo(lastActivity) : ""}</Text>
-            ) : null}
-            {checkedAt !== undefined ? (
-              <Text style={muted}>{data?.usageCheckedAt !== undefined ? "Usage checked " : "Context checked "}{formatAgo(checkedAt)}</Text>
-            ) : null}
-          </View>
-        </View>
-      ) : null}
+      {agentId ? <SessionSpeed key={host.id + ":" + agentId} theme={theme} hostId={host.id}
+        target={{ agentId }} readAgentComposer={readAgentComposer} runtime={turnSpeed}>{overview}</SessionSpeed> : overview}
     </View>
   );
 }

@@ -153,16 +153,20 @@ export function typicalDay(daily: readonly UsagePeriod[]): TypicalDay | null {
 const LIGHT_SERIES = ["#5076A0", "#AA6F39", "#437F75", "#8C709A"] as const;
 const DARK_SERIES = ["#8CB1D4", "#D8A070", "#72B7A8", "#BF9ABE"] as const;
 
-export function chartColors(theme: PluginTheme): readonly string[] {
+export function isDarkSurface(theme: PluginTheme): boolean {
   // Paseo supplies the surface itself, including when the user overrides their OS theme.
   const surface = theme.colors.surface0;
   const full = surface?.replace(/^#([a-f\d])([a-f\d])([a-f\d])$/i, "#$1$1$2$2$3$3");
   const hex = /^#([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})/i.exec(full ?? "");
   const rgb = hex ? hex.slice(1).map(channel => parseInt(channel, 16))
     : /^rgba?\(\s*(\d+)[, ]+\s*(\d+)[, ]+\s*(\d+)/i.exec(surface ?? "")?.slice(1).map(Number);
-  if (!rgb) return LIGHT_SERIES;
+  if (!rgb) return false;
   const brightness = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
-  return brightness < 128 ? DARK_SERIES : LIGHT_SERIES;
+  return brightness < 128;
+}
+
+export function chartColors(theme: PluginTheme): readonly string[] {
+  return isDarkSurface(theme) ? DARK_SERIES : LIGHT_SERIES;
 }
 
 /** Named series before the rest fold into "Other". */

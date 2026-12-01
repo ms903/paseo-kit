@@ -41,7 +41,7 @@ Open **Settings → the host → Plugins** and choose an installed plugin. Its h
 | --- | --- |
 | Workspace Sessions | Choose a density preset, project and row gaps, typography, title wrapping, sorting, visible metadata and recovery history. |
 | Antigravity Workbench | Configure accounts, quota routing, orchestration and session artifacts. |
-| Token Usage | Show session speed, choose the composer reading (live, average decode or whole turn), and set the live window. Defaults to on, live, 5 seconds. |
+| Token Usage | Show session speed, choose the composer reading (first-token latency, live output, average decode or whole turn), and set the live window. Defaults to on, live, 5 seconds. |
 | Download file | Enable the Ctrl+S / Cmd+S download shortcut. The command center action is always available. |
 | Host Monitor | Toggle five sidebar metrics individually. CPU and memory refresh every 2, 5, 10 or 30 seconds. Default 2. |
 | Media Studio | Configure playback quality, encoding, FFmpeg paths, storage folders, remote hosts, agent tools, turn cards and the composer shortcut. |

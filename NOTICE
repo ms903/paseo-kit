@@ -19,5 +19,9 @@ The session diagnostics port measurement definitions and Antigravity planner met
 from zoefix/agent-speed, copyright (c) 2026 zoefix, licensed under MIT.
 The license accompanies ccusage-stats in server/licenses/agent-speed-MIT.txt.
 
+The Token Usage session interface adapts Tremor Blocks' KPI cards, Grid List and
+Tabs to React Native. Copyright (c) 2025 Tremor Labs, Inc., licensed under MIT.
+Its license text accompanies ccusage-stats in client/tremor/LICENSE.
+
 paseo-kit is an independent project and is not affiliated with or endorsed by
 the Paseo authors.
