@@ -1,0 +1,37 @@
+{
+  "id": "ms903/colab-status",
+  "name": "Colab Status",
+  "description": "Colab compute units and active runtimes for the selected Paseo daemon.",
+  "translations": {
+    "zh-CN": {
+      "name": "Colab 状态",
+      "description": "在侧栏查看 Colab 剩余计算单元、消耗速率和已连接的云端机器。"
+    }
+  },
+  "license": "Apache-2.0",
+  "categories": [
+    "monitoring"
+  ],
+  "author": {
+    "github": "ms903"
+  },
+  "repository": {
+    "url": "https://github.com/ms903/paseo-kit",
+    "commit": "a0fa82d7821bddf4cc25995482691815d435fa0d"
+  },
+  "artifact": {
+    "kind": "git",
+    "remote": "https://github.com/ms903/paseo-kit.git",
+    "commit": "a0fa82d7821bddf4cc25995482691815d435fa0d",
+    "pluginPath": "plugins/colab-status"
+  },
+  "media": [
+    "https://raw.githubusercontent.com/ms903/paseo-kit/a0fa82d7821bddf4cc25995482691815d435fa0d/plugins/colab-status/assets/sidebar.png",
+    "https://raw.githubusercontent.com/ms903/paseo-kit/a0fa82d7821bddf4cc25995482691815d435fa0d/plugins/colab-status/assets/panel.png"
+  ],
+  "submittedAt": "2026-12-01T19:08:39Z",
+  "reviewedAt": "2026-12-01T19:08:39Z",
+  "updatedAt": "2026-12-01T19:08:39Z",
+  "publishedAt": "2026-12-01T19:08:39Z",
+  "readme": "Colab compute units and active runtimes for the selected Paseo daemon.\n\nVersion 0.1.0. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/a0fa82d7821bddf4cc25995482691815d435fa0d/plugins/colab-status)"
+}
