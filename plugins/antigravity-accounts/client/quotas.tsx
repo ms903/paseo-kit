@@ -144,9 +144,9 @@ export function Quotas({ entry, theme, checking = false, model }: {
       </View>
     </View>)}
     <Text style={{ ...muted, fontSize: 11 }}>
-      {checking ? t("checkingQuota") : t(value.source === "agy" && !problem ? "liveReading" : "history", { time: observed })}
+      {t(value.source === "agy" && !checking && !problem ? "liveReading" : "history", { time: observed })}
     </Text>
-    {!!problem && <Text accessibilityLiveRegion="polite" style={{ ...muted, color: theme.colors.statusWarning }}>{problem}</Text>}
+    {!!problem && !checking && <Text accessibilityLiveRegion="polite" style={{ ...muted, color: theme.colors.statusWarning }}>{problem}</Text>}
   </View>;
 }
 
