@@ -57,8 +57,9 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
   }, [match, onUpdate]);
 
   const stamp = (at: number) => new Date(at).toLocaleString(locale, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const breakdown = usage && <Composition theme={theme} usage={usage} dense={dense} legend={[t("inputLabel"), t("outputLabel"), t("cacheWriteLabel"), t("cacheReadLabel")]} />;
   const summary = <>
-    {usage && <View style={[cardSurface(theme), { padding: dense ? 8 : 14, gap: dense ? 5 : 14 }]}>
+    {usage && <View style={dense ? { paddingHorizontal: 3 } : [cardSurface(theme), { padding: 14, gap: 14 }]}>
       <View style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
         <View style={[{ gap: 4 }, inlineMetric]}>
           <Text style={muted}>{t(session?.recorded ? "recorded" : "totalUsage")}</Text>
@@ -69,7 +70,7 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
           <Text style={{ color: theme.colors.foreground, fontSize: dense ? 16 : 18, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{formatCost(usage.cost)}</Text>
         </View>}
       </View>
-      <Composition theme={theme} usage={usage} dense={dense} legend={[t("inputLabel"), t("outputLabel"), t("cacheWriteLabel"), t("cacheReadLabel")]} />
+      {!dense && breakdown}
     </View>}
     {(cacheHit !== null || used !== undefined || limit !== undefined) && <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 12, rowGap: dense ? 2 : 12, paddingHorizontal: 3 }}>
       {cacheHit !== null && <View style={[{ flexGrow: 1, gap: 3 }, inlineMetric]}>
@@ -110,9 +111,9 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
         </Pressable>
       </View>
       {agentId ? <SessionSpeed key={host.id + ":" + agentId} theme={theme} hostId={host.id}
-        target={{ agentId }} readAgentComposer={readAgentComposer} runtime={turnSpeed} dense={dense} usageSummary={summary}>
+        target={{ agentId }} readAgentComposer={readAgentComposer} runtime={turnSpeed} dense={dense} usageSummary={summary} tokenBreakdown={dense ? breakdown : undefined}>
         {additional}
-      </SessionSpeed> : <>{summary}{additional}</>}
+      </SessionSpeed> : <>{summary}{dense && breakdown}{additional}</>}
     </View>
   );
 }

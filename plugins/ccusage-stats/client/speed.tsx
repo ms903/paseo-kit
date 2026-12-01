@@ -66,12 +66,13 @@ type SpeedPanelProps = {
   runtime?: TurnSpeedRuntime;
   dense?: boolean;
   usageSummary?: ReactNode;
+  tokenBreakdown?: ReactNode;
   children?: ReactNode;
 };
 
 export function SessionSpeed(props: SpeedPanelProps) {
   const settings = useSettings(CCUSAGE_SETTINGS);
-  if (settings.status !== "ready" || !settings.values.showSessionSpeed) return <>{props.usageSummary}{props.children}</>;
+  if (settings.status !== "ready" || !settings.values.showSessionSpeed) return <>{props.usageSummary}{props.tokenBreakdown}{props.children}</>;
   if ("agentId" in props.target) {
     return <AgentSpeed key={`${props.hostId}:${props.target.agentId}`} {...props} agentId={props.target.agentId} windowSeconds={settings.values.speedWindowSeconds} />;
   }
@@ -86,7 +87,7 @@ function AgentSpeed({ agentId, readAgentComposer, runtime, ...props }: SpeedPane
   return <SessionSpeedContent {...props} observed={observed} provider={provider} agentRunning={status === null ? undefined : status === "running"} />;
 }
 
-function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agentRunning, observed, provider, dense = false, usageSummary, children }: SpeedPanelProps & {
+function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agentRunning, observed, provider, dense = false, usageSummary, tokenBreakdown, children }: SpeedPanelProps & {
   windowSeconds: number;
   agentRunning?: boolean;
   observed?: ObservedTurn | null;
@@ -162,12 +163,17 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
   const muted: TextStyle = { fontSize: FONT.caption, color: theme.colors.foregroundMuted };
   const speedNote = pause ? t(pause) : main?.approximate ? t("estimated") : !main && active ? t("collecting") : undefined;
 
+  const turnDetails = liveDetails && <>
+    <SpeedExpander dense={dense} label={t("turnDetails")} expanded={detailsOpen} onChange={setDetailsOpen} theme={theme} testID="usage-session-speed-details" />
+    {detailsOpen && <LiveTurnDetails dense={dense} turn={liveDetails} copy={copy} theme={theme} />}
+  </>;
+
   return (
     <View testID="usage-session-speed" style={{ gap: 10 }}>
       <PerformancePanel theme={theme} hostId={hostId} target={target} active={active} observed={observed} dense={dense}
         saved={main} basic={diagnostics.data} provider={"provider" in target ? target.provider : provider}
         speed={main ? labelRate(main, copy) : undefined} speedNote={speedNote}>
-        {dense && usageSummary}
+        {dense && <>{usageSummary}{turnDetails}{tokenBreakdown}</>}
         {main && <SpeedNote sample={main} copy={copy} clock={active ? undefined : clockFormat} style={muted} />}
         {!active && alternates?.map(sample => <SpeedRow key={sample.basis + ":" + sample.source} sample={sample} copy={copy} theme={theme} />)}
         {reference ? <Text style={muted}>
@@ -180,12 +186,7 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
             <Text style={{ color: theme.colors.accent, fontSize: FONT.body }}>{t("retry")}</Text>
           </Pressable>
         ) : null}
-        {liveDetails ? (
-          <>
-            <SpeedExpander dense={dense} label={t("turnDetails")} expanded={detailsOpen} onChange={setDetailsOpen} theme={theme} testID="usage-session-speed-details" />
-            {detailsOpen ? <LiveTurnDetails dense={dense} turn={liveDetails} copy={copy} theme={theme} /> : null}
-          </>
-        ) : null}
+        {!dense && turnDetails}
         {history.length ? (
           <>
             <SpeedExpander dense={dense} label={t("recentTurns")} expanded={expanded} onChange={setExpanded} theme={theme} testID="usage-session-speed-history" />
