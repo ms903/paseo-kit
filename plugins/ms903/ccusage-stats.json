@@ -1,7 +1,7 @@
 {
   "id": "ms903/ccusage-stats",
   "name": "Token usage",
-  "description": "Token usage and cost of your coding agents, including Antigravity",
+  "description": "Agent token usage, cost, live activity and session performance on your Paseo daemon",
   "license": "Apache-2.0",
   "categories": [
     "monitoring"
@@ -11,21 +11,21 @@
   },
   "repository": {
     "url": "https://github.com/ms903/paseo-kit",
-    "commit": "85b2f1342597bcc729100e176d0f76f8535ea567"
+    "commit": "2d5fa3ca9461b74146b023a123ee40b49d129235"
   },
   "artifact": {
     "kind": "git",
     "remote": "https://github.com/ms903/paseo-kit.git",
-    "commit": "85b2f1342597bcc729100e176d0f76f8535ea567",
+    "commit": "2d5fa3ca9461b74146b023a123ee40b49d129235",
     "pluginPath": "plugins/ccusage-stats"
   },
   "media": [
-    "https://raw.githubusercontent.com/ms903/paseo-kit/85b2f1342597bcc729100e176d0f76f8535ea567/plugins/ccusage-stats/assets/screenshot.png",
-    "https://raw.githubusercontent.com/ms903/paseo-kit/85b2f1342597bcc729100e176d0f76f8535ea567/plugins/ccusage-stats/assets/details.png"
+    "https://raw.githubusercontent.com/ms903/paseo-kit/2d5fa3ca9461b74146b023a123ee40b49d129235/plugins/ccusage-stats/assets/screenshot.png",
+    "https://raw.githubusercontent.com/ms903/paseo-kit/2d5fa3ca9461b74146b023a123ee40b49d129235/plugins/ccusage-stats/assets/details.png"
   ],
-  "submittedAt": "2026-11-29T15:27:04Z",
-  "reviewedAt": "2026-11-29T15:27:04Z",
-  "updatedAt": "2026-11-29T15:27:04Z",
-  "publishedAt": "2026-11-29T15:27:04Z",
-  "readme": "Token usage and cost of your coding agents, including Antigravity\n\nVersion 0.3.2. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/85b2f1342597bcc729100e176d0f76f8535ea567/plugins/ccusage-stats)"
+  "submittedAt": "2026-12-01T15:58:00Z",
+  "reviewedAt": "2026-12-01T15:58:00Z",
+  "updatedAt": "2026-12-01T15:58:00Z",
+  "publishedAt": "2026-12-01T15:58:00Z",
+  "readme": "Agent token usage, cost, live activity and session performance on your Paseo daemon\n\nVersion 0.4.0. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/2d5fa3ca9461b74146b023a123ee40b49d129235/plugins/ccusage-stats)"
 }

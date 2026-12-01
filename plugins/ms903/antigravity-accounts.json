@@ -1,11 +1,11 @@
 {
   "id": "ms903/antigravity-accounts",
   "name": "Antigravity Workbench",
-  "description": "Manage Antigravity accounts, quotas, interactive tools and session artifacts on an Ubuntu daemon.",
+  "description": "Manage Antigravity accounts, quotas, task lists and session artifacts on an Ubuntu daemon.",
   "translations": {
     "zh-CN": {
       "name": "Antigravity 工作台",
-      "description": "管理 Ubuntu 主机上的 Antigravity 账号、额度、交互工具和会话产物。"
+      "description": "管理 Ubuntu 主机上的 Antigravity 账号、额度、任务清单和会话产物。"
     }
   },
   "license": "Apache-2.0",
@@ -17,18 +17,18 @@
   },
   "repository": {
     "url": "https://github.com/ms903/paseo-kit",
-    "commit": "ecdd12914bb798db33a296bb4bac121a37c7f54b"
+    "commit": "2d5fa3ca9461b74146b023a123ee40b49d129235"
   },
   "artifact": {
     "kind": "git",
     "remote": "https://github.com/ms903/paseo-kit.git",
-    "commit": "ecdd12914bb798db33a296bb4bac121a37c7f54b",
+    "commit": "2d5fa3ca9461b74146b023a123ee40b49d129235",
     "pluginPath": "plugins/antigravity-accounts"
   },
   "media": [],
-  "submittedAt": "2026-11-29T16:36:09Z",
-  "reviewedAt": "2026-11-29T16:36:09Z",
-  "updatedAt": "2026-11-29T16:36:09Z",
-  "publishedAt": "2026-11-29T16:36:09Z",
-  "readme": "Manage Antigravity accounts, quotas, interactive tools and session artifacts on an Ubuntu daemon.\n\nVersion 0.6.0. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/ecdd12914bb798db33a296bb4bac121a37c7f54b/plugins/antigravity-accounts)"
+  "submittedAt": "2026-12-01T15:58:02Z",
+  "reviewedAt": "2026-12-01T15:58:02Z",
+  "updatedAt": "2026-12-01T15:58:02Z",
+  "publishedAt": "2026-12-01T15:58:02Z",
+  "readme": "Manage Antigravity accounts, quotas, task lists and session artifacts on an Ubuntu daemon.\n\nVersion 0.7.0. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/2d5fa3ca9461b74146b023a123ee40b49d129235/plugins/antigravity-accounts)"
 }
