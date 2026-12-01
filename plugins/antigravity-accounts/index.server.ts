@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { registerArtifactModule } from "./server/artifacts/module";
 import { LoginSessions } from "./server/login";
 import type { PluginServerContext, PluginHandlerContext } from "@getpaseo/plugin/server";
-import { ACCOUNT, assigned, cancelLogin, CREATED_MODEL, display, edit, finishLogin, isAgy, LEGACY_RUNTIME, list, login,
+import { ACCOUNT, accountId, assigned, cancelLogin, CREATED_MODEL, display, edit, finishLogin, INITIAL_ROUTE, isAgy, LEGACY_RUNTIME, list, login,
   MANUAL_ACCOUNT, migrate, PENDING, recover, refreshQuotas, resumeAccount, sessionAccount, sessionSwitch, signOut,
   startLogin, SYSTEM } from "./shared/accounts";
 import { modelCatalog, orchestratorEdit } from "./shared/orchestrator";
@@ -29,13 +29,14 @@ export default function contribute(server: PluginServerContext) {
   const orchestrator = new Orchestrator(profiles);
   const cooldowns = new AccountCooldowns();
   const attribution = new Attribution(data);
+  const initial = new Map<string, { account: string; timer: ReturnType<typeof setTimeout> }>();
   const adopting = new Map<string, string>();
   const preempting = new Map<string, { from: string; target: string }>();
   const switching = new Map<string, Promise<unknown>>();
 
   async function accountsView() {
     const state = await quotas.view();
-    return { ...state, entries: state.entries.map((entry) => ({ ...entry,
+    return { ...state, providers: await profiles.agyProviders(), entries: state.entries.map((entry) => ({ ...entry,
       models: orchestrator.cached(entry.id)?.map(({ id }) => id), cooldowns: cooldowns.get(entry.id),
     })) };
   }
@@ -54,7 +55,11 @@ export default function contribute(server: PluginServerContext) {
   server.handle(list, accountsView);
   server.handle(refreshQuotas, async ({ accountId, force }) => {
     const { accounts } = await store.read();
-    await Promise.all(accounts.filter(({ id }) => !accountId || accountId === id).map(({ id }) => updateQuota(id, force)));
+    await Promise.all(accounts.filter(({ id }) => !accountId || accountId === id).map(({ id, quota }) => {
+      // The plan and model catalog can finish after the account card has its numbers.
+      void updateQuota(id, force).catch(() => undefined);
+      return quotas.forUsage(id, quota);
+    }));
     return accountsView();
   });
   server.handle(edit, async (input, { paseo }) => {
@@ -149,13 +154,13 @@ export default function contribute(server: PluginServerContext) {
   async function agent(paseo: Paseo, id: string) {
     const ref = paseo.agents.ref(id);
     const current = (await ref.refresh())?.agent;
-    if (!current || !isAgy(current.provider) || current.archivedAt) throw new Error("This Antigravity session is unavailable.");
+    if (!current || !await profiles.manages(current.provider) || current.archivedAt) throw new Error("This Antigravity session is unavailable.");
     return { ref, current };
   }
 
   function runtimeChoice(current: { id: string; metadata?: Readonly<Record<string, unknown>> | null }) {
     const choice = sessionChoice(current.metadata ?? {});
-    const live = adopting.get(current.id) ?? preempting.get(current.id)?.target;
+    const live = adopting.get(current.id) ?? preempting.get(current.id)?.target ?? initial.get(current.id)?.account;
     return { effective: live ?? choice.effective, next: choice.next === live ? null : choice.next };
   }
 
@@ -163,7 +168,8 @@ export default function contribute(server: PluginServerContext) {
     const { current } = await agent(paseo, agentId);
     return { ...runtimeChoice(current), model: current.model, busy: turnBusy(current) };
   });
-  function changeAccount(paseo: Paseo, agentId: string, next: string | null, when: "on-open" | "now", expected?: string) {
+  async function changeAccount(paseo: Paseo, agentId: string, next: string | null, when: "on-open" | "now", expected?: string) {
+    await persistInitial(paseo, agentId);
     return serialize(agentId, async () => {
     const { ref, current } = await agent(paseo, agentId);
     if (expected && (runtimeChoice(current).effective !== expected || runtimeChoice(current).next)) {
@@ -228,6 +234,7 @@ export default function contribute(server: PluginServerContext) {
 
   async function assignedSessions(paseo: Paseo, id: string, options: { includePending?: boolean; activeOnly?: boolean; limit?: number } = {}) {
     const matches = [];
+    const providers = await profiles.agyProviders();
     const limit = options.limit ?? 500;
     let cursor: string | undefined;
     const seen = new Set<string>();
@@ -235,7 +242,7 @@ export default function contribute(server: PluginServerContext) {
       const result = await paseo.agents.list({ filter: { includeBackground: true }, page: { limit: 100, cursor } });
       for (const { agent: item } of result.entries) {
         const choice = runtimeChoice(item);
-        if (isAgy(item.provider) && !item.archivedAt && !item.internal && (!options.activeOnly || item.status !== "closed") &&
+        if (isAgy(item.provider, providers) && !item.archivedAt && !item.internal && (!options.activeOnly || item.status !== "closed") &&
             (choice.effective === id || (options.includePending && choice.next === id))) {
           matches.push(item);
           if (matches.length >= limit) return matches;
@@ -274,34 +281,75 @@ export default function contribute(server: PluginServerContext) {
     return { changed, skipped };
   });
 
+  // The provider starts before Paseo registers the child. Keep its actual choice visible to
+  // immediate descendants until agent.created persists it. Failed launches have no created event.
+  function forgetInitial(id: string) {
+    clearTimeout(initial.get(id)?.timer);
+    initial.delete(id);
+  }
+
+  async function persistInitial(paseo: Paseo, id: string) {
+    if (!initial.has(id)) return;
+    await serialize(id, async () => {
+      const choice = initial.get(id);
+      if (!choice) return;
+      const ref = paseo.agents.ref(id);
+      const snapshot = (await ref.refresh())?.agent;
+      if (!snapshot) return;
+      if (!snapshot.metadata?.[MANUAL_ACCOUNT] && !snapshot.metadata?.[PENDING]) {
+        await ref.setMetadata({ [ACCOUNT]: choice.account, [INITIAL_ROUTE]: null });
+      }
+      if (initial.get(id) === choice) forgetInitial(id);
+    });
+  }
+
+  async function implicitAccount(paseo: Paseo, labels: Readonly<Record<string, string>>, auto: boolean, model: string | null) {
+    const parentId = labels["paseo.parent-agent-id"]?.trim();
+    if (parentId && !auto) {
+      const ref = paseo.agents.ref(parentId);
+      const parentHost = labels["paseo.parent-server-id"];
+      if (!parentHost || parentHost === ref.address.serverId) {
+        const parent = (await ref.refresh())?.agent;
+        if (!parent) throw new Error("Could not look up the parent session's account. Choose an account for this child.");
+        if (await profiles.manages(parent.provider)) return runtimeChoice(parent).effective;
+      }
+    }
+    const state = await accountsView();
+    if (auto || state.defaultId === "auto") {
+      const target = pickAccount(state.entries, model, state.routing);
+      if (!target) throw new Error("No Antigravity account is eligible for Auto. Choose a signed-in account.");
+      return target;
+    }
+    const target = await store.preferred(undefined);
+    if (model && state.routing.threshold > 0) {
+      const left = remainingFor(state.entries.find(entry => entry.id === target)?.quota ?? null, model);
+      if (left !== undefined && left <= state.routing.threshold)
+        return pickAccount(state.entries, model, state.routing, new Set([target]), state.routing.threshold) ?? target;
+    }
+    return target;
+  }
+
   const stop = [
     server.addHook("agent.create.before", async ({ request }) => {
-      if (!isAgy(request.config.provider)) return;
+      if (!await profiles.manages(request.config.provider)) return;
       const requested = request.metadata?.[ACCOUNT];
-      const model = request.config.model ?? null;
-      const state = await accountsView();
-      const automatic = requested === "auto" || (!requested && state.defaultId === "auto");
-      let target = automatic ? pickAccount(state.entries, model, state.routing) : await store.preferred(requested);
-      if (!target) throw new Error("No Antigravity account is eligible for Auto. Choose a signed-in account.");
-      if (!requested && !automatic && model && state.routing.threshold > 0) {
-        const entry = state.entries.find(({ id }) => id === target);
-        const left = remainingFor(entry?.quota ?? null, model);
-        if (left !== undefined && left <= state.routing.threshold) {
-          target = pickAccount(state.entries, model, state.routing, new Set([target]), state.routing.threshold) ?? target;
-        }
-      }
-      if (signingOut.has(target)) throw new Error("This account is signing out.");
-      orchestrator.check(target, request.config.model);
-      return { ...request, metadata: { ...request.metadata, [ACCOUNT]: target, [CREATED_MODEL]: model,
-        [MANUAL_ACCOUNT]: typeof requested === "string" && requested !== "auto" } };
+      const explicit = accountId.safeParse(requested).data;
+      return { ...request, metadata: { ...request.metadata, [ACCOUNT]: explicit ?? null,
+        [INITIAL_ROUTE]: explicit ? null : requested === "auto" ? "auto" : "default",
+        [CREATED_MODEL]: request.config.model ?? null, [MANUAL_ACCOUNT]: !!explicit } };
     }),
     server.addHook("agent.open.before", async ({ request }, { paseo }) => {
-      if (!isAgy(request.provider) || request.purpose === "history") return;
+      if (request.purpose === "history" || !await profiles.manages(request.provider)) return;
       const { effective, next } = sessionChoice(request.metadata);
-      let target = next ?? effective;
+      const mode = request.metadata[INITIAL_ROUTE];
+      const unboundChild = !!request.labels["paseo.parent-agent-id"] && !accountId.safeParse(request.metadata[ACCOUNT]).success;
+      const firstChoice = !next && !request.metadata[MANUAL_ACCOUNT] && (mode === "auto" || mode === "default" || unboundChild);
+      const model = typeof request.metadata[CREATED_MODEL] === "string" ? request.metadata[CREATED_MODEL] : null;
+      let target = firstChoice ? initial.get(request.agentId)?.account ?? await implicitAccount(paseo, request.labels, mode === "auto", model) :
+        next ?? effective;
       preempting.delete(request.agentId);
       const settings = (await store.read()).routing;
-      if (!next && request.reason !== "create" && !request.metadata[MANUAL_ACCOUNT] && !switching.has(request.agentId) &&
+      if (!firstChoice && !next && request.reason !== "create" && !request.metadata[MANUAL_ACCOUNT] && !switching.has(request.agentId) &&
           settings.threshold > 0) {
         const current = (await paseo.agents.ref(request.agentId).refresh().catch(() => null))?.agent;
         const model = current?.model ?? (typeof request.metadata[CREATED_MODEL] === "string" ? request.metadata[CREATED_MODEL] : null);
@@ -320,14 +368,23 @@ export default function contribute(server: PluginServerContext) {
       }
       if (signingOut.has(target)) throw new Error("This account is signing out.");
       await store.selectable(target);
+      if (firstChoice || request.reason === "create") orchestrator.check(target, model);
+      if (target !== SYSTEM) await orchestrator.apply(target);
+      if (firstChoice) {
+        forgetInitial(request.agentId);
+        const timer = setTimeout(() => initial.delete(request.agentId), 5 * 60_000);
+        timer.unref();
+        initial.set(request.agentId, { account: target, timer });
+      }
       if (next) adopting.set(request.agentId, target);
       else adopting.delete(request.agentId);
       if (target === SYSTEM) return;
-      await orchestrator.apply(target);
       return { ...request, env: { ...request.env, ...profiles.environment(target) } };
     }),
+    server.on("agent.created", ({ agent }, { paseo }) => persistInitial(paseo, agent.id)),
     server.on("agent.turn_started", async ({ agent: item, turnId }, { paseo }) => {
-      if (!isAgy(item.provider)) return;
+      if (!await profiles.manages(item.provider)) return;
+      await persistInitial(paseo, item.id);
       recovery.started(item.id, turnId);
       const current = (await paseo.agents.ref(item.id).refresh())?.agent;
       const id = conversation(current?.persistence);
@@ -336,8 +393,8 @@ export default function contribute(server: PluginServerContext) {
         await attribution.record(id, runtimeChoice(current).effective, Date.now());
       }
     }),
-    server.on("agent.turn_ended", ({ agent: item, outcome, turnId }, { paseo }) => {
-      if (!isAgy(item.provider)) return;
+    server.on("agent.turn_ended", async ({ agent: item, outcome, turnId }, { paseo }) => {
+      if (!await profiles.manages(item.provider)) return;
       if (outcome.kind === "failed") {
         recovery.failed(paseo, item.id, turnId, outcome.error);
         return;
@@ -366,11 +423,13 @@ export default function contribute(server: PluginServerContext) {
     }),
     server.on("agent.closed", ({ agent }) => {
       if (!switching.has(agent.id)) recovery.cancel(agent.id);
+      forgetInitial(agent.id);
       adopting.delete(agent.id);
       preempting.delete(agent.id);
     }),
     server.on("agent.archived", ({ agent }) => {
       recovery.cancel(agent.id);
+      forgetInitial(agent.id);
       adopting.delete(agent.id);
       preempting.delete(agent.id);
     }),
@@ -381,6 +440,7 @@ export default function contribute(server: PluginServerContext) {
     quotas.stop();
     orchestrator.stop();
     recovery.stop();
+    for (const id of initial.keys()) forgetInitial(id);
     adopting.clear();
     preempting.clear();
   };

@@ -1,9 +1,9 @@
 import { access, lstat, mkdir, open, readdir, readlink, realpath, stat, symlink, unlink } from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { z } from "zod";
-import { LAUNCH_HOME, profileId, SYSTEM } from "../shared/accounts";
+import { isAgy, LAUNCH_HOME, profileId, SYSTEM } from "../shared/accounts";
 import { missing, privateDirectory, readObject } from "./files";
 
 const agySubdir = "antigravity-cli";
@@ -93,6 +93,33 @@ export class Profiles {
 
   async canPrepare() {
     return process.platform === "linux" && await access("/usr/bin/bwrap", constants.X_OK).then(() => true, () => false);
+  }
+
+  private providerCache?: { at: number; ids: Promise<string[]> };
+
+  agyProviders() {
+    if (this.providerCache && Date.now() - this.providerCache.at < 5_000) return this.providerCache.ids;
+    const ids = readObject(join(this.data, "..", "..", "config.json")).then(config => {
+      const definitions = z.object({ agents: z.object({ providers: z.record(z.string(), z.unknown()) }) })
+        .safeParse(config).data?.agents.providers ?? {};
+      const definition = z.object({ extends: z.string().optional(), command: z.array(z.string()).optional() });
+      const managed = (id: string, seen: Set<string>): boolean => {
+        if (isAgy(id)) return true;
+        if (seen.has(id)) return false;
+        seen.add(id);
+        const item = definition.safeParse(definitions[id]).data;
+        if (!item?.extends) return false;
+        if (item.extends === "acp") return basename(item.command?.[0] ?? "") === "agy" && !!item.command?.includes("acp");
+        return managed(item.extends, seen);
+      };
+      return Object.keys(definitions).filter(id => !isAgy(id) && managed(id, new Set()));
+    }).catch(() => []);
+    this.providerCache = { at: Date.now(), ids };
+    return ids;
+  }
+
+  async manages(provider: string) {
+    return isAgy(provider) || isAgy(provider, await this.agyProviders());
   }
 
   async agyCommand() {

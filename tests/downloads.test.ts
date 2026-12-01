@@ -23,10 +23,11 @@ function renderedFile({ path, host = "host", focused = true, visible = true, inS
     isPaneFocused: focused,
     content: { paneContextValue: { serverId: host, workspaceId: "work", target: { kind: "file", path } } },
   };
+  const parentElement = { __reactProps$test: { children: inSheet ? { props: { children: { props } } } : { props } }, parentElement: null };
   return {
-    parentElement: { __reactProps$test: { children: { props } }, parentElement: null },
+    parentElement,
     getClientRects: () => ({ length: visible ? 1 : 0 }),
-    closest: () => inSheet ? {} : null,
+    closest: () => inSheet ? parentElement : null,
   };
 }
 

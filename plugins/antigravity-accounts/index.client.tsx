@@ -5,13 +5,14 @@ import { contributeTools, TaskPopover } from "./client/tools";
 import { messages } from "./client/messages";
 import { OrchestratorPopover } from "./client/orchestrator";
 import { modelCatalog, orchestratorEdit, selectPreset } from "./shared/orchestrator";
-import { isAgy, list, refreshQuotas, sessionAccount, sessionSwitch } from "./shared/accounts";
+import { ACCOUNT, accountId, INITIAL_ROUTE, isAgy, list, refreshQuotas, sessionAccount, sessionSwitch } from "./shared/accounts";
 
 export default function contribute(client: PluginClientContext) {
   const lifetime = new AbortController();
   const pills = new Map<string, ReturnType<PluginClientContext["addComposerPill"]>[]>();
   const modelPills = new Map<string, ReturnType<PluginClientContext["addComposerPill"]>>();
   let revision = 0;
+  let aliases: readonly string[] = [];
 
   function remove(id: string) {
     pills.get(id)?.forEach((pill) => pill.remove());
@@ -20,8 +21,9 @@ export default function contribute(client: PluginClientContext) {
     modelPills.delete(id);
   }
 
-  function add(agent: { id: string; provider: string; model?: string | null; workspaceId?: string | null; archivedAt?: string | null }) {
-    if (!isAgy(agent.provider) || !agent.workspaceId || agent.archivedAt) {
+  function add(agent: { id: string; provider: string; model?: string | null; workspaceId?: string | null; archivedAt?: string | null; metadata?: Readonly<Record<string, unknown>> | null }) {
+    const managed = isAgy(agent.provider, aliases) || accountId.safeParse(agent.metadata?.[ACCOUNT]).success || !!agent.metadata?.[INITIAL_ROUTE];
+    if (!managed || !agent.workspaceId || agent.archivedAt) {
       remove(agent.id);
       return;
     }
@@ -55,7 +57,10 @@ export default function contribute(client: PluginClientContext) {
     }), taskPill]);
   }
 
-  void client.paseo.agents.list({ subscribe: {}, signal: lifetime.signal }).then(({ subscription }) => {
+  void Promise.all([client.paseo.agents.list({ subscribe: {}, signal: lifetime.signal }),
+    client.rpc(list, {}).then(state => state.providers ?? []).catch(() => []),
+  ]).then(([{ subscription }, providers]) => {
+    aliases = providers;
     if (lifetime.signal.aborted) return;
     let updated: Set<string> | undefined;
     subscription.subscribe({
@@ -122,7 +127,6 @@ export default function contribute(client: PluginClientContext) {
       name: "orchestrator", context: "agent", description: messages.message("orchestrator"),
       argumentHint: "planner | executor | quality | balanced | default | inherit",
       async onSubmit({ agent, args }) {
-        if (!isAgy(agent.provider)) throw new Error("Open an Antigravity session.");
         const [role, variant] = args.trim().split(/\s+/, 2);
         const { effective: accountId } = await client.rpc(sessionAccount, { agentId: agent.id });
         if (role === "default") await client.rpc(orchestratorEdit, { accountId, choice: { planner: null, executor: null } });
@@ -142,7 +146,7 @@ export default function contribute(client: PluginClientContext) {
     client.addSlashCommand({
       name: "account", context: "agent", description: messages.message("slash"), argumentHint: messages.message("slashHint"),
       async onSubmit({ agent, args }) {
-        if (!isAgy(agent.provider)) throw new Error("Select an Antigravity session to change its account.");
+        const current = await client.rpc(sessionAccount, { agentId: agent.id });
         const name = args.trim().toLocaleLowerCase(client.i18n.locale);
         if (name) {
           const { entries } = await client.rpc(list, {});
@@ -152,7 +156,7 @@ export default function contribute(client: PluginClientContext) {
           if (matches.length !== 1) throw new Error("Select one Antigravity account by its full name or number.");
           await client.rpc(sessionSwitch, {
             agentId: agent.id, next: matches[0].id,
-            when: agent.status === "idle" ? "now" : "on-open",
+            when: current.busy ? "on-open" : "now",
           });
         }
         client.openScreen({ screenId: "accounts", params: { agentId: agent.id } });

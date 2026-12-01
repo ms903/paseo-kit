@@ -1,10 +1,11 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, useTranslation } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
+import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pressable, Text, View } from "react-native";
+import { Image, Pressable, Text, View } from "react-native";
 import { formatTimecodeShort } from "../shared/media";
 import { notesListRpc, notesRemoveRpc, type MediaInfo, type ReviewNote } from "../shared/rpc";
+import type { FilmFrame } from "./timeline";
 import { messages } from "./i18n";
 import { timeAgo } from "./ui";
 
@@ -25,17 +26,20 @@ export function NotesList({
   info,
   notes,
   onJump,
+  frames,
   locale,
 }: {
   theme: PluginTheme;
   info: MediaInfo;
   notes: readonly ReviewNote[];
+  frames?: readonly FilmFrame[];
   onJump(note: ReviewNote): void;
   locale: string;
 }) {
   const { t } = useTranslation(messages);
   const remove = useRpc(notesRemoveRpc);
   const queryClient = useQueryClient();
+  const toast = useToast();
   const { colors } = theme;
   const short = (value: number) => formatTimecodeShort(value, info.fps, info.duration);
   if (notes.length === 0) {
@@ -48,57 +52,43 @@ export function NotesList({
   }
   return (
     <View style={{ gap: 2 }}>
-      {notes.map((note) => {
+      {notes.map(note => {
         const stale = note.fileModifiedAt !== info.modifiedAt;
-        const where = note.inPoint !== null ? `${short(note.inPoint)} → ${short(note.outPoint ?? note.inPoint)}` : short(note.time);
-        return (
-          <Pressable
-            key={note.id}
-            accessibilityRole="button"
-            onPress={() => onJump(note)}
-            style={(state) => ({
-              padding: 10,
-              borderRadius: 10,
-              gap: 5,
-              backgroundColor: state.pressed || (state as { hovered?: boolean }).hovered ? colors.surface1 : "transparent",
-            })}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <View style={{ paddingHorizontal: 6, height: 18, borderRadius: 5, justifyContent: "center", backgroundColor: colors.accent }}>
-                <Text style={{ color: colors.accentForeground, fontSize: 10, fontWeight: "700", fontVariant: ["tabular-nums"] }}>{where}</Text>
-              </View>
-              {stale ? (
-                <View style={{ paddingHorizontal: 5, height: 18, borderRadius: 5, justifyContent: "center", backgroundColor: colors.surface2 }}>
-                  <Text style={{ color: colors.statusWarning, fontSize: 10, fontWeight: "600" }}>{t("notes.stale")}</Text>
-                </View>
-              ) : null}
-              <View style={{ flex: 1 }} />
-              <Text style={{ color: colors.foregroundMuted, fontSize: 10 }}>{timeAgo(note.createdAt, locale)}</Text>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("notes.delete")}
-                onPress={() => {
-                  void remove({ path: info.path, id: note.id }).then(() => queryClient.invalidateQueries({ queryKey: ["media-studio", "notes", info.path] }));
-                }}
-                hitSlop={6}
-              >
-                <Icon name="X" size={12} color={colors.foregroundMuted} />
-              </Pressable>
+        const at = note.inPoint ?? note.time;
+        const where = note.inPoint !== null ? `${short(at)} → ${short(note.outPoint ?? at)}` : short(at);
+        const frame = !stale && frames?.length ? frames.reduce((nearest, candidate) =>
+          Math.abs(candidate.time - at) < Math.abs(nearest.time - at) ? candidate : nearest) : undefined;
+        return <View key={note.id} style={{ flexDirection: "row", alignItems: "center", borderBottomWidth: 1, borderColor: colors.border }}>
+          <Pressable accessibilityRole="button" accessibilityLabel={where + " · " + note.text} onPress={() => onJump(note)}
+            style={state => ({ flex: 1, minWidth: 0, minHeight: 56, flexDirection: "row", alignItems: "center",
+              paddingVertical: 8, paddingHorizontal: 6, gap: 9, borderRadius: 7,
+              backgroundColor: state.pressed || (state as { hovered?: boolean }).hovered ? colors.surface2 : "transparent" })}>
+            <View style={{ width: 52, height: 34, borderRadius: 5, overflow: "hidden", alignItems: "center",
+              justifyContent: "center", backgroundColor: colors.surface2 }} aria-hidden>
+              {frame ? <Image source={{ uri: frame.uri }} resizeMode="cover" style={{ width: "100%", height: "100%" }} /> :
+                <Icon name={info.hasVideo ? "Film" : "AudioLines"} size={16} color={colors.foregroundMuted} />}
             </View>
-            <Text style={{ color: colors.foreground, fontSize: 13, lineHeight: 18 }} numberOfLines={4}>
-              {note.text}
-            </Text>
-            {note.agentTitle ? (
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                <Icon name="Bot" size={11} color={colors.foregroundMuted} />
-                <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11, flex: 1 }}>
-                  {note.agentTitle}
-                  {note.framePath ? ` · ${t("notes.withFrame")}` : ""}
-                </Text>
+            <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+              <Text style={{ color: colors.foreground, fontSize: 14, lineHeight: 19, fontWeight: "500" }} numberOfLines={4}>{note.text}</Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: 7, rowGap: 2 }}>
+                <Text style={{ color: colors.accent, fontSize: 12, fontVariant: ["tabular-nums"], fontWeight: "600" }}>{where}</Text>
+                <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{timeAgo(note.createdAt, locale)}</Text>
+                {stale && <Text style={{ color: colors.statusWarning, fontSize: 11 }}>{t("notes.stale")}</Text>}
               </View>
-            ) : null}
+              {(note.agentTitle || note.framePath) && <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+                {[note.agentTitle, note.framePath && t("notes.withFrame")].filter(Boolean).join(" · ")}
+              </Text>}
+            </View>
           </Pressable>
-        );
+          <Pressable accessibilityRole="button" accessibilityLabel={t("notes.delete")}
+            onPress={() => { void remove({ path: info.path, id: note.id })
+              .then(() => queryClient.invalidateQueries({ queryKey: ["media-studio", "notes", info.path] }))
+              .catch(error => toast.error(error instanceof Error ? error.message : String(error))); }}
+            style={({ pressed }) => ({ width: 40, height: 44, alignItems: "center", justifyContent: "center",
+              borderRadius: 6, backgroundColor: pressed ? colors.surface2 : "transparent" })}>
+            <Icon name="Trash2" size={15} color={colors.foregroundMuted} />
+          </Pressable>
+        </View>;
       })}
     </View>
   );

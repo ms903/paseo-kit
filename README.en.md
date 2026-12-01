@@ -33,6 +33,8 @@ To install a specific revision, append `--ref <tag-or-commit>`. To return to a k
 
 Use **Settings → Host → Plugins → Antigravity Workbench** or `/account` to manage sessions. Saved quota appears in Paseo Usage, and the **Antigravity** tab in Token Usage provides conversation analytics.
 
+[Plugin interfaces and design sources](docs/plugin-interfaces.md)
+
 ## Configure in Paseo
 
 Open **Settings → the host → Plugins** and choose an installed plugin. Its header controls activation.

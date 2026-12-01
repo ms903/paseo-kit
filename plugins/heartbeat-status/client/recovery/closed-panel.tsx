@@ -54,11 +54,9 @@ function WorkspaceClosedAgents({ theme, host, layout, workspaceId, navigation }:
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
-      <View style={{ gap: 4, paddingHorizontal: padding, paddingTop: padding, paddingBottom: 8 }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>{t("heading")}</Text>
-        <Text style={{ color: muted, fontSize: 12 }}>
-          {t("description")}
-        </Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: padding, paddingVertical: 12 }}>
+        <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontSize: 17, fontWeight: "600" }}>{t("heading")}</Text>
+        {!!agents.length && <Text style={{ color: muted, fontSize: 12, fontVariant: ["tabular-nums"] }}>{agents.length}</Text>}
       </View>
       {closed.isError ? (
         <Empty theme={theme} icon="TriangleAlert" text={String(closed.error)} />
@@ -70,7 +68,7 @@ function WorkspaceClosedAgents({ theme, host, layout, workspaceId, navigation }:
         <FlatList
           data={agents}
           keyExtractor={(agent) => agent.id}
-          contentContainerStyle={{ paddingBottom: 24 }}
+          contentContainerStyle={{ paddingHorizontal: 6, paddingBottom: 24 }}
           renderItem={({ item }) => (
             <AgentRow
               theme={theme}
@@ -162,6 +160,7 @@ function AgentRow({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={t("openAgent", { name: agent.title ?? t("untitled") })}
+      accessibilityState={{ disabled: busy || disabled, busy }}
       disabled={busy || disabled}
       onPress={onReopen}
       style={(state) => ({
@@ -169,15 +168,17 @@ function AgentRow({
         alignItems: "center",
         gap: 10,
         paddingHorizontal: compact ? 12 : 16,
-        paddingVertical: 10,
+        minHeight: 52, paddingVertical: 8, borderRadius: 8,
         opacity: disabled ? 0.5 : 1,
         backgroundColor:
           (state as { hovered?: boolean }).hovered || state.pressed ? theme.colors.surface1 : "transparent",
       })}
     >
-      <Icon name="Bot" size={16} color={muted} />
+      <View style={{ width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.surface2 }}>
+        <Icon name="Bot" size={17} color={muted} />
+      </View>
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-        <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: 13 }}>
+        <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "500" }}>
           {agent.title ?? t("untitled")}
         </Text>
         <Text numberOfLines={1} style={{ color: muted, fontSize: 11 }}>
@@ -195,11 +196,9 @@ function AgentRow({
             paddingHorizontal: 10,
             paddingVertical: 5,
             borderRadius: 6,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
           }}
         >
-          <Icon name="RotateCcw" size={14} color={theme.colors.foreground} />
+          <Icon name="RotateCcw" size={15} color={theme.colors.accent} />
           {compact ? null : <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>{t("open")}</Text>}
         </View>
       )}

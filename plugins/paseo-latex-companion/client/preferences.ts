@@ -19,5 +19,6 @@ export interface Companion {
   read(): Preferences;
   subscribe(listener: () => void): () => void;
   update(patch: Partial<Preferences>): void;
+  preview(element: Element): void;
   stop(): void;
 }

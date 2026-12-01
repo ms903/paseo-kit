@@ -23,5 +23,17 @@ The Token Usage session interface adapts Tremor Blocks' KPI cards, Grid List and
 Tabs to React Native. Copyright (c) 2025 Tremor Labs, Inc., licensed under MIT.
 Its license text accompanies ccusage-stats in client/tremor/LICENSE.
 
+The workspace, recovery, artifact and download lists adapt Primer React ActionList
+(Copyright (c) 2018 GitHub, Inc.). The quota and monitor cards also adapt Tremor
+Blocks. The media review list adapts Vidstack's default chapters menu (Copyright
+(c) 2023 Rahim Alwer). The workspace and formula fields adapt shadcn/ui
+(Copyright (c) 2023 shadcn). These components use the MIT license. Copies are
+included under client/licenses in the respective plugins. Pinned sources are
+listed in docs/plugin-interfaces.md.
+
 paseo-kit is an independent project and is not affiliated with or endorsed by
 the Paseo authors.
+
+Workspace Sessions adapts the StatusRing geometry and motion of getpaseo/paseo.
+Copyright (c) 2025-present Mohamed Boudra. Apache License 2.0.
+See plugins/heartbeat-status/client/licenses/Paseo-LICENSE.

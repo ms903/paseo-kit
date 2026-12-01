@@ -177,11 +177,14 @@ export function MonitorCard({ theme, icon, title, style, children }: {
 }) {
   return (
     <View style={[{
-      minWidth: 0, padding: 10, gap: 9, borderWidth: 1, borderRadius: 10,
-      borderColor: theme.colors.border, backgroundColor: theme.colors.surface1,
+      minWidth: 0, padding: 13, gap: 10, borderWidth: 1, borderRadius: 10,
+      borderColor: theme.colors.border, backgroundColor: theme.colors.surface0,
     }, style]}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <Icon name={icon} size={14} color={theme.colors.foregroundMuted} />
+        <View style={{ width: 26, height: 26, alignItems: "center", justifyContent: "center", borderRadius: 6,
+          backgroundColor: theme.colors.surface2 }}>
+          <Icon name={icon} size={15} color={theme.colors.accent} />
+        </View>
         <Text accessibilityRole="header" style={{ flex: 1, color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>
           {title}
         </Text>

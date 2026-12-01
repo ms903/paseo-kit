@@ -157,7 +157,16 @@ function Panel({ theme, host, workspaceId, params }: PluginAgentPanelProps) {
         <View style={{ flex: split ? undefined : 1, width: split ? 285 : undefined, minHeight: 0,
           borderRightWidth: split ? 1 : 0, borderColor: colors.border }}>
           <View style={{ padding: 12, gap: 8 }}>
-            <Action theme={theme} label={t("refresh")} icon="RefreshCw" disabled={query.isFetching} onPress={() => void query.refetch()} />
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Text accessibilityRole="header" style={{ flex: 1, fontSize: 16, fontWeight: "600", color: colors.foreground }}>{t("back")}</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel={t("refresh")} accessibilityState={{ disabled: query.isFetching }}
+                disabled={query.isFetching} onPress={() => void query.refetch()} style={({ pressed }) => ({
+                  width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: 8,
+                  backgroundColor: pressed ? colors.surface2 : "transparent",
+                })}>
+                <Icon name="RefreshCw" size={16} color={query.isFetching ? colors.foregroundMuted : colors.accent} />
+              </Pressable>
+            </View>
             {owners.size > 1 && <SettingsSelect label={t("owner")} value={ownerFilter} options={[
               { value: "", label: t("allOwners") }, ...[...owners].map(([value, label]) => ({ value, label })),
             ]} onValueChange={(next) => { setOwner(next); select(null); }} />}
@@ -169,25 +178,33 @@ function Panel({ theme, host, workspaceId, params }: PluginAgentPanelProps) {
             ) : null}
             {ready?.limited ? <Text style={caption}>{t("limited")}</Text> : null}
             {query.isPending ? <ActivityIndicator color={colors.accent} /> : null}
-            {!query.isPending && message ? <Text style={caption}>{t(message)}</Text> : null}
+            {!query.isPending && message ? <View style={{ alignItems: "center", paddingHorizontal: 10, paddingVertical: 25, gap: 8 }}>
+              <Icon name={message === "noMatch" ? "Search" : "Files"} size={22} color={colors.foregroundMuted} />
+              <Text style={[caption, { textAlign: "center" }]}>{t(message)}</Text>
+            </View> : null}
           </View>
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 12, gap: 4 }}>
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 8, paddingBottom: 12, gap: 2 }}>
             {visible.map((artifact) => {
               const key = artifactKey(artifact);
               const active = key === selected;
               const ownerName = ownerLabel(artifact);
+              const slash = artifact.path.lastIndexOf("/");
+              const name = artifact.path.slice(slash + 1);
+              const folder = slash >= 0 ? artifact.path.slice(0, slash) : "";
               return (
                 <Pressable key={key} accessibilityRole="button" accessibilityLabel={`${artifact.path}, ${ownerName}`}
                   accessibilityState={{ selected: active }} onPress={() => select(key)}
                   style={({ hovered, pressed }: HoverState) => ({
-                    padding: 8, minHeight: 46, flexDirection: "row", gap: 8, alignItems: "center", borderRadius: 7,
+                    paddingHorizontal: 12, paddingVertical: 8, minHeight: 52, flexDirection: "row", gap: 10, alignItems: "center", borderRadius: 7,
                     backgroundColor: active || hovered || pressed ? colors.surface2 : undefined,
                   })}>
-                  <Icon name={fileIcons[artifact.kind]} size={16} color={active ? colors.accent : colors.foregroundMuted} />
-                  <View style={{ flex: 1, gap: 3 }}>
-                    <Text numberOfLines={2} style={{ fontSize: 13, fontWeight: "500", color: colors.foreground }}>{artifact.path}</Text>
-                    <Text numberOfLines={1} style={caption}>{ownerName} · {bytesLabel(artifact.bytes)}</Text>
+                  {active && <View style={{ position: "absolute", left: 0, width: 3, height: 24, borderRadius: 2, backgroundColor: colors.accent }} />}
+                  <Icon name={fileIcons[artifact.kind]} size={17} color={active ? colors.accent : colors.foregroundMuted} />
+                  <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                    <Text numberOfLines={2} style={{ fontSize: 14, fontWeight: active ? "600" : "500", color: colors.foreground }}>{name}</Text>
+                    <Text numberOfLines={1} style={caption}>{[folder, ownerName].filter(Boolean).join(" · ")}</Text>
                   </View>
+                  <Text style={[caption, { fontVariant: ["tabular-nums"] }]}>{bytesLabel(artifact.bytes)}</Text>
                 </Pressable>
               );
             })}

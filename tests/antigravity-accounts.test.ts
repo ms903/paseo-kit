@@ -297,3 +297,65 @@ test("profile Orchestrator inherits global choices, keeps an override, and can i
     await rm(root, { recursive: true, force: true });
   }
 });
+test("a slow AGY account keeps its dated quota while another updates, and a late tier cannot hold up Usage", async () => {
+  const root = await mkdtemp(join(tmpdir(), "kit-quota-timing-"));
+  const slow = "a01234567", fast = "a12345678";
+  const gate = join(root, "resume");
+  const program = join(root, "fixture.cjs");
+  class TwoProfiles extends Profiles {
+    override async ready() { return true; }
+    override async prepareLogin(id: string, args: string[]) { return [process.execPath, program, id, ...args]; }
+  }
+  const profiles = new TwoProfiles(root, join(root, "gemini"));
+  const store = new AccountStore(profiles);
+  const live = new LiveQuota(store, () => false, { warmWaitMs: 35, coldWaitMs: 2000, printMs: 5000, retryMs: 10 });
+  const source = quotaSource(store, live);
+  try {
+    for (const id of [slow, fast]) await mkdir(profiles.home(id), { recursive: true });
+    await writeFile(join(root, "accounts.json"), JSON.stringify({ accounts: [{ id: slow, label: "Slow" }, { id: fast, label: "Fast" }] }));
+    const previous = { source: "agy" as const, observedAt: "2026-01-01T12:00:00.000Z", plan: "Pro",
+      windows: [{ id: "w", pool: "Gemini", label: "Weekly", period: "weekly", remaining: 0.25, resetAt: null }] };
+    await store.recordQuota(slow, previous);
+    await writeFile(program, `
+      const fs = require("node:fs");
+      const [id, cmd] = process.argv.slice(2);
+      if (cmd === "acp") {
+        const timer = setInterval(() => { if(fs.existsSync(${JSON.stringify(gate + "-plan")})) { clearInterval(timer); } }, 20);
+      } else {
+        const timer = setInterval(() => {
+          if (id === ${JSON.stringify(slow)} && !fs.existsSync(${JSON.stringify(gate)})) return;
+          clearInterval(timer);
+          console.log(JSON.stringify({status:"SUCCESS", command:{name:"usage",data:{groups:[{name:"Gemini",buckets:[
+            {id:"w",name:"Weekly",window:"weekly",remaining_fraction:id===${JSON.stringify(slow)} ? 0 : .81}]}]}}}));
+        }, 15);
+      }`);
+    const [warm, cold] = await Promise.all([source.fetch({ id: slow }), source.fetch({ id: fast })]);
+    assert.equal(warm.status, "available"); assert.equal(cold.status, "available");
+    if (warm.status !== "available" || cold.status !== "available") return;
+    assert.equal(warm.windows[0].remainingPct, 25);
+    assert.equal(warm.observedAt, previous.observedAt);
+    assert.equal(warm.details?.[0].id, "last-refresh");
+    assert.equal(cold.windows[0].remainingPct, 81);
+    assert.equal(cold.details, undefined);
+    await writeFile(gate, "");
+    await writeFile(gate + "-plan", "");
+    const fresh = await live.refresh(slow);
+    assert.equal(fresh.quota?.windows[0].remaining, 0);
+    assert.notEqual(fresh.quota?.observedAt, previous.observedAt);
+    assert.equal((await live.refresh(fast)).quota?.windows[0].remaining, 0.81);
+
+    // No snapshot yet: return a retryable status within the host budget and let the same read finish.
+    await rm(gate);
+    await store.recordQuota(slow, null);
+    live.invalidate(slow);
+    const short = new LiveQuota(store, () => false, { warmWaitMs: 20, coldWaitMs: 40, printMs: 5000, retryMs: 10 });
+    try {
+      assert.equal((await quotaSource(store, short).fetch({ id: slow })).status, "error");
+      await writeFile(gate, "");
+      assert.equal((await short.refresh(slow)).quota?.windows[0].remaining, 0);
+    } finally { await short.cancel(slow); }
+  } finally {
+    await Promise.all([live.cancel(fast), live.cancel(slow)]);
+    await rm(root, { recursive: true, force: true });
+  }
+});

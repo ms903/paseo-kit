@@ -418,6 +418,7 @@ function Player({ theme, compact, info, workspaceId, workspaceRoot, agentId, var
   const [muted, setMuted] = useState(false);
   const [scrub, setScrub] = useState<number | null>(null);
   const [hover, setHover] = useState<number | null>(null);
+  const [notesOpen, setNotesOpen] = useState(false);
   const [showNote, setShowNote] = useState(!inline);
   const [guides, setGuides] = useState(!inline && guidesOn);
   const toggleGuides = () =>
@@ -800,6 +801,7 @@ function Player({ theme, compact, info, workspaceId, workspaceRoot, agentId, var
           mode={modeLabel}
           actions={
             <>
+              {fill && !wide ? <IconButton theme={theme} icon="MessagesSquare" label={t("notes.title")} onPress={() => setNotesOpen(true)} /> : null}
               {compare ? <IconButton theme={theme} icon="ArrowLeftRight" label={t("viewer.compare", { name: compare.name })} onPress={flipToCompare} /> : null}
               <IconButton theme={theme} icon="Copy" label={t("viewer.copyPath")} onPress={copyPath} />
               {isWeb ? <IconButton theme={theme} icon="Download" label={t("viewer.download")} onPress={download} /> : null}
@@ -1007,7 +1009,7 @@ function Player({ theme, compact, info, workspaceId, workspaceRoot, agentId, var
               ) : null
             }
           />
-          <NotesList theme={theme} info={info} notes={notes.data ?? []} onJump={jumpToNote} locale={locale} />
+          <NotesList theme={theme} info={info} notes={notes.data ?? []} frames={filmstrip.data} onJump={jumpToNote} locale={locale} />
           <View style={{ height: 6 }} />
           <SectionTitle theme={theme} label={t("inspector.details")} />
           <DetailsTable theme={theme} info={info} workspaceRoot={workspaceRoot} />
@@ -1035,12 +1037,18 @@ function Player({ theme, compact, info, workspaceId, workspaceRoot, agentId, var
             }
           />
           <ScrollView style={{ flex: 1, marginHorizontal: -10 }} contentContainerStyle={{ paddingBottom: 8 }}>
-            <NotesList theme={theme} info={info} notes={notes.data ?? []} onJump={jumpToNote} locale={locale} />
+            <NotesList theme={theme} info={info} notes={notes.data ?? []} frames={filmstrip.data} onJump={jumpToNote} locale={locale} />
           </ScrollView>
           <SectionTitle theme={theme} label={t("inspector.details")} />
           <DetailsTable theme={theme} info={info} workspaceRoot={workspaceRoot} />
         </View>
       ) : null}
+      {fill && !wide && notesOpen ? <Modal title={t("notes.title")} open={notesOpen} onOpenChange={setNotesOpen}>
+        <Modal.Content>
+          <NotesList theme={theme} info={info} notes={notes.data ?? []} frames={filmstrip.data} locale={locale}
+            onJump={note => { jumpToNote(note); setNotesOpen(false); }} />
+        </Modal.Content>
+      </Modal> : null}
       <ShortcutsSheet theme={theme} open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
     </View>
   );

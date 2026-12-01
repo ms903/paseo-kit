@@ -2,7 +2,8 @@ import type { PluginTheme, PluginWorkspaceSnapshot } from "@getpaseo/plugin";
 import { useHosts, useSettings, useTranslation, useWorkspace, useWorkspaces, type PluginSidebarViewProps, type PluginWorkspaceRowBadgeItemProps, type WorkspaceRef } from "@getpaseo/plugin/client";
 import { FlatList, Icon, WorkspaceRowBadge } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState, useSyncExternalStore } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { RunningRing } from "./running-ring";
+import { Pressable, Text, View } from "react-native";
 import { defaultLayout, layoutSettings, type Layout } from "../shared/layout";
 import type { Activity } from "../shared/activity";
 import { activityStore } from "./activity-store";
@@ -42,7 +43,7 @@ export function RowContent({ title, details, indicator, activity, theme, layout,
   return <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, alignSelf: "stretch" }}>
     <View accessible accessibilityLabel={t(running ? "busy" : indicator)}
       style={{ height: size + layout.lineSpacing, width: 18, alignItems: "center", justifyContent: "center" }}>
-      {running ? <ActivityIndicator size="small" color="#2785D9" style={{ transform: [{ scale: 0.7 }] }} /> :
+      {running ? <RunningRing /> :
         indicator === "needs_input" || indicator === "failed" ? <Icon name="CircleAlert" size={14}
           color={indicator === "failed" ? theme.colors.statusDanger : theme.colors.statusWarning} /> :
         <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: indicator === "attention" ? theme.colors.statusSuccess : theme.colors.foregroundMuted, opacity: indicator === "attention" ? 1 : 0.45 }} />}
@@ -73,8 +74,10 @@ function WorkspaceRow({ target, theme, layout, active, open }: {
     : date.toLocaleDateString(undefined, { month: "short", day: "numeric" })) : undefined;
   return <Pressable accessibilityRole="button" accessibilityState={{ selected: active }} onPress={() => open(target)}
     testID={"sessions-workspace-" + target.hostId + ":" + target.id}
-    style={({ pressed }) => ({ marginBottom: layout.rowGap, paddingVertical: 6, paddingHorizontal: 8, borderRadius: 6,
+    style={({ pressed }) => ({ marginBottom: layout.rowGap, paddingVertical: 6, paddingHorizontal: 9, borderRadius: 6,
       backgroundColor: active || pressed ? theme.colors.surface2 : "transparent" })}>
+    {active && <View pointerEvents="none" style={{ position: "absolute", left: 0, top: "20%", bottom: "20%", width: 3,
+      borderRadius: 2, backgroundColor: theme.colors.accent }} />}
     <RowContent theme={theme} layout={layout} indicator={w.indicator} title={w.title || w.name} time={time} details={details} activity={activity} />
   </Pressable>;
 }

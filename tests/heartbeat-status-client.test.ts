@@ -85,3 +85,19 @@ test("device workspace preferences validate independent layout and content contr
     showBranch: true, showPath: true, showLabels: true, showActivity: false, showHeartbeat: true });
   assert.deepEqual([custom.groupGap, custom.rowGap, custom.fontSize, custom.showActivity, custom.showHeartbeat], [24, 0, 18, false, true]);
 });
+
+test("a failed inventory leaves a live cross-workspace child visible and completion clears it", async () => {
+  type Node = import("../plugins/heartbeat-status/shared/live-activity").LiveAgent;
+  let update!: (host: string, nodes: ReadonlyMap<string, Node>) => void;
+  const stop = watchActivity(async () => { throw Error("inventory timed out"); }, publish => { update = publish; return () => {}; });
+  try {
+    const child = { id: "b", workspaceId: "verification", parentId: "a", running: true };
+    const nodes = new Map<string, Node>([["a", { id: "a", workspaceId: "planning", running: false }], ["b", child]]);
+    update("fixture", nodes);
+    await settle();
+    assert.equal(activityStore.hosts.get("fixture")?.rows.get("planning")?.count, 1);
+    nodes.set("b", { ...child, running: false });
+    update("fixture", nodes);
+    assert.equal(activityStore.hosts.get("fixture")?.rows.size, 0);
+  } finally { stop(); }
+});

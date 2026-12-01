@@ -113,18 +113,22 @@ interface PaneProps {
   content?: { paneContextValue?: { serverId?: string; workspaceId?: string; target?: { kind?: string; path?: string } } };
 }
 
-/** Paseo renders WorkspacePaneContent directly inside a host View in desktop, compact and sheet layouts. */
-function readPaneProps(preview: PaneElement): PaneProps | null {
+interface PaneChild { props?: PaneProps & { children?: PaneChild | PaneChild[] } }
+
+function asChildren(value?: PaneChild | PaneChild[]) {
+  return Array.isArray(value) ? value : value ? [value] : [];
+}
+
+/** In compact layouts SheetBottomInset wraps the focused pane one level below the sheet body. */
+function readPaneProps(preview: PaneElement, sheet: PaneElement | null): PaneProps | null {
   for (let node: PaneElement | null = preview; node; node = node.parentElement) {
-    // React DOM keeps the most recently committed props on the element.
-    const key = Object.keys(node).find((name) => name.startsWith("__reactProps$"));
-    if (!key) continue;
-    const children = Reflect.get(node, key)?.children;
-    for (const child of Array.isArray(children) ? children : [children]) {
-      const props = child?.props as PaneProps | undefined;
-      if (props?.content?.paneContextValue && typeof props.isPaneFocused === "boolean" &&
-          typeof props.isWorkspaceFocused === "boolean") return props;
-    }
+    const key = Object.keys(node).find(name => name.startsWith("__reactProps$"));
+    const children = asChildren(key ? Reflect.get(node, key)?.children : undefined);
+    const candidates = node === sheet
+      ? children.concat(children.flatMap(child => asChildren(child?.props?.children))) : children;
+    const matches = candidates.map(child => child?.props).filter(props =>
+      props?.content?.paneContextValue && typeof props.isPaneFocused === "boolean" && typeof props.isWorkspaceFocused === "boolean");
+    if (matches.length || node === sheet) return matches.length === 1 ? matches[0] ?? null : null;
   }
   return null;
 }
@@ -141,8 +145,9 @@ export function readFocusedTab(): FocusedTab | null {
     const sheetOpen = Array.from(document.querySelectorAll(sheetSelector)).some((sheet) => sheet.getClientRects().length > 0);
     let filePath: string | null = null;
     for (const preview of Array.from(document.querySelectorAll('[data-testid="workspace-file-pane"]'))) {
-      if (!preview.getClientRects().length || (sheetOpen && !preview.closest(sheetSelector))) continue;
-      const props = readPaneProps(preview);
+      const sheet = sheetOpen ? preview.closest(sheetSelector) : null;
+      if (!preview.getClientRects().length || (sheetOpen && !sheet)) continue;
+      const props = readPaneProps(preview, sheet);
       const pane = props?.content?.paneContextValue;
       if (!props?.isPaneFocused || !props.isWorkspaceFocused || pane?.serverId !== serverId ||
           pane.workspaceId !== workspaceId || pane.target?.kind !== "file" ||

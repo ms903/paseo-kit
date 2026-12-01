@@ -34,7 +34,7 @@ export function IconButton({
   primary?: boolean;
 }) {
   const { colors } = theme;
-  const box = size === "lg" ? 38 : size === "sm" ? 26 : 30;
+  const box = size === "lg" ? 44 : size === "sm" ? 32 : 36;
   const glyph = size === "lg" ? 18 : size === "sm" ? 14 : 16;
   return (
     <Pressable
@@ -145,7 +145,7 @@ export function TextToggle({ theme, label, onPress, accessibilityLabel, active }
 /** Visually joins related controls on a soft surface. */
 export function Group({ theme, children, style }: { theme: PluginTheme; children: ReactNode; style?: StyleProp<ViewStyle> }) {
   return (
-    <View style={[{ flexDirection: "row", alignItems: "center", gap: 2, padding: 2, borderRadius: 9, backgroundColor: theme.colors.surface1 }, style]}>
+    <View style={[{ flexDirection: "row", alignItems: "center", gap: 2, padding: 3, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 10, backgroundColor: theme.colors.surface0 }, style]}>
       {children}
     </View>
   );

@@ -1,8 +1,8 @@
 import { useRpc, useSettings, useTranslation, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { SettingsAction, SettingsCard, SettingsInput, SettingsRow, SettingsSection, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
+import { Icon, SettingsAction, SettingsCard, SettingsInput, SettingsRow, SettingsSection, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { hostCheckRpc, statusRpc, storageRpc, storageCleanRpc } from "../shared/rpc";
 import { settingsDefinition, type MediaStudioSettings } from "../shared/settings";
 import { messages } from "./i18n";
@@ -11,6 +11,7 @@ type TextKey = "ffmpegPath" | "ffprobePath" | "uploadFolder" | "framesFolder" | 
 
 export function SettingsScreen({ theme }: PluginSurfaceProps) {
   const { t } = useTranslation(messages);
+  const [pathsOpen, setPathsOpen] = useState(false);
   const settings = useSettings(settingsDefinition);
   const status = useRpc(statusRpc);
   const check = useRpc(hostCheckRpc);
@@ -115,8 +116,15 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
         </SettingsCard>
       </SettingsSection>
 
-      <SettingsSection title={t("settings.pathsTitle")}>
-        <SettingsCard>
+      <SettingsCard>
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded: pathsOpen }} onPress={() => setPathsOpen(open => !open)}
+          style={({ pressed }) => ({ paddingHorizontal: 14, minHeight: 48, flexDirection: "row", alignItems: "center", gap: 8,
+            backgroundColor: pressed ? colors.surface2 : "transparent" })}>
+          <Icon name="FolderCog" size={16} color={colors.foregroundMuted} />
+          <Text style={{ flex: 1, fontSize: 14, fontWeight: "500", color: colors.foreground }}>{t("settings.pathsTitle")}</Text>
+          <Icon name={pathsOpen ? "ChevronUp" : "ChevronDown"} size={16} color={colors.foregroundMuted} />
+        </Pressable>
+        {pathsOpen && <View>
           {textRow("uploadFolder", t("settings.uploadFolder"), t("settings.uploadFolderHint"), "uploads")}
           {textRow("framesFolder", t("settings.framesFolder"), t("settings.framesFolderHint"), ".media-studio/frames")}
           {textRow("remoteHosts", t("settings.remoteHosts"), t("settings.remoteHostsHint", { aliases: (tools.data?.sshAliases ?? []).join(", ") || "-" }), "gpu1, render")}
@@ -140,8 +148,8 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
               });
             }}
           />
-        </SettingsCard>
-      </SettingsSection>
+        </View>}
+      </SettingsCard>
     </View>
   );
 }

@@ -1,6 +1,6 @@
 import { useSettings, useTranslation, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { SettingsAction, SettingsCard, SettingsSection, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
-import { Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { layoutPreset, layoutSettings, presets, type Layout } from "../shared/layout";
 import { RowContent } from "./sidebar";
 import { messages } from "./messages";
@@ -20,7 +20,6 @@ export function LayoutScreen({ theme }: PluginSurfaceProps) {
   const preset = layoutPreset(prefs);
   const save = (patch: Partial<Layout>) => { void settings.save({ ...prefs, ...patch }, settings.revision); };
   return <View style={{ padding: 12, gap: 12 }}>
-    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("layoutHint")}</Text>
     <SettingsSection title={t("preview")}><SettingsCard>
       <View style={{ padding: 10, gap: 0 }}>
         <Text style={{ color: theme.colors.foregroundMuted, marginBottom: 5, marginTop: prefs.groupGap }}>{t("sampleGroup")}</Text>
@@ -33,10 +32,23 @@ export function LayoutScreen({ theme }: PluginSurfaceProps) {
       </View>
     </SettingsCard></SettingsSection>
     <SettingsSection title={t("spacing")}><SettingsCard>
-      <SettingsSelect label={t("preset")} value={preset} disabled={settings.saving}
-        options={(preset === "custom" ? ["custom", "compact", "standard", "spacious"] as const : ["compact", "standard", "spacious"] as const)
-          .map(value => ({ value, label: t(value) }))}
-        onValueChange={value => { if (value !== "custom") save(presets[value]); }} />
+      <View style={{ gap: 8, paddingHorizontal: 14, paddingVertical: 12 }}>
+        <Text style={{ fontSize: 14, fontWeight: "500", color: theme.colors.foreground }}>
+          {t("preset")}{preset === "custom" ? " · " + t("custom") : ""}
+        </Text>
+        <View accessibilityRole="radiogroup" accessibilityLabel={t("preset")}
+          style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, backgroundColor: theme.colors.surface2, borderRadius: 8, padding: 3 }}>
+          {(["compact", "standard", "spacious"] as const).map(value => <Pressable accessibilityRole="radio"
+            accessibilityState={{ checked: preset === value, disabled: settings.saving }} key={value}
+            disabled={settings.saving} onPress={() => save(presets[value])} style={({ pressed }) => ({
+              flex: 1, minWidth: 66, minHeight: 40, paddingHorizontal: 4, justifyContent: "center", alignItems: "center",
+              borderRadius: 6, backgroundColor: preset === value || pressed ? theme.colors.surface0 : "transparent",
+            })}>
+            <Text style={{ fontSize: 13, fontWeight: preset === value ? "600" : "400",
+              color: preset === value ? theme.colors.accent : theme.colors.foregroundMuted }}>{t(value)}</Text>
+          </Pressable>)}
+        </View>
+      </View>
       {(Object.keys(dimensions) as (keyof typeof dimensions)[]).map(key => <SettingsSelect key={key} label={t(key)}
         value={String(prefs[key])} disabled={settings.saving}
         options={dimensions[key].map(value => ({ value: String(value), label: String(value) }))}
@@ -51,5 +63,6 @@ export function LayoutScreen({ theme }: PluginSurfaceProps) {
       <SettingsAction label={t("layout")} actionLabel={t("reset")} disabled={settings.saving} onPress={() => { void settings.reset(); }} />
       {settings.saveError ? <SettingsAction label={settings.saveError} actionLabel={t("reload")} onPress={() => { void settings.reload(); }} /> : null}
     </SettingsCard></SettingsSection>
+    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{t("layoutHint")}</Text>
   </View>;
 }

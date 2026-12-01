@@ -16,6 +16,8 @@
 
 原 Heartbeat Status 与 Antigravity accounts 分别沿用安装 ID `heartbeat-status` 和 `antigravity-accounts`。升级后可停用独立的 `tab-recovery` 和 `antigravity-artifacts`。[旧面板与设置迁移](docs/plugin-registry.md#两个合并插件的交接)
 
+[查看九个插件的界面、预览和设计来源](docs/plugin-interfaces.md)
+
 ## 安装和更新
 
 需要 App 只提示有新版本的插件时，从 Kit 注册表安装。已有 Git 安装可逐个迁移，先备份对应的 daemon 设置。[注册表安装和迁移](docs/plugin-registry.md)

@@ -78,7 +78,7 @@ export function AccountsScreen(props: AccountsProps) {
 function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps) {
   const { t } = useTranslation(messages);
   const data = useAccounts(host.id);
-  const quotaPanel = useQuotaPanel(host.id);
+  const quotaPanel = useQuotaPanel(host.id, data.data?.entries);
   const { width } = useWindowDimensions();
   const settings = useSettings(display);
   const save = useRpc(edit);
@@ -172,7 +172,7 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
             <SettingsCard>
               <View style={{ padding: 14, gap: 13 }}>
                 <AccountHeader theme={theme} entry={account} current={state.defaultId === account.id}>
-                  <RefreshButton theme={theme} busy={quotaPanel.checking} iconOnly onPress={() => quotaPanel.refresh(account.id)} />
+                  <RefreshButton theme={theme} busy={quotaPanel.checkingAccount(account.id)} iconOnly onPress={() => quotaPanel.refresh(account.id)} />
                   <Pressable accessibilityRole="button" accessibilityLabel={t("manageAccount", { name: account.label })}
                     accessibilityState={{ expanded: menu === account.id }} onPress={() => setMenu(menu === account.id ? undefined : account.id)}
                     style={({ pressed }) => ({ minWidth: 36, minHeight: 38, borderRadius: 8, alignItems: "center", justifyContent: "center",
@@ -366,9 +366,8 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
 export function DraftAccount({ host }: PluginHostProps) {
   const { t } = useTranslation(messages);
   const composer = useComposer();
-  const eligible = composer.context !== "agent" && isAgy(composer.agent.provider);
-  const state = useAccounts(host.id, eligible).data;
-  if (!eligible || !state) return null;
+  const state = useAccounts(host.id, composer.context !== "agent").data;
+  if (composer.context === "agent" || !state || !isAgy(composer.agent.provider, state.providers)) return null;
   const selected = composer.agent.metadata[ACCOUNT];
   const options = [{ label: t("auto"), value: "auto" }, ...state.entries.filter(selectable).map((entry) => ({
     label: entry.label, value: entry.id, description: [entry.note, shortQuota(entry, composer.agent.model)].filter(Boolean).join(" · ") || t(entry.availability),
@@ -428,7 +427,7 @@ function QuotaPopover({ theme, host, close, openScreen }: PluginPopoverProps) {
   const write = useRpc(edit);
   const query = useQueryClient();
   const toast = useToast();
-  const panel = useQuotaPanel(host.id);
+  const panel = useQuotaPanel(host.id, state?.entries);
   return <ScrollView contentContainerStyle={{ padding: 14, gap: 11 }}>
     <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
       <Text style={{ color: theme.colors.foreground, fontSize: 17, fontWeight: "700", flexShrink: 1 }}>{t("quotaTitle")}</Text>

@@ -22,7 +22,7 @@ paseo plugin install git:ms903/paseo-kit:plugins/paseo-latex-companion
 
 ## 使用 ZIP 安装
 
-从 [v1.1.0 Release](https://github.com/ms903/paseo-kit/releases/tag/paseo-latex-companion-v1.1.0) 下载插件 ZIP。
+下载预构建的 [LaTeX Companion 1.1.1 ZIP](https://github.com/ms903/paseo-kit/releases/download/paseo-latex-companion-v1.1.1/Paseo-LaTeX-Companion-1.1.1.zip)。
 
 1. 将 ZIP 解压到运行 **Paseo 守护进程** 的机器上，保留解压目录。如果连接的是 WSL 或远程主机，请使用那台主机上的目录。
 2. 在该主机的 **设置 → 插件 → 插件来源** 中填入包含 `paseo-plugin.json` 的目录绝对路径，点击安装。也可在终端执行 `paseo plugin install "目录的绝对路径"`。预构建包可以直接安装，无需运行 npm。
