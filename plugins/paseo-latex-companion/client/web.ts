@@ -27,7 +27,7 @@ function typeset(document: Document, tex: string, display: boolean): HTMLElement
 // in the window and release it when its last active installation unloads.
 const instanceKey = Symbol.for("paseo-latex-companion.web.v2");
 const storageKey = "paseo-latex-companion.display.v1";
-interface Running extends Companion { clients: number }
+interface Running extends Omit<Companion, "preview"> { clients: number }
 
 function createInstance(document: Document): Running {
   const view = document.defaultView;
@@ -88,6 +88,13 @@ export function start(document: Document): Companion {
   let active = true;
   return {
     read: instance.read, subscribe: instance.subscribe, update: instance.update,
+    preview(element) {
+      const formula = typeset(document, String.raw`f(x) = \frac{1}{\sqrt{2\pi}} e^{-x^2/2}`, true);
+      if (formula) {
+        formula.style.fontSize = instance.read().scale + "%";
+        element.replaceChildren(formula);
+      }
+    },
     stop() {
       if (!active) return;
       active = false;

@@ -330,12 +330,14 @@ function ResourceTrend({ theme, icon, title, percent, detail, severity, values }
   return (
     <MonitorCard theme={theme} icon={icon} title={title} style={summaryCard}>
       <View style={{ flexGrow: 1, gap: 2 }}>
-        <Text style={[reading, { fontSize: 22, lineHeight: 25, color: normal ? theme.colors.foreground : color }]}>
+        <Text style={[reading, { fontSize: 27, lineHeight: 32, letterSpacing: -0.7, color: normal ? theme.colors.foreground : color }]}>
           {formatPercent(percent)}
         </Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{detail}</Text>
       </View>
-      <Sparkline values={values} color={color} height={17} />
+      <Sparkline values={values} color={color} height={22} />
+      <View style={{ borderTopWidth: 1, borderColor: theme.colors.border, paddingTop: 7 }}>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{detail}</Text>
+      </View>
     </MonitorCard>
   );
 }

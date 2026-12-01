@@ -2,7 +2,8 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { agyConversation, runningAgyWorkers } from "./agy-workers";
 import { providerActivity, type ProviderChild } from "./provider-activity";
 import { listAgents, readHeartbeatOwners } from "./summary";
-import type { Activity } from "../shared/activity";
+import { projectActivity, liveAgent } from "../shared/live-activity";
+import type { ActivitySignal } from "../shared/activity";
 
 type Paseo = PluginHandlerContext["paseo"];
 type Agents = Awaited<ReturnType<typeof listAgents>>;
@@ -27,23 +28,11 @@ function ancestors(agent: Agent, agents: Agents, serverId: string) {
   return ids;
 }
 
-export function aggregateActivity(agents: Agents, owners: ReadonlySet<string>, workers: Map<string, Workers>, serverId: string) {
-  const groups = new Map<string, { ids: Set<string>; heartbeat: boolean }>();
-  const links = new Map<string, Set<string>>();
+function activitySignals(agents: Agents, owners: ReadonlySet<string>, workers: Map<string, Workers>, serverId: string) {
+  const signals: ActivitySignal[] = [];
   const aliases = new Map<string, Map<string, string | null>>();
-  function add(agentId: string, key: string, heartbeat = false) {
-    for (const parent of links.get(agentId) ?? []) {
-      const workspace = agents.get(parent)?.workspaceId;
-      if (!workspace) continue;
-      let group = groups.get(workspace);
-      if (!group) groups.set(workspace, group = { ids: new Set(), heartbeat: false });
-      group.ids.add(key);
-      group.heartbeat ||= heartbeat;
-    }
-  }
   for (const agent of agents.values()) {
     const parents = ancestors(agent, agents, serverId);
-    links.set(agent.id, parents);
     const provider = family(agent.provider);
     const session = agent.persistence;
     const identifiers = [agent.id, session?.sessionId, session?.nativeHandle];
@@ -61,11 +50,7 @@ export function aggregateActivity(agents: Agents, owners: ReadonlySet<string>, w
     }
   }
   for (const agent of agents.values()) {
-    const heartbeat = owners.has(agent.id);
-    const hasParent = links.get(agent.id)!.size > 1;
-    if (heartbeat || hasParent && (agent.status === "running" || (agent.backgroundWork?.runningCount ?? agent.backgroundWork?.count ?? 0) > 0)) {
-      add(agent.id, "agent:" + agent.id, heartbeat);
-    }
+    if (owners.has(agent.id)) signals.push({ owner: agent.id, member: "agent:" + agent.id, heartbeat: true });
     const children = workers.get(agent.id);
     if (!children) continue;
     const reported = new Set<string>();
@@ -78,16 +63,23 @@ export function aggregateActivity(agents: Agents, owners: ReadonlySet<string>, w
       const provider = family(child.provider);
       const id = provider === "antigravity" ? agyId(child.id) ?? child.id : child.id;
       if (provider === "antigravity") reported.add(id);
-      if (child.status === "running") add(agent.id, keyFor(provider, id));
+      if (child.status === "running") signals.push({ owner: agent.id, member: keyFor(provider, id), heartbeat: false });
     }
-    for (const id of children.agy) if (!reported.has(id)) add(agent.id, keyFor("antigravity", id));
+    for (const id of children.agy) if (!reported.has(id)) signals.push({ owner: agent.id, member: keyFor("antigravity", id), heartbeat: false });
   }
-  return [...groups].map(([workspaceId, row]): Activity => ({ workspaceId, count: row.ids.size, heartbeat: row.heartbeat }));
+  return signals;
+}
+
+export function activitySnapshot(agents: Agents, owners: ReadonlySet<string>, workers: Map<string, Workers>, serverId: string) {
+  const signals = activitySignals(agents, owners, workers, serverId);
+  const nodes = new Map([...agents].map(([id, agent]) => [id, liveAgent(agent)]));
+  const local = projectActivity(new Map([[serverId, { agents: nodes, signals }]]));
+  return { hostId: serverId || null, workspaces: [...(local.get(serverId)?.values() ?? [])], signals };
 }
 
 export function workspaceActivity() {
   const providers = providerActivity();
-  let saved: { hostId: string | null; workspaces: Activity[] } | undefined;
+  let saved: ReturnType<typeof activitySnapshot> | undefined;
   let expires = 0;
   let pending: Promise<NonNullable<typeof saved>> | undefined;
   async function collect(paseo: Paseo) {
@@ -111,7 +103,7 @@ export function workspaceActivity() {
     }
     await Promise.all(Array.from({ length: Math.min(6, entries.length) }, run));
     const owningAgents = new Set([...((await owners).values())].filter((id): id is string => id !== null));
-    return { hostId, workspaces: aggregateActivity(agents, owningAgents, workers, hostId ?? "") };
+    return activitySnapshot(agents, owningAgents, workers, hostId ?? "");
   }
   return { read(paseo: Paseo) {
     if (saved && Date.now() < expires) return Promise.resolve(saved);

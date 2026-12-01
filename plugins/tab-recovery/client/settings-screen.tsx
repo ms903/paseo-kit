@@ -15,7 +15,7 @@ export function HistorySettingsScreen({ theme }: PluginSurfaceProps) {
   return (
     <SettingsSection title="Closed agents">
       <SettingsCard>
-        <SettingsSelect label="Maximum closed agents" hint="Show this many recently closed agents per workspace."
+        <SettingsSelect label="Maximum closed agents per workspace"
           options={options} value={settings.values.limit} disabled={settings.saving} error={settings.saveError}
           onValueChange={(limit) => { void settings.save({ limit }, settings.revision); }} />
       </SettingsCard>

@@ -8,7 +8,8 @@ import type { Profiles } from "./profiles";
 
 const run = promisify(execFile);
 const CACHE_MS = 60_000;
-const PRINT_TIMEOUT_MS = 13_000;
+// Paseo ends a usage-source fetch at 20s. A slow account can keep probing after its card returns.
+const timing = { printMs: 25_000, warmWaitMs: 3_000, coldWaitMs: 15_000, retryMs: 5_000 };
 const PLAN_TIMEOUT_MS = 4_500;
 const signInNeeded = /authentication (?:required|failed)|no (?:saved )?credentials|not (?:authenticated|signed in)|paste (?:the|your) authorization code|invalid_grant/i;
 const stdoutSchema = z.object({
@@ -135,7 +136,8 @@ async function readPlan(profiles: Profiles, id: string, signal: AbortSignal) {
   });
 }
 
-type Reading = { quota: Quota | null; issue?: QuotaIssue };
+type Reading = { quota: Quota | null; issue?: QuotaIssue; refreshing?: boolean };
+type Probe = { windows: Promise<Reading>; reading: Promise<Reading>; controller: AbortController };
 
 function probeIssue(output: string, code: unknown, killed: boolean): QuotaIssue {
   if (code === "ENOENT" || code === 127) return "agy-unavailable";
@@ -147,27 +149,67 @@ function probeIssue(output: string, code: unknown, killed: boolean): QuotaIssue 
 
 export class LiveQuota {
   private readonly checks = new Map<string, { observed: number; reading: Reading }>();
-  private readonly pending = new Map<string, { controller: AbortController; reading: Promise<Reading> }>();
+  private readonly pending = new Map<string, Probe>();
   private readonly planRead = new Map<string, number>();
 
-  constructor(private readonly store: AccountStore, private readonly authInProgress: (id: string) => boolean) {}
+  constructor(private readonly store: AccountStore, private readonly authInProgress: (id: string) => boolean,
+    private readonly limits = timing) {}
 
   async view() {
     const view = await this.store.view(await this.store.read());
     return { ...view, entries: view.entries.map((entry) => ({
-      ...entry, quotaIssue: this.checks.get(entry.id)?.reading.issue,
+      ...entry, quotaIssue: this.checks.get(entry.id)?.reading.issue, quotaRefreshing: this.pending.has(entry.id),
     })) };
   }
 
   refresh(id: string, force = false): Promise<Reading> {
+    return this.probe(id, force).reading;
+  }
+
+  async forUsage(id: string, previous: Quota | null): Promise<Reading> {
+    const probe = this.probe(id, false);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([probe.windows, new Promise<Reading>(resolve => {
+        timer = setTimeout(() => resolve({ quota: previous, refreshing: true }),
+          previous ? this.limits.warmWaitMs : this.limits.coldWaitMs);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private probe(id: string, force: boolean): Pick<Probe, "windows" | "reading"> {
     const running = this.pending.get(id);
-    if (running) return running.reading;
+    if (running) return running;
     const cached = this.checks.get(id);
-    if (!force && cached && Date.now() - cached.observed < CACHE_MS) return Promise.resolve(cached.reading);
+    const ttl = cached?.reading.issue ? this.limits.retryMs : CACHE_MS;
+    if (!force && cached && Date.now() - cached.observed < ttl) {
+      const reading = Promise.resolve(cached.reading);
+      return { windows: reading, reading };
+    }
     const controller = new AbortController();
-    const reading = this.check(id, controller.signal).finally(() => this.pending.delete(id));
-    this.pending.set(id, { controller, reading });
-    return reading;
+    const windows = this.check(id, controller.signal);
+    const reading = windows.then(async result => {
+      const { quota, issue } = result;
+      if (issue || quota?.source !== "agy" || controller.signal.aborted || this.authInProgress(id) ||
+          Date.now() - (this.planRead.get(id) ?? 0) < 15 * CACHE_MS) return result;
+      const plan = await readPlan(this.store.profiles, id, controller.signal).catch(() => null);
+      if (controller.signal.aborted || this.authInProgress(id)) return result;
+      this.planRead.set(id, Date.now());
+      if (!plan || plan === quota.plan) return result;
+      const withPlan = { ...quota, plan };
+      await this.store.recordQuota(id, withPlan);
+      return { quota: withPlan };
+    }).then(result => {
+      if (!controller.signal.aborted && !this.authInProgress(id)) this.checks.set(id, { observed: Date.now(), reading: result });
+      return result;
+    }).finally(() => this.pending.delete(id));
+    // Usage waits only for the numbers. A metadata or storage failure still reaches explicit refresh callers.
+    void reading.catch(() => undefined);
+    const probe = { windows, reading, controller };
+    this.pending.set(id, probe);
+    return probe;
   }
 
   async cancel(id: string) {
@@ -190,33 +232,24 @@ export class LiveQuota {
     const entry = (await this.store.read()).accounts.find((account) => account.id === id);
     if (!entry) return { quota: null };
     if (this.authInProgress(id) || signal.aborted) return { quota: entry.quota };
-    const result = (reading: Reading) => {
-      if (!signal.aborted) this.checks.set(id, { observed: Date.now(), reading });
-      return reading;
-    };
-    if (id !== SYSTEM && !await profiles.ready(id)) return result({ quota: entry.quota, issue: "sign-in" });
+    if (id !== SYSTEM && !await profiles.ready(id)) return { quota: entry.quota, issue: "sign-in" };
     try {
       const { command, argv, options } = await invocation(profiles, id, ["-p", "/usage", "--output-format", "json"]);
       if (this.authInProgress(id) || signal.aborted) return { quota: entry.quota };
-      const read = run(command, argv, { ...options, signal, timeout: PRINT_TIMEOUT_MS, maxBuffer: 512 * 1024 });
+      const read = run(command, argv, { ...options, signal, timeout: this.limits.printMs, killSignal: "SIGKILL", maxBuffer: 512 * 1024 });
       // A signed-out print command can prompt for an OAuth code. A quota check is noninteractive.
       read.child.stdin?.end();
       const { stdout, stderr } = await read;
       const windows = parseUsage(stdout);
-      if (!windows) return result({ quota: entry.quota, issue: probeIssue(stdout + "\n" + stderr, null, false) });
-      if (!windows.some(({ remaining }) => remaining !== null)) return result({ quota: entry.quota, issue: "no-quota" });
-      let plan = entry.quota?.plan ?? null;
-      if (!signal.aborted && Date.now() - (this.planRead.get(id) ?? 0) > 15 * CACHE_MS) {
-        plan = await readPlan(profiles, id, signal).catch(() => null) ?? plan;
-        if (!signal.aborted) this.planRead.set(id, Date.now());
-      }
-      const quota: Quota = { windows, plan, observedAt: new Date().toISOString(), source: "agy" };
+      if (!windows) return { quota: entry.quota, issue: probeIssue(stdout + "\n" + stderr, null, false) };
+      if (!windows.some(({ remaining }) => remaining !== null)) return { quota: entry.quota, issue: "no-quota" };
+      const quota: Quota = { windows, plan: entry.quota?.plan ?? null, observedAt: new Date().toISOString(), source: "agy" };
       if (!signal.aborted) await this.store.recordQuota(id, quota);
-      return result({ quota });
+      return { quota };
     } catch (error) {
       const failure = error as { stdout?: string; stderr?: string; code?: unknown; killed?: boolean };
-      return result({ quota: entry.quota, issue: probeIssue((failure.stdout ?? "") + "\n" + (failure.stderr ?? ""),
-        failure.code, failure.killed === true) });
+      return { quota: entry.quota, issue: probeIssue((failure.stdout ?? "") + "\n" + (failure.stderr ?? ""),
+        failure.code, failure.killed === true) };
     }
   }
 }

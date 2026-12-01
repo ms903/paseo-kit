@@ -1,8 +1,7 @@
-import { Fragment } from "react";
-import { Pressable, Text, View } from "react-native";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRpc, useTranslation, type PluginHostProps } from "@getpaseo/plugin/client";
-import { Icon, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import type { RpcOutput } from "@getpaseo/plugin";
 import { list, refreshQuotas, SYSTEM, type QuotaIssue } from "../shared/accounts";
 import { messages } from "./messages";
@@ -18,28 +17,35 @@ export function useAccounts(hostId: string, enabled = true) {
   return useQuery({ queryKey: queryKey(hostId), enabled, queryFn: () => rpc({}), staleTime: 10_000 });
 }
 
-export function useQuotaPanel(hostId: string, enabled = true) {
+export function useQuotaPanel(hostId: string, entries: readonly Entry[] = []) {
   const rpc = useRpc(refreshQuotas);
   const client = useQueryClient();
-  const toast = useToast();
-  const updated = async () => { await client.invalidateQueries({ queryKey: queryKey(hostId), exact: true }); };
-  const background = useQuery({
-    queryKey: ["kit-agy-quotas", hostId], enabled, staleTime: 60_000, refetchInterval: 90_000, retry: false,
-    queryFn: async () => {
-      const result = await rpc({});
-      await updated();
-      return result;
-    },
-  });
-  const action = useMutation({
-    mutationFn: (accountId?: string) => rpc({ accountId, force: true }),
-    onSuccess: updated,
-    onError: (error) => toast.error(error.message),
-  });
-  return { checking: background.isFetching || action.isPending, error: background.error,
-    checkingAccount: (id: string) => background.isFetching ||
-      (action.isPending && (!action.variables || action.variables === id)),
-    refresh: (accountId?: string) => action.mutate(accountId) };
+  const queries = useQueries({ queries: entries.map(({ id }) => {
+    const key = ["kit-agy-quotas", hostId, id];
+    return {
+      queryKey: key, staleTime: 60_000, retry: false,
+      refetchInterval: (query: { state: { data?: boolean } }) => query.state.data ? 2_000 : 90_000,
+      queryFn: async () => {
+        const followingProbe = client.getQueryData<boolean>(key) === true;
+        const result = await rpc({ accountId: id, force: !followingProbe });
+        const refreshed = result.entries.find(entry => entry.id === id);
+        if (refreshed) client.setQueryData<RpcOutput<typeof list>>(queryKey(hostId), current => current && ({
+          ...current, entries: current.entries.map(entry => entry.id === id
+            ? { ...entry, quota: refreshed.quota, quotaIssue: refreshed.quotaIssue, quotaRefreshing: refreshed.quotaRefreshing } : entry),
+        }));
+        return !!refreshed?.quotaRefreshing;
+      },
+    };
+  }) });
+  const checking = queries.map(query => query.isFetching || query.data === true);
+  return {
+    checking: checking.some(Boolean),
+    error: queries.find(query => query.error)?.error,
+    checkingAccount: (id: string) => !!checking[entries.findIndex(entry => entry.id === id)],
+    refresh: (id?: string) => queries.forEach((query, index) => {
+      if (!id || entries[index].id === id) void query.refetch({ cancelRefetch: false });
+    }),
+  };
 }
 
 const problems = {
@@ -110,37 +116,33 @@ export function Quotas({ entry, theme, checking = false, model }: {
   const observed = new Intl.DateTimeFormat(locale,
     { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(value.observedAt));
   return <View style={{ gap: 12 }}>
-    {[...groups].map(([group, buckets]) => <Fragment key={group}>
-      <View style={{ gap: 7 }}>
-        <Text style={{ ...muted, fontWeight: "600" }}>
-          {/gemini/i.test(group) ? "Gemini" : /claude|gpt|third.party/i.test(group) ? "Claude / GPT" : group}
-        </Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 12, rowGap: 8 }}>
-          {buckets.map((bucket) => {
-            const label = periods[bucket.period as keyof typeof periods];
-            const reset = resetCountdown(bucket.resetAt);
-            const color = quotaColor(theme, bucket.remaining);
-            return <View key={bucket.id} style={{ flexGrow: 1, flexBasis: "43%", minWidth: 100, gap: 5 }}>
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 7 }}>
-                <Text numberOfLines={1} style={{ ...muted, flex: 1 }}>{label ? t(label) : bucket.label}</Text>
-                <Text style={{ fontSize: 14, fontWeight: "700", fontVariant: ["tabular-nums"], color }}>
-                  {bucket.remaining === null ? "—" : percent.format(bucket.remaining)}
-                </Text>
-              </View>
-              <View accessibilityRole="progressbar" accessibilityLabel={bucket.label}
-                accessibilityValue={bucket.remaining === null ? { text: t("quotaUnavailable") } :
-                  { min: 0, max: 100, now: Math.round(bucket.remaining * 100) }}
-                style={{ height: 4, borderRadius: 2, backgroundColor: theme.colors.surface2, overflow: "hidden" }}>
-                {bucket.remaining !== null && <View style={{ height: 4, borderRadius: 2, backgroundColor: color, width: `${bucket.remaining * 100}%` }} />}
-              </View>
-              {reset && <Text style={{ ...muted, fontSize: 10 }} numberOfLines={1}>
-                {t(reset.key, { remaining: reset.remaining })}
-              </Text>}
-            </View>;
-          })}
-        </View>
+    {[...groups].map(([group, buckets]) => <View key={group} style={{ gap: 9 }}>
+      <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 13 }}>
+        {/gemini/i.test(group) ? "Gemini" : /claude|gpt|third.party/i.test(group) ? "Claude / GPT" : group}
+      </Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        {buckets.map(bucket => {
+          const period = periods[bucket.period as keyof typeof periods];
+          const label = period ? t(period) : bucket.label;
+          const reset = resetCountdown(bucket.resetAt);
+          const color = quotaColor(theme, bucket.remaining);
+          const amount = bucket.remaining === null ? "—" : percent.format(bucket.remaining);
+          return <View key={bucket.id} style={{ flex: 1, flexBasis: "44%", minWidth: 98, gap: 5, borderRadius: 8,
+            backgroundColor: theme.colors.surface1, borderWidth: 1, borderColor: theme.colors.border, padding: 10 }}>
+            <Text style={muted}>{label}</Text>
+            <Text style={{ fontSize: 22, color: theme.colors.foreground, fontWeight: "600", letterSpacing: -0.6,
+              fontVariant: ["tabular-nums"] }}>{amount}</Text>
+            <View accessibilityRole="progressbar" accessibilityLabel={group + " · " + label}
+              accessibilityValue={bucket.remaining === null ? { text: t("quotaUnavailable") } :
+                { min: 0, max: 100, now: Math.round(bucket.remaining * 100) }}
+              style={{ height: 4, marginTop: 3, borderRadius: 2, backgroundColor: theme.colors.surface2, overflow: "hidden" }}>
+              {bucket.remaining !== null && <View style={{ height: 4, borderRadius: 2, backgroundColor: color, width: `${bucket.remaining * 100}%` }} />}
+            </View>
+            {reset && <Text style={{ ...muted, fontSize: 11 }}>{t(reset.key, { remaining: reset.remaining })}</Text>}
+          </View>;
+        })}
       </View>
-    </Fragment>)}
+    </View>)}
     <Text style={{ ...muted, fontSize: 11 }}>
       {checking ? t("checkingQuota") : t(value.source === "agy" && !problem ? "liveReading" : "history", { time: observed })}
     </Text>
@@ -153,9 +155,9 @@ export function RefreshButton({ theme, busy, onPress, iconOnly = false }: {
 }) {
   const { t } = useTranslation(messages);
   return <Pressable accessibilityRole="button" accessibilityLabel={t("refreshQuota")} disabled={busy} onPress={onPress}
-    style={({ pressed }) => ({ minHeight: 38, flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 9,
+    style={({ pressed }) => ({ minWidth: 40, minHeight: 42, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 9,
       opacity: busy ? 0.46 : pressed ? 0.7 : 1, borderRadius: 8, backgroundColor: theme.colors.surface2 })}>
-    <Icon name="RefreshCw" size={15} color={theme.colors.accent} />
+    {busy ? <ActivityIndicator size="small" color={theme.colors.accent} /> : <Icon name="RefreshCw" size={15} color={theme.colors.accent} />}
     {!iconOnly && <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 12 }}>{t("refresh")}</Text>}
   </Pressable>;
 }

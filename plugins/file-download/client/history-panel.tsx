@@ -25,9 +25,9 @@ export function createHistoryPanel(rpc: Rpc) {
       <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, padding, paddingBottom: 8 }}>
           <View style={{ flex: 1, gap: 2 }}>
-            <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>Downloads</Text>
+            <Text style={{ color: theme.colors.foreground, fontSize: 17, fontWeight: "600" }} accessibilityRole="header">Downloads</Text>
             <Text style={{ color: muted, fontSize: 12 }}>
-              Files saved with {SAVE_SHORTCUT} or "Download current file" since this page loaded. Cleared on reload.
+              This window · cleared on reload
             </Text>
           </View>
           {records.some((record) => record.status !== "downloading") ? (
@@ -44,14 +44,14 @@ export function createHistoryPanel(rpc: Rpc) {
           <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 32 }}>
             <Icon name="Download" size={24} color={muted} />
             <Text style={{ color: muted, textAlign: "center", maxWidth: 360 }}>
-              No downloads yet. Open a file preview and press {SAVE_SHORTCUT}.
+              Open a file and press {SAVE_SHORTCUT} to download it.
             </Text>
           </View>
         ) : (
           <FlatList
             data={records}
             keyExtractor={(record) => record.id}
-            contentContainerStyle={{ paddingBottom: 24 }}
+            contentContainerStyle={{ paddingHorizontal: 6, paddingBottom: 24 }}
             renderItem={({ item }) => <RecordRow theme={theme} compact={layout.compact} record={item} rpc={rpc} />}
           />
         )}
@@ -86,19 +86,17 @@ function RecordRow({
         : record.status === "canceled" ? "Canceled" : `${formatBytes(record.total)} · ${formatAgo(record.startedAt)}`;
   return (
     <View
-      style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: compact ? 12 : 16, paddingVertical: 8 }}
+      style={{ flexDirection: "row", alignItems: "center", gap: compact ? 3 : 8, minHeight: 56, paddingHorizontal: compact ? 4 : 10, paddingVertical: 7 }}
     >
-      {record.status === "downloading" ? (
-        <ActivityIndicator size="small" color={muted} />
-      ) : (
-        <Icon
-          name={record.status === "failed" ? "CircleAlert" : "CircleCheck"}
-          size={16}
-          color={record.status === "failed" ? theme.colors.statusDanger : theme.colors.statusSuccess}
-        />
-      )}
+      <View style={{ width: 32, height: 32, borderRadius: 8, backgroundColor: theme.colors.surface2,
+        alignItems: "center", justifyContent: "center", marginRight: 4 }}>
+        {record.status === "downloading" ? <ActivityIndicator size="small" color={theme.colors.accent} /> :
+          <Icon name={record.status === "failed" ? "CircleAlert" : record.status === "canceled" ? "CircleMinus" : "FileCheck"}
+            size={17} color={record.status === "failed" ? theme.colors.statusDanger :
+              record.status === "canceled" ? muted : theme.colors.statusSuccess} />}
+      </View>
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-        <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: 13 }}>
+        <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "500" }}>
           {record.name}
         </Text>
         <Text numberOfLines={1} style={{ color: muted, fontSize: 11 }}>
@@ -111,6 +109,11 @@ function RecordRow({
         >
           {status}
         </Text>
+        {record.status === "downloading" && record.total > 0 && <View accessibilityRole="progressbar" accessibilityLabel={record.name}
+          accessibilityValue={{ min: 0, max: 100, now: Math.min(100, Math.round(100 * record.received / record.total)) }}
+          style={{ height: 3, borderRadius: 2, backgroundColor: theme.colors.surface2, overflow: "hidden", marginTop: 3 }}>
+          <View style={{ height: 3, width: `${Math.min(100, 100 * record.received / record.total)}%`, backgroundColor: theme.colors.accent }} />
+        </View>}
       </View>
       <RowButton
         theme={theme}
@@ -159,9 +162,9 @@ function RowButton({
       accessibilityLabel={label}
       disabled={disabled}
       onPress={onPress}
-      hitSlop={6}
+      accessibilityState={{ disabled }}
       style={(state) => ({
-        padding: 6,
+        width: 40, minHeight: 44, alignItems: "center", justifyContent: "center",
         borderRadius: 6,
         opacity: disabled ? 0.4 : 1,
         backgroundColor: (state as { hovered?: boolean }).hovered || state.pressed ? theme.colors.surface2 : "transparent",

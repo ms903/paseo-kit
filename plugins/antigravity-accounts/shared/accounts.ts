@@ -8,13 +8,19 @@ export const PENDING = "antigravity-accounts.pendingAccount";
 export const LEGACY_RUNTIME = "antigravity-accounts.runtimeAccount";
 export const LAUNCH_HOME = "PASEO_KIT_AGY_HOME";
 export const MANUAL_ACCOUNT = "antigravity-accounts.manual";
+// A create hook cannot see parent labels. Resolve implicit choices in the first open hook.
+export const INITIAL_ROUTE = "antigravity-accounts.initialRoute";
 export const CREATED_MODEL = "antigravity-accounts.createdModel";
 export const profileId = z.string().regex(/^a[0-9a-f]{8,24}$/);
 export const accountId = z.union([z.literal(SYSTEM), profileId]);
 export const label = z.string().trim().min(1).max(40);
 export const note = z.string().trim().max(80);
 export const entityId = z.string().min(1).max(192);
-export const isAgy = (provider: string | null | undefined) => provider?.split("/")[0] === "antigravity";
+export function isAgy(provider: string | null | undefined, aliases: readonly string[] = []) {
+  if (!provider) return false;
+  const base = provider.split("/")[0];
+  return base === "antigravity" || aliases.includes(provider) || aliases.includes(base);
+}
 
 export const quotaWindow = z.object({
   id: z.string().min(1).max(180),
@@ -41,6 +47,7 @@ export const account = z.object({
   availability: z.enum(["system", "ready", "sign-in", "unverified"]),
   quota: quota.nullable(),
   quotaIssue: quotaIssue.optional(),
+  quotaRefreshing: z.boolean().optional(),
   manualOnly: z.boolean().default(false),
   models: z.array(z.string()).optional(),
   cooldowns: z.array(cooldown).optional(),
@@ -48,6 +55,7 @@ export const account = z.object({
 
 export const accounts = z.object({
   entries: z.array(account),
+  providers: z.array(z.string()).optional(),
   defaultId: z.union([accountId, z.literal("auto")]),
   canPrepareLogin: z.boolean(),
   routing: routingSettings.default(defaultRouting),

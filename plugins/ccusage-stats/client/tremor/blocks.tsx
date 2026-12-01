@@ -19,7 +19,7 @@ const dark = {
   amber: ["#FCD34D", "#392D16"], red: ["#FDA4AF", "#3D1E2B"], gray: ["#CBD5E1", "#252B36"],
 } as const;
 
-function toneColors(theme: PluginTheme, tone: Tone) {
+export function toneColors(theme: PluginTheme, tone: Tone) {
   return (isDarkSurface(theme) ? dark : light)[tone];
 }
 

@@ -1,4 +1,4 @@
-import type { PluginClientContext } from "@getpaseo/plugin/client";
+import type { PluginClientContext, PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { createElement } from "react";
 import { Platform } from "react-native";
 import type { Companion } from "./preferences";
@@ -10,7 +10,7 @@ export default function contribute(client: PluginClientContext): () => void {
   const isChinese = () => client.i18n?.locale?.startsWith("zh") ?? false;
   const unregister = client.addSettingsScreen({
     id: "formulas", icon: "Sigma", title: isChinese() ? "公式显示" : "Formula display",
-    Component: () => createElement(FormulaSettings, { companion, chinese: isChinese() }),
+    Component: ({ theme }: PluginSurfaceProps) => createElement(FormulaSettings, { companion, chinese: isChinese(), theme }),
   });
   return () => { unregister(); companion.stop(); };
 }

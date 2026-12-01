@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import contribute from "../plugins/antigravity-accounts/index.server";
+import { AccountStore } from "../plugins/antigravity-accounts/server/accounts";
+import { paths, Profiles } from "../plugins/antigravity-accounts/server/profiles";
+import { ACCOUNT, INITIAL_ROUTE, LAUNCH_HOME, PENDING, SYSTEM } from "../plugins/antigravity-accounts/shared/accounts";
+
+test("the first provider open binds implicit AGY children, aliases and grandchildren to the parent's effective account", async t => {
+  const home = await mkdtemp(join(tmpdir(), "paseo-inheritance-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const previous = process.env.PASEO_HOME;
+  process.env.PASEO_HOME = home;
+  t.after(() => { if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous; });
+  const { data, gemini } = paths(home, join(home, "fixture-gemini"));
+  const profiles = new Profiles(data, gemini);
+  const accounts = new AccountStore(profiles);
+  await accounts.edit({ action: "add", label: "Account 2" });
+  const second = (await accounts.read()).accounts.find(a => a.id !== SYSTEM)!.id;
+  const tokenDir = join(profiles.home(second), ".gemini", "antigravity-cli");
+  await mkdir(tokenDir, { recursive: true, mode: 0o700 });
+  await writeFile(join(tokenDir, "token.json"), "test-only", { mode: 0o600 });
+  await writeFile(join(home, "config.json"), JSON.stringify({ agents: { providers: {
+    "research-carbon": { extends: "antigravity/gemini-4-carbon" },
+    "agy-acp": { extends: "acp", command: ["/opt/bin/agy", "acp"] },
+    "other-acp": { extends: "acp", command: ["/opt/bin/unrelated", "acp"] },
+    "loop-a": { extends: "loop-b" }, "loop-b": { extends: "loop-a" },
+  } } }));
+  type Agent = { id: string; provider: string; metadata: Record<string, unknown>; labels: Record<string, string>; model: string };
+  type Request = { agentId: string; provider: string; config: { provider: string; model: string }; reason: string; purpose: string;
+    env: Record<string, string>; metadata: Agent["metadata"]; labels: Agent["labels"] };
+  const agents = new Map<string, Agent>();
+  const context = { paseo: { agents: { ref(id: string) { return {
+    address: { serverId: "local", agentId: id }, refresh: async () => ({ agent: agents.get(id) }),
+    setMetadata: async (patch: Record<string, unknown>) => Object.assign(agents.get(id)!.metadata, patch),
+  }; } } } };
+  const hooks = new Map<string, (event: { request: Request }, ctx: typeof context) => Promise<Request | undefined>>();
+  const events = new Map<string, (event: { agent: Agent }, ctx: typeof context) => Promise<void>>();
+  const off = contribute({
+    registerSettings: () => ({}), registerUsageSource() {}, handle() {},
+    addHook(name: string, handler: NonNullable<ReturnType<typeof hooks.get>>) { hooks.set(name, handler); return () => {}; },
+    on(name: string, handler: NonNullable<ReturnType<typeof events.get>>) { events.set(name, handler); return () => {}; },
+  } as unknown as Parameters<typeof contribute>[0]);
+  t.after(off);
+  async function open(id: string, parent?: Agent, selected?: string, provider = "research-carbon", parentHost = "local") {
+    const req: Request = { agentId: id, provider, config: { provider, model: "gemini-4-carbon" }, env: {}, reason: "create",
+      purpose: "interactive", labels: {}, metadata: selected ? { [ACCOUNT]: selected } : {} };
+    const created = await hooks.get("agent.create.before")!({ request: req }, context) ?? req;
+    const labels = parent ? { "paseo.parent-agent-id": parent.id, "paseo.parent-server-id": parentHost } : {};
+    Object.assign(created.labels, labels);
+    const launched = await hooks.get("agent.open.before")!({ request: created }, context) ?? created;
+    const a = { id, provider, metadata: created.metadata, labels: created.labels, model: req.config.model };
+    agents.set(id, a);
+    return { agent: a, profile: launched.env[LAUNCH_HOME] };
+  }
+  const signin = profiles.home(second);
+  const parent = await open("parent", undefined, second);
+  assert.equal(parent.profile, signin);
+  parent.agent.metadata[PENDING] = SYSTEM;
+  const implicit = await open("child", parent.agent);
+  assert.equal(implicit.profile, signin);
+  const grand = await open("grand", implicit.agent, undefined, "agy-acp");
+  assert.equal(grand.profile, signin);
+  await events.get("agent.created")!({ agent: implicit.agent }, context);
+  assert.equal(implicit.agent.metadata[ACCOUNT], second);
+  assert.equal(implicit.agent.metadata[INITIAL_ROUTE], null);
+  parent.agent.metadata[ACCOUNT] = SYSTEM;
+  const resumed = await hooks.get("agent.open.before")!({ request: { ...implicit.agent, agentId: "child", reason: "resume",
+    purpose: "interactive", env: {}, config: { provider: implicit.agent.provider, model: implicit.agent.model } } }, context);
+  assert.equal(resumed?.env[LAUNCH_HOME], signin);
+  parent.agent.metadata[ACCOUNT] = second;
+  assert.equal((await open("override", parent.agent, SYSTEM)).profile, undefined);
+  assert.equal((await open("another-root")).profile, undefined);
+  assert.equal((await open("remote", parent.agent, undefined, "agy-acp", "different-daemon")).profile, undefined);
+  assert.equal((await open("explicit-auto", parent.agent, "auto")).profile, undefined);
+  const other = await open("other", parent.agent, undefined, "other-acp");
+  assert.deepEqual(other.agent.metadata, {});
+  assert.equal((await open("other-parent", other.agent)).profile, undefined);
+  assert.equal(await profiles.manages("loop-a"), false);
+});

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { aggregateActivity } from "../plugins/heartbeat-status/server/activity";
+import { activitySnapshot } from "../plugins/heartbeat-status/server/activity";
 import { runningAgyWorkers } from "../plugins/heartbeat-status/server/agy-workers";
 
 const main = "10000000-0000-4000-8000-000000000001";
@@ -11,8 +11,8 @@ const child = "20000000-0000-4000-8000-000000000002";
 function agent(id: string, parent?: string, provider = "codex", status = "idle", workspaceId = "analysis") {
   return { id, provider, status, workspaceId, labels: parent ? { "paseo.parent-agent-id": parent } : {}, persistence: { sessionId: id } };
 }
-function summary(rows: ReturnType<typeof agent>[], owners: string[], workers: Parameters<typeof aggregateActivity>[2] = new Map()) {
-  return aggregateActivity(new Map(rows.map(row => [row.id, row])) as Parameters<typeof aggregateActivity>[0], new Set(owners), workers, "host");
+function summary(rows: ReturnType<typeof agent>[], owners: string[], workers: Parameters<typeof activitySnapshot>[2] = new Map()) {
+  return activitySnapshot(new Map(rows.map(row => [row.id, row])) as Parameters<typeof activitySnapshot>[0], new Set(owners), workers, "host").workspaces;
 }
 test("waiting heartbeats count their owner exactly once, across nested workspaces and provider mirrors", () => {
   const parent = agent(main, undefined, "antigravity");
@@ -57,4 +57,24 @@ test("AGY workers need live state and an owned relationship, and completed worke
   assert.equal((await runningAgyWorkers(main, root)).size, 0);
   await symlink(logs(child), join(root, main, ".system_generated", "subagents"));
   assert.equal((await runningAgyWorkers(main, root)).size, 0);
+});
+
+test("the sidebar follows open turns across workspaces and hosts, independent of identical local IDs", async () => {
+  const { liveAgent, projectActivity } = await import("../plugins/heartbeat-status/shared/live-activity");
+  const parent = liveAgent(agent("root"));
+  const work = { ...agent("child", "root", "codex", "idle", "verification"),
+    labels: { "paseo.parent-agent-id": "root", "paseo.parent-server-id": "primary" } };
+  const node = liveAgent({ ...work, activeTurn: { turnId: "validation" } });
+  const stale = liveAgent({ ...agent("old", "root", "codex", "running"), activeTurn: null });
+  const local = { agents: new Map([[parent.id, parent], [stale.id, stale]]), signals: [] };
+  const remote = { agents: new Map([[node.id, node], ["root", { ...parent, workspaceId: "unrelated" }]]),
+    signals: [{ owner: node.id, member: "agent:child", heartbeat: true }] };
+  const sources = new Map([["primary", local], ["other", remote]]);
+  const rows = projectActivity(sources);
+  assert.deepEqual(rows.get("primary")?.get("analysis"), { workspaceId: "analysis", count: 1, heartbeat: true });
+  assert.equal(rows.get("other")?.has("unrelated"), false);
+  assert.equal(rows.get("other")?.get("verification")?.count, 1);
+  remote.signals.length = 0;
+  remote.agents.set(node.id, liveAgent({ ...work, activeTurn: null }));
+  assert.equal(projectActivity(sources).size, 0);
 });

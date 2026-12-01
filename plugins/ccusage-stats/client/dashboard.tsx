@@ -3,12 +3,14 @@ import { Icon } from "@getpaseo/plugin/client/react-native";
 import { useMemo, useState } from "react";
 import { Pressable, Text, TextInput, View, type PressableStateCallbackType } from "react-native";
 import type { UsagePeriod, UsageReport, UsageView } from "../shared/usage";
+import { cardSurface, toneColors } from "./tremor/blocks";
 import { Segmented } from "./charts";
 import { activityWeeks, formatMetric, METRIC_LABELS, metricValue, modelUsage, type UsageMetric } from "./dashboard-data";
 import { formatCost, formatPercent, formatPeriodLong, formatPeriodShort, formatTokens } from "./format";
 import { FONT, TokenChange } from "./summary";
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
+const metricTones = { tokens: "blue", cost: "green", output: "violet", cache: "amber" } as const;
 const metrics = ["tokens", "cost", "output", "cache"] as const;
 const metricIcons = { tokens: "Layers", cost: "Coins", output: "ArrowUpRight", cache: "Database" };
 
@@ -30,6 +32,7 @@ export function MetricCards({ theme, period, previous, history, kind, narrow, se
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
       {metrics.map((metric) => {
         const active = selected === metric;
+        const [ink, tint] = toneColors(theme, metricTones[metric]);
         const value = formatMetric(metricValue(usage, metric), metric);
         const trend = history.slice(-12).map((point) => metricValue(point.usage, metric));
         const peak = Math.max(metric === "cache" ? 1 : Number.EPSILON, ...trend.map((value) => value ?? 0));
@@ -38,13 +41,14 @@ export function MetricCards({ theme, period, previous, history, kind, narrow, se
             accessibilityLabel={`${METRIC_LABELS[metric]} ${value}. Show history`}
             onPress={() => onSelect(metric)}
             style={({ hovered, pressed }: HoverState) => ({
-              flexBasis: narrow ? "45%" : 125, flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 4,
-              padding: narrow ? 10 : 13, borderRadius: 8, borderWidth: 1,
-              borderColor: active ? colors.accent : colors.border,
-              backgroundColor: active || hovered || pressed ? colors.surface2 : colors.surface0,
+              ...cardSurface(theme), flexBasis: narrow ? "45%" : 125, flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 7,
+              padding: narrow ? 10 : 13, borderColor: active ? ink : colors.border,
+              backgroundColor: hovered || pressed ? colors.surface1 : colors.surface0,
             })}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-              <Icon name={metricIcons[metric]} size={13} color={active ? colors.accent : colors.foregroundMuted} />
+              <View style={{ borderRadius: 6, padding: 5, backgroundColor: tint }}>
+                <Icon name={metricIcons[metric]} size={14} color={ink} />
+              </View>
               <Text style={[caption, { flexShrink: 1 }]}>{METRIC_LABELS[metric]}</Text>
             </View>
             <Text adjustsFontSizeToFit numberOfLines={1} style={{
@@ -57,7 +61,7 @@ export function MetricCards({ theme, period, previous, history, kind, narrow, se
                 {trend.map((point, index) => (
                   <View key={history[history.length - trend.length + index].period} style={{
                     flex: 1, minWidth: 0, height: Math.max(1, 14 * ((point ?? 0) / peak)), borderRadius: 1,
-                    backgroundColor: point ? colors.accent : colors.border, opacity: active ? 0.85 : 0.42,
+                    backgroundColor: point ? ink : colors.border, opacity: active ? 0.88 : 0.62,
                   }} />
                 ))}
               </View>
