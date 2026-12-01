@@ -1,4 +1,4 @@
-import { Lexer, type Token } from "marked";
+import { Lexer, Marked, type Token } from "marked";
 
 export interface Formula {
   start: number;
@@ -103,6 +103,31 @@ export function displayFormula(raw: string): string | null {
     return i === source.length - 2 ? source.slice(2, i).trim() || null : null;
   }
   return null;
+}
+
+// The Markdown lexer removes list indentation and quote markers before it
+// offers a block token. Code spans and fenced examples keep their own tokens.
+const displayLexer = new Marked({ extensions: [{
+  name: "kitDisplayMath",
+  level: "block",
+  start(source) {
+    const match = /(?:^|\n) {0,3}(?:\$\$|\\\[)/.exec(source);
+    return match ? match.index + Number(match[0].startsWith("\n")) : undefined;
+  },
+  tokenizer(source) {
+    const raw = /^ {0,3}(?:\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\])[ \t]*(?:\r?\n+|$)/.exec(source)?.[0];
+    const tex = raw && displayFormula(raw);
+    if (tex) return { type: "kitDisplayMath", raw, tex };
+  },
+}] });
+
+export function nestedDisplays(markdown: string): Set<string> {
+  const found = new Set<string>();
+  if (!markdown.includes("$$") && !markdown.includes("\\[")) return found;
+  displayLexer.walkTokens(displayLexer.lexer(markdown), token => {
+    if (token.type === "kitDisplayMath") found.add(token.tex);
+  });
+  return found;
 }
 
 function splitRow(line: string, math: readonly Formula[]): string[] {
