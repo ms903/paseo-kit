@@ -48,7 +48,7 @@ const registry = { name: "Paseo Kit", url: `${raw}/plugin-registry` };
 const sections = [
   { slug: "sessions", label: "Sessions", ids: ["heartbeat-status", "tab-recovery"] },
   { slug: "antigravity", label: "Antigravity", ids: ["antigravity-accounts", "antigravity-artifacts"] },
-  { slug: "monitoring", label: "Usage & monitoring", ids: ["ccusage-stats", "host-monitor"] },
+  { slug: "monitoring", label: "Usage & monitoring", ids: ["ccusage-stats", "colab-status", "host-monitor"] },
   { slug: "files-media", label: "Files & media", ids: ["file-download", "media-studio"] },
   { slug: "reading", label: "Reading", ids: ["paseo-latex-companion"] },
   { slug: "utilities", label: "Utilities", ids: [] },

@@ -1,0 +1,36 @@
+{
+  "name": "colab-status",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Colab compute units and active runtimes for the selected Paseo daemon.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ms903/paseo-kit.git",
+    "directory": "plugins/colab-status"
+  },
+  "files": [
+    "paseo-plugin.json",
+    "README.md",
+    "OVERVIEW.md",
+    "index.client.tsx",
+    "index.server.ts",
+    "client/",
+    "server/",
+    "shared/",
+    "assets/"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.18.2",
+    "@tanstack/react-query": "^5.90.11",
+    "@types/node": "^22.20.5",
+    "@types/react": "~19.2.0",
+    "react": "19.1.0",
+    "react-native": "0.81.5",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
+  }
+}
