@@ -11,12 +11,13 @@
 | [file-download](plugins/file-download) | 用 Ctrl+S 或 Cmd+S 下载当前预览的文件，包括工作区外的预览 | 网页或桌面端；光标位于文件编辑器时继续保存编辑 |
 | [paseo-latex-companion](plugins/paseo-latex-companion) | 在 Better Paseo 接管的 Markdown 正文及表格中排版公式 | 网页或桌面端，同时启用官方 Better Paseo 及其 Markdown 设置 |
 | [host-monitor](plugins/host-monitor) | 在侧边栏查看所选主机的 CPU、内存、磁盘、网络和 GPU 指标 | GPU 指标取决于主机硬件及驱动 |
+| [Colab 状态](plugins/colab-status) | 左下角显示剩余计算单元（CU）和运行中的云端机器，点开查看各账号的余额、消耗速率和机器列表 | Ubuntu daemon 上已安装并授权 colab-ctl |
 | [ccusage-stats](plugins/ccusage-stats) | 按 Agent 来源查看 token 和估算费用趋势、用量日历、模型分布、首 token 延迟、子 Agent 状态与 14 天性能对比 | daemon 使用 npm 安装锁定的 ccusage 运行时依赖 |
 | [Antigravity 工作台](plugins/antigravity-accounts) | 多账号、实时额度、自动换号、任务、Orchestrator、会话产物和附件 | Ubuntu daemon，Paseo 0.18.1 及以上 |
 
 原 Heartbeat Status 与 Antigravity accounts 分别沿用安装 ID `heartbeat-status` 和 `antigravity-accounts`。升级后可停用独立的 `tab-recovery` 和 `antigravity-artifacts`。[旧面板与设置迁移](docs/plugin-registry.md#两个合并插件的交接)
 
-[查看九个插件的界面、预览和设计来源](docs/plugin-interfaces.md)
+[查看插件界面、预览和设计来源](docs/plugin-interfaces.md)
 
 ## 安装和更新
 
@@ -30,6 +31,7 @@ paseo plugin install git:ms903/paseo-kit:plugins/media-studio
 paseo plugin install git:ms903/paseo-kit:plugins/file-download
 paseo plugin install git:ms903/paseo-kit:plugins/paseo-latex-companion
 paseo plugin install git:ms903/paseo-kit:plugins/host-monitor
+paseo plugin install git:ms903/paseo-kit:plugins/colab-status
 paseo plugin install git:ms903/paseo-kit:plugins/ccusage-stats
 paseo plugin install git:ms903/paseo-kit:plugins/antigravity-accounts
 ```
@@ -76,6 +78,7 @@ Git 安装跟随记录的来源。若某个插件仍显示其他仓库为来源�
 | Antigravity 工作台 | 账号选择和额度策略、Orchestrator、会话产物与附件入口 | 产物启用，继承原独立插件的启用偏好 |
 | Token Usage（ccusage-stats） | 会话速度开关、输入区显示口径（首 token 延迟／实时／解码均速／整轮）、实时统计窗口 | 开启，实时，5 秒 |
 | Download file（file-download） | Ctrl+S / Cmd+S 下载预览文件 | 开启。关闭后仍可从命令面板下载 |
+| Colab 状态 | 刷新间隔（1、2 或 5 分钟）、在侧栏显示每小时 CU 消耗 | 每分钟刷新，仅在详情中显示消耗速率 |
 | Host Monitor | CPU、内存、GPU、磁盘、网络的侧栏开关，CPU 与内存刷新间隔 | 五项均开启，2 秒 |
 | Media Studio | 输入框媒体提示、回合媒体卡、agent 工具与提供商、播放画质、硬件编码、FFmpeg 与目录、远程主机 | 输入框提示和媒体卡关闭，自动画质，硬件编码开启 |
 | LaTeX Companion | 公式字号、表格公式 | 100%，表格排版开启；显示偏好保存在当前客户端 |

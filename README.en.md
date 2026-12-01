@@ -11,6 +11,7 @@ ms903 maintains this collection against **Paseo 0.18.1**. Plugins installed thro
 | [file-download](plugins/file-download) | Download the focused file preview on web and desktop with Ctrl+S or Cmd+S. The shortcut still saves edits inside the editor. |
 | [paseo-latex-companion](plugins/paseo-latex-companion) | Render inline, display and table formulas on web and desktop alongside official Better Paseo with its Markdown renderer enabled. |
 | [host-monitor](plugins/host-monitor) | Read CPU, memory, disk, network and available GPU metrics for the selected host. |
+| [Colab Status](plugins/colab-status) | See remaining compute units and active Colab runtimes in the sidebar footer. Open it for balances, hourly usage and runtimes by account. Requires an authorized colab-ctl installation on the Ubuntu daemon. |
 | [ccusage-stats](plugins/ccusage-stats) | Filter token and cost trends, an activity calendar and model breakdowns by agent source. See time to first token, agent activity and same-model performance over 14 days in each session. Installation runs npm on the daemon host. |
 | [Antigravity Workbench](plugins/antigravity-accounts) | Accounts, live quotas, routing, tasks, Orchestrator, artifact previews and attachments on an Ubuntu daemon. |
 
@@ -45,6 +46,7 @@ Open **Settings → the host → Plugins** and choose an installed plugin. Its h
 | Antigravity Workbench | Configure accounts, quota routing, orchestration and session artifacts. |
 | Token Usage | Show session speed, choose the composer reading (first-token latency, live output, average decode or whole turn), and set the live window. Defaults to on, live, 5 seconds. |
 | Download file | Enable the Ctrl+S / Cmd+S download shortcut. The command center action is always available. |
+| Colab Status | Refresh every 1, 2 or 5 minutes. Optionally show CU per hour in the sidebar. Defaults to 1 minute with the rate in the detail panel. |
 | Host Monitor | Toggle five sidebar metrics individually. CPU and memory refresh every 2, 5, 10 or 30 seconds. Default 2. |
 | Media Studio | Configure playback quality, encoding, FFmpeg paths, storage folders, remote hosts, agent tools, turn cards and the composer shortcut. |
 | LaTeX Companion | Set formula size to 100%, 110%, 125% or 150% and toggle table typesetting. Preferences follow the reading client. |

@@ -1,0 +1,18 @@
+{
+  "id": "colab-status",
+  "name": "Colab Status",
+  "description": "Colab compute units and active runtimes for the selected Paseo daemon.",
+  "media": [
+    "assets/sidebar.png",
+    "assets/panel.png"
+  ],
+  "requirements": {
+    "paseo": ">=0.18.1"
+  },
+  "translations": {
+    "zh-CN": {
+      "name": "Colab 状态",
+      "description": "在侧栏查看 Colab 剩余计算单元、消耗速率和已连接的云端机器。"
+    }
+  }
+}

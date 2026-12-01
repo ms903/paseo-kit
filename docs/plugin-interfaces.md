@@ -4,6 +4,7 @@
 | --- | --- | --- |
 | Antigravity 工作台 | 0.7.1 | 账号按模型组显示 5 小时和每周剩余额度，0% 与暂缺的读数分别显示。每个账号独立刷新，子会话继承父会话有效账号。产物面板支持按文件名、目录与 Agent 筛选。 |
 | Token Usage | 0.4.2 | 总览中的 token、费用、输出和缓存各用一种颜色。点卡片切换历史图。桌面会话弹窗并排显示首 token 延迟与输出速度，下方可直接查看用量，展开回合明细可并排比较各项耗时。 |
+| [Colab 状态](../plugins/colab-status) | 0.1.0 | 左下角并排显示剩余 CU 和运行中机器数。点开按账号查看余额、CU/小时和云端机器。 |
 | 主机监控 | 0.1.2 | 多卡底栏显示「4/8 活跃」。点开可看平均、峰值和每张 GPU 的负载、显存与温度。CPU 与内存卡显示当前值、近期趋势与容量。 |
 | 会话管理 | 0.3.2 | 侧栏选中行有竖向标记。紧凑、标准、宽松三个预设可以直接点选，设置页即时预览。跨工作区的运行子会话也会点亮父工作区蓝圈，标题下显示人数和心跳。 |
 | 文件下载 | 0.1.2 | 下载列表同时显示文件名、目录和进度。取消、失败、完成各有图标，右侧可重试、复制路径或移除。窄屏网页的文件预览也能直接下载。 |
@@ -18,7 +19,7 @@
 
 ![工作中的验收会话在父工作区显示蓝圈和一个子 Agent](images/working-child-row.png)
 
-[八张 GPU 的负载分布](images/gpu-activity.png) · [嵌套列表中的公式](../plugins/paseo-latex-companion/preview.png) · [手机宽度的账号额度](images/quota-phone.png) · [媒体批注与时间码](images/media-note-list.png)
+[Colab 侧栏状态](../plugins/colab-status/assets/sidebar.png) · [Colab 各账号与运行中机器](../plugins/colab-status/assets/panel.png) · [八张 GPU 的负载分布](images/gpu-activity.png) · [嵌套列表中的公式](../plugins/paseo-latex-companion/preview.png) · [手机宽度的账号额度](images/quota-phone.png) · [媒体批注与时间码](images/media-note-list.png)
 
 ## 开源设计来源
 
@@ -26,6 +27,7 @@
 | --- | --- |
 | [Primer React · ActionList](https://github.com/primer/react/blob/b417a8fa564eafce70ee4633cbcb5a01d41d83fb/packages/react/src/ActionList/ActionList.module.css) | 文件、产物和会话的起始图标、主副标题、右侧操作与选中标记。 |
 | [Tremor Blocks · KPI Cards](https://github.com/tremorlabs/tremor-blocks/tree/b319e8d3d3678a4f60f4802f7e85bc1abc52d598/src/content/components/kpi-cards) | 额度、用量和主机监控中的数值层级、进度条和趋势。 |
+| [Tremor Blocks · KPI Card 01](https://github.com/tremorlabs/tremor-blocks/blob/b319e8d3d3678a4f60f4802f7e85bc1abc52d598/src/content/components/kpi-cards/kpi-card-01.tsx) · [Grid List 06](https://github.com/tremorlabs/tremor-blocks/blob/b319e8d3d3678a4f60f4802f7e85bc1abc52d598/src/content/components/grid-lists/grid-list-06.tsx) | Colab 状态中的额度数值、副指标和机器状态标记。 |
 | [Vidstack · Chapters Menu](https://github.com/vidstack/player/blob/0133da67e4f84a5aaad59c63853b12c6cda0a6a9/packages/react/src/components/layouts/default/ui/menus/chapters-menu.tsx) | 媒体批注的缩略图、标题、时间码和跳转。缩略图复用时间轴已取回的视频帧。 |
 | [shadcn/ui · Field](https://github.com/shadcn-ui/ui/blob/c1ead5c92572ce6e95dc7bb3221feaf2b3aa59a7/apps/v4/registry/new-york-v4/ui/field.tsx) | 会话布局和公式设置的字段分组、标签与响应式选择控件。 |
 
