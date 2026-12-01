@@ -11,18 +11,18 @@
   },
   "repository": {
     "url": "https://github.com/ms903/paseo-kit",
-    "commit": "4e2d90789a5b919cba127b565e898b283bb63cd8"
+    "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59"
   },
   "artifact": {
     "kind": "git",
     "remote": "https://github.com/ms903/paseo-kit.git",
-    "commit": "4e2d90789a5b919cba127b565e898b283bb63cd8",
+    "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59",
     "pluginPath": "plugins/media-studio"
   },
   "media": [],
-  "submittedAt": "2026-11-27T20:52:39Z",
-  "reviewedAt": "2026-11-27T20:52:39Z",
-  "updatedAt": "2026-11-27T20:52:39Z",
-  "publishedAt": "2026-11-27T20:52:39Z",
-  "readme": "Review the images, video and audio your agents make: inline cards in the chat, a player with a filmstrip and waveform timeline, and uploads and downloads of large files\n\nVersion 0.1.1. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/4e2d90789a5b919cba127b565e898b283bb63cd8/plugins/media-studio)"
+  "submittedAt": "2026-12-01T16:49:26Z",
+  "reviewedAt": "2026-12-01T16:49:26Z",
+  "updatedAt": "2026-12-01T16:49:26Z",
+  "publishedAt": "2026-12-01T16:49:26Z",
+  "readme": "Review the images, video and audio your agents make: inline cards in the chat, a player with a filmstrip and waveform timeline, and uploads and downloads of large files\n\nVersion 0.1.2. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/aa194d45a89f81f5e4130c9864c0ddfe13007b59/plugins/media-studio)"
 }

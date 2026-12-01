@@ -46,19 +46,19 @@
       },
       "repository": {
         "url": "https://github.com/ms903/paseo-kit",
-        "commit": "2d5fa3ca9461b74146b023a123ee40b49d129235"
+        "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59"
       },
       "artifact": {
         "kind": "git",
         "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "2d5fa3ca9461b74146b023a123ee40b49d129235",
+        "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59",
         "pluginPath": "plugins/antigravity-accounts"
       },
       "media": [],
-      "submittedAt": "2026-12-01T15:58:02Z",
-      "reviewedAt": "2026-12-01T15:58:02Z",
-      "updatedAt": "2026-12-01T15:58:02Z",
-      "publishedAt": "2026-12-01T15:58:02Z"
+      "submittedAt": "2026-12-01T16:49:17Z",
+      "reviewedAt": "2026-12-01T16:49:17Z",
+      "updatedAt": "2026-12-01T16:49:17Z",
+      "publishedAt": "2026-12-01T16:49:17Z"
     },
     {
       "id": "ms903/ccusage-stats",
@@ -73,22 +73,22 @@
       },
       "repository": {
         "url": "https://github.com/ms903/paseo-kit",
-        "commit": "2d5fa3ca9461b74146b023a123ee40b49d129235"
+        "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59"
       },
       "artifact": {
         "kind": "git",
         "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "2d5fa3ca9461b74146b023a123ee40b49d129235",
+        "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59",
         "pluginPath": "plugins/ccusage-stats"
       },
       "media": [
-        "https://raw.githubusercontent.com/ms903/paseo-kit/2d5fa3ca9461b74146b023a123ee40b49d129235/plugins/ccusage-stats/assets/screenshot.png",
-        "https://raw.githubusercontent.com/ms903/paseo-kit/2d5fa3ca9461b74146b023a123ee40b49d129235/plugins/ccusage-stats/assets/details.png"
+        "https://raw.githubusercontent.com/ms903/paseo-kit/aa194d45a89f81f5e4130c9864c0ddfe13007b59/plugins/ccusage-stats/assets/screenshot.png",
+        "https://raw.githubusercontent.com/ms903/paseo-kit/aa194d45a89f81f5e4130c9864c0ddfe13007b59/plugins/ccusage-stats/assets/details.png"
       ],
-      "submittedAt": "2026-12-01T15:58:00Z",
-      "reviewedAt": "2026-12-01T15:58:00Z",
-      "updatedAt": "2026-12-01T15:58:00Z",
-      "publishedAt": "2026-12-01T15:58:00Z"
+      "submittedAt": "2026-12-01T16:49:20Z",
+      "reviewedAt": "2026-12-01T16:49:20Z",
+      "updatedAt": "2026-12-01T16:49:20Z",
+      "publishedAt": "2026-12-01T16:49:20Z"
     },
     {
       "id": "ms903/file-download",
@@ -103,19 +103,19 @@
       },
       "repository": {
         "url": "https://github.com/ms903/paseo-kit",
-        "commit": "4e2d90789a5b919cba127b565e898b283bb63cd8"
+        "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59"
       },
       "artifact": {
         "kind": "git",
         "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "4e2d90789a5b919cba127b565e898b283bb63cd8",
+        "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59",
         "pluginPath": "plugins/file-download"
       },
       "media": [],
-      "submittedAt": "2026-11-27T20:52:35Z",
-      "reviewedAt": "2026-11-27T20:52:35Z",
-      "updatedAt": "2026-11-27T20:52:35Z",
-      "publishedAt": "2026-11-27T20:52:35Z"
+      "submittedAt": "2026-12-01T16:49:21Z",
+      "reviewedAt": "2026-12-01T16:49:21Z",
+      "updatedAt": "2026-12-01T16:49:21Z",
+      "publishedAt": "2026-12-01T16:49:21Z"
     },
     {
       "id": "ms903/heartbeat-status",
@@ -136,21 +136,21 @@
       },
       "repository": {
         "url": "https://github.com/ms903/paseo-kit",
-        "commit": "6d3fe224611f020ff0cc962aaef05158ac6dcf17"
+        "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59"
       },
       "artifact": {
         "kind": "git",
         "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "6d3fe224611f020ff0cc962aaef05158ac6dcf17",
+        "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59",
         "pluginPath": "plugins/heartbeat-status"
       },
       "media": [
-        "https://raw.githubusercontent.com/ms903/paseo-kit/6d3fe224611f020ff0cc962aaef05158ac6dcf17/plugins/heartbeat-status/preview.png"
+        "https://raw.githubusercontent.com/ms903/paseo-kit/aa194d45a89f81f5e4130c9864c0ddfe13007b59/plugins/heartbeat-status/preview.png"
       ],
-      "submittedAt": "2026-11-29T17:07:39Z",
-      "reviewedAt": "2026-11-29T17:07:39Z",
-      "updatedAt": "2026-11-29T17:07:39Z",
-      "publishedAt": "2026-11-29T17:07:39Z"
+      "submittedAt": "2026-12-01T16:49:23Z",
+      "reviewedAt": "2026-12-01T16:49:23Z",
+      "updatedAt": "2026-12-01T16:49:23Z",
+      "publishedAt": "2026-12-01T16:49:23Z"
     },
     {
       "id": "ms903/host-monitor",
@@ -165,21 +165,21 @@
       },
       "repository": {
         "url": "https://github.com/ms903/paseo-kit",
-        "commit": "4e2d90789a5b919cba127b565e898b283bb63cd8"
+        "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59"
       },
       "artifact": {
         "kind": "git",
         "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "4e2d90789a5b919cba127b565e898b283bb63cd8",
+        "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59",
         "pluginPath": "plugins/host-monitor"
       },
       "media": [
-        "https://raw.githubusercontent.com/ms903/paseo-kit/4e2d90789a5b919cba127b565e898b283bb63cd8/plugins/host-monitor/assets/screenshot.png"
+        "https://raw.githubusercontent.com/ms903/paseo-kit/aa194d45a89f81f5e4130c9864c0ddfe13007b59/plugins/host-monitor/assets/screenshot.png"
       ],
-      "submittedAt": "2026-11-27T20:52:41Z",
-      "reviewedAt": "2026-11-27T20:52:41Z",
-      "updatedAt": "2026-11-27T20:52:41Z",
-      "publishedAt": "2026-11-27T20:52:41Z"
+      "submittedAt": "2026-12-01T16:49:24Z",
+      "reviewedAt": "2026-12-01T16:49:24Z",
+      "updatedAt": "2026-12-01T16:49:24Z",
+      "publishedAt": "2026-12-01T16:49:24Z"
     },
     {
       "id": "ms903/media-studio",
@@ -194,19 +194,19 @@
       },
       "repository": {
         "url": "https://github.com/ms903/paseo-kit",
-        "commit": "4e2d90789a5b919cba127b565e898b283bb63cd8"
+        "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59"
       },
       "artifact": {
         "kind": "git",
         "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "4e2d90789a5b919cba127b565e898b283bb63cd8",
+        "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59",
         "pluginPath": "plugins/media-studio"
       },
       "media": [],
-      "submittedAt": "2026-11-27T20:52:39Z",
-      "reviewedAt": "2026-11-27T20:52:39Z",
-      "updatedAt": "2026-11-27T20:52:39Z",
-      "publishedAt": "2026-11-27T20:52:39Z"
+      "submittedAt": "2026-12-01T16:49:26Z",
+      "reviewedAt": "2026-12-01T16:49:26Z",
+      "updatedAt": "2026-12-01T16:49:26Z",
+      "publishedAt": "2026-12-01T16:49:26Z"
     },
     {
       "id": "ms903/paseo-latex-companion",
@@ -236,5 +236,5 @@
     }
   ],
   "featured": [],
-  "generatedAt": "2026-12-01T15:58:02.000Z"
+  "generatedAt": "2026-12-01T16:49:26.000Z"
 }
