@@ -9,7 +9,7 @@ export const CCUSAGE_SETTINGS = defineSettings({
   version: 1,
   schema: z.object({
     showSessionSpeed: z.boolean().default(true),
-    speedPillBasis: z.enum(["live", "decode", "whole-turn"]).default("live"),
+    speedPillBasis: z.enum(["live", "decode", "whole-turn", "first"]).default("live"),
     speedWindowSeconds: z.literal(SPEED_WINDOWS).default(5),
   }),
 });

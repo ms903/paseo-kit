@@ -8,6 +8,13 @@ import { agyAnalysis, rateTable, type AgyFilters, type AgyMetrics } from "../sha
 
 type Result = RpcOutput<typeof agyAnalysis>;
 export interface UsageObservation extends AgyMetrics {
+  sourceModel?: string;
+  decodeSamples?: number;
+  thinkingTokens?: number;
+  thinkingMs?: number;
+  thinkingSamples?: number;
+  tier?: string;
+  tierAt?: number;
   conversation: string;
   model: string;
   hour: number;

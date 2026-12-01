@@ -3,12 +3,12 @@ import { Icon } from "@getpaseo/plugin/client/react-native";
 import { useEffect, useRef } from "react";
 import { CCUSAGE_SETTINGS } from "../shared/settings";
 import { useFocusedAgentComposer, type ReadAgentComposer } from "./composer-focus";
-import { observedPause } from "./live-speed-display";
+import { formatDuration, observedPause } from "./live-speed-display";
 import { formatRate } from "./speed-format";
 import { useSpeedMessages } from "./speed-messages";
 import { useLiveSpeed, type TurnSpeedRuntime } from "./turn-speed";
 
-type Basis = "live" | "decode" | "whole-turn";
+type Basis = "first" | "live" | "decode" | "whole-turn";
 export type SpeedPillLabel = { label: string; detail: string };
 export type PublishSpeed = (mount: object, value?: SpeedPillLabel) => void;
 
@@ -40,7 +40,8 @@ function FocusedIcon(props: ObservedIconProps) {
 }
 
 function ObservedIcon({ agentId, turnSpeed, basis, windowSeconds, publish, size, color }: ObservedIconProps) {
-  const { t, locale } = useSpeedMessages();
+  const copy = useSpeedMessages();
+  const { t, locale } = copy;
   const mount = useRef({}).current;
   const view = useLiveSpeed({ runtime: turnSpeed, agentId, windowSeconds });
   const pause = observedPause(view);
@@ -54,10 +55,14 @@ function ObservedIcon({ agentId, turnSpeed, basis, windowSeconds, publish, size,
     const rate = actualBasis === "live" ? view.liveTokPerSec
       : actualBasis === "decode" ? summary.tokPerSecDecode
       : summary.partial ? null : summary.tokPerSecTurn;
-    if (rate !== null && Number.isFinite(rate) && rate > 0) {
+    const first = summary.prefillMs != null ? t("firstPill", { value: formatDuration(summary.prefillMs, copy) }) : undefined;
+    if (basis === "first" || (!rate && !pause)) {
+      label = first ?? (!summary.partial ? t("awaitingFirst") : undefined);
+      detail = first ?? t("firstWaitHint");
+    } else if (rate !== null && Number.isFinite(rate) && rate > 0) {
       label = t("shortRate", { value: `${actualBasis === "live" || summary.approx ? "≈" : ""}${formatRate(rate, locale)}` });
       const basisLabel = actualBasis === "live" ? "liveBasis" : actualBasis === "decode" ? "decodeBasis" : "adjustedTurn";
-      detail = `${label} · ${t(basisLabel)}${pause ? ` · ${t(pause)}` : ""}`;
+      detail = [label, t(basisLabel), first, pause && t(pause)].filter(Boolean).join(" · ");
     } else if (pause) {
       label = t("paused");
       detail = t(pause);

@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [维护指南](docs/maintenance.md) · [更新记录](CHANGELOG.md)
 
-这里是 ms903 维护和发布 Paseo 插件的仓库。本轮兼容基线是 **Paseo 0.18.1**。通过 Kit 注册表安装即可按各插件的正式 Release 独立更新。[Paseo v0.18.1](https://github.com/getpaseo/paseo/releases/tag/v0.18.1)
+这里是 ms903 维护和发布 Paseo 插件的仓库。通用兼容基线为 **Paseo 0.18.1**。AGY 原生提问使用 **0.18.2** 的客户端和 daemon。通过 Kit 注册表安装即可按各插件的正式 Release 独立更新。[Paseo v0.18.1](https://github.com/getpaseo/paseo/releases/tag/v0.18.1)
 
 | 插件 | 用途 | 使用条件 |
 | --- | --- | --- |
@@ -11,8 +11,8 @@
 | [file-download](plugins/file-download) | 用 Ctrl+S 或 Cmd+S 下载当前预览的文件，包括工作区外的预览 | 网页或桌面端；光标位于文件编辑器时继续保存编辑 |
 | [paseo-latex-companion](plugins/paseo-latex-companion) | 在 Better Paseo 接管的 Markdown 正文及表格中排版公式 | 网页或桌面端，同时启用官方 Better Paseo 及其 Markdown 设置 |
 | [host-monitor](plugins/host-monitor) | 在侧边栏查看所选主机的 CPU、内存、磁盘、网络和 GPU 指标 | GPU 指标取决于主机硬件及驱动 |
-| [ccusage-stats](plugins/ccusage-stats) | 按 Agent 来源查看 token 和估算费用趋势、用量日历、模型分布与会话输出速度 | daemon 使用 npm 安装锁定的 ccusage 运行时依赖 |
-| [Antigravity 工作台](plugins/antigravity-accounts) | 多账号、实时额度、自动换号、交互提问、任务、Orchestrator、会话产物和附件 | Ubuntu daemon，Paseo 0.18.1 及以上 |
+| [ccusage-stats](plugins/ccusage-stats) | 按 Agent 来源查看 token 和估算费用趋势、用量日历、模型分布、首 token 延迟、子 Agent 状态与 14 天性能对比 | daemon 使用 npm 安装锁定的 ccusage 运行时依赖 |
+| [Antigravity 工作台](plugins/antigravity-accounts) | 多账号、实时额度、自动换号、任务、Orchestrator、会话产物和附件 | Ubuntu daemon，Paseo 0.18.1 及以上 |
 
 原 Heartbeat Status 与 Antigravity accounts 分别沿用安装 ID `heartbeat-status` 和 `antigravity-accounts`。升级后可停用独立的 `tab-recovery` 和 `antigravity-artifacts`。[旧面板与设置迁移](docs/plugin-registry.md#两个合并插件的交接)
 

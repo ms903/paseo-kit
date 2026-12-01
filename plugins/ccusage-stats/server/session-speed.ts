@@ -28,7 +28,7 @@ const STORE_REVISION = "2";
 const CODEX_THREAD_ID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const CODEX_ROLLOUT = /^(?:\d{4}[/\\]\d{2}[/\\]\d{2}[/\\])?rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-([\da-f-]+)$/i;
 
-function indexedSession(provider: string, sessionId: string): SpeedSession | undefined {
+export function indexedSession(provider: string, sessionId: string): SpeedSession | undefined {
   if (provider !== "codex") return { provider, sessionId };
   const id = CODEX_ROLLOUT.exec(sessionId)?.[1] ?? sessionId;
   if (CODEX_THREAD_ID.test(id)) return { provider, sessionId: id.toLowerCase() };
@@ -41,7 +41,8 @@ function sessionKey(provider: string, sessionId: string) {
 interface CompletedTurn {
   expiresAt: number;
   measuredAt: string;
-  sessionKey: Promise<string | undefined>;
+  target: Promise<SpeedSession | undefined>;
+  model: Promise<string | null>;
 }
 
 function keepNewest<K, V>(map: Map<K, V>, key: K, value: V, limit: number) {
@@ -66,7 +67,7 @@ function mergeSamples(...lists: readonly SessionSpeedSample[][]): SessionSpeedSa
   return [...samples.values()].sort((a, b) => Date.parse(b.measuredAt) - Date.parse(a.measuredAt));
 }
 
-async function findAgent(paseo: Paseo, expected: SpeedSession): Promise<Agent | undefined> {
+export async function findAgent(paseo: Paseo, expected: SpeedSession): Promise<Agent | undefined> {
   let cursor: string | null = null;
   let includeBackground = true;
   for (let page = 0; page < MAX_LOOKUP_PAGES; page++) {
@@ -95,7 +96,10 @@ async function findAgent(paseo: Paseo, expected: SpeedSession): Promise<Agent | 
 
 export const emptySpeed: SessionSpeed = { status: "unavailable", active: false, turns: [], hasOlder: false };
 
-export function createSessionSpeed({ now = Date.now, store = createUsageStore("UTC") } = {}) {
+export function createSessionSpeed({ now = Date.now, store = createUsageStore("UTC"), onObservation }: {
+  now?: () => number; store?: ReturnType<typeof createUsageStore>;
+  onObservation?(target: SpeedSession, info: { at: number; model: string | null }, input: RpcInput<typeof recordSessionSpeedRpc>): Promise<void>;
+} = {}) {
   const recorded = store.fileIndex("turn-speed", z.array(sessionSpeedSample).max(MAX_SAMPLES));
   const completions = new Map<string, CompletedTurn>();
   const history = new Map<string, { agentId: string; expiresAt: number; value: Promise<SpeedHistory> }>();
@@ -131,30 +135,32 @@ export function createSessionSpeed({ now = Date.now, store = createUsageStore("U
     const completedAt = now();
     const handle = paseo.agents.ref(agentId);
     const measured = readCompletedTurnSpeed(handle, turnId).catch(() => undefined);
-    const key = measured.then((result) => {
-      const target = speedSession(result?.agent);
-      if (target) return sessionKey(target.provider, target.sessionId);
-    });
+    const resolved = measured.then(result => speedSession(result?.agent));
+    const model = measured.then(result => result?.agent?.runtimeInfo?.model ?? result?.agent?.model ?? null);
 
     keepNewest(completions, completionKey, {
       expiresAt: completedAt + COMPLETION_MS,
       measuredAt: new Date(completedAt).toISOString(),
-      sessionKey: key,
+      target: resolved, model,
     }, MAX_COMPLETIONS);
 
-    const [target, result] = await Promise.all([key, measured]);
-    if (target && result?.samples.length && currentGeneration === generation) await save(target, result.samples);
+    const [target, result] = await Promise.all([resolved, measured]);
+    if (target && result?.samples.length && currentGeneration === generation) await save(sessionKey(target.provider, target.sessionId), result.samples);
   }
 
   async function record(input: RpcInput<typeof recordSessionSpeedRpc>): Promise<boolean> {
-    const turnId = input.samples[0]?.turnId;
+    const turnId = input.observation?.turnId ?? input.samples[0]?.turnId;
     if (!turnId || input.samples.some((sample) => sample.turnId !== turnId)) return false;
     const completion = completions.get(sessionKey(input.agentId, turnId));
     if (!completion || completion.expiresAt < now()) return false;
     const currentGeneration = generation;
-    const target = await completion.sessionKey;
+    const target = await completion.target;
     if (!target || currentGeneration !== generation) return false;
-    return save(target, input.samples.map((sample) => ({
+    if (input.observation && onObservation) {
+      await onObservation(target, { at: Date.parse(completion.measuredAt), model: await completion.model }, input);
+    }
+    if (!input.samples.length) return !!onObservation;
+    return save(sessionKey(target.provider, target.sessionId), input.samples.map((sample) => ({
       ...sample, measuredAt: completion.measuredAt, source: "observed",
     })));
   }

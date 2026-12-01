@@ -1,7 +1,7 @@
 {
   "id": "ccusage-stats",
   "name": "Token usage",
-  "description": "Token usage and cost of your coding agents, including Antigravity",
+  "description": "Agent token usage, cost, live activity and session performance on your Paseo daemon",
   "media": [
     "assets/screenshot.png",
     "assets/details.png"

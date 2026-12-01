@@ -5,11 +5,9 @@ import { useRpc, useTranslation, type PluginButtonContentProps, type PluginClien
   type PluginHostProps, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import type { z } from "zod";
-import { compactTool, questionCard, questionKind, questionOf, questionReply, questionReplyKind, questionReplyPrefix,
-  tasks, toolCard, toolKind, type Step } from "../shared/tools";
+import { compactTool, tasks, toolCard, toolKind, type Step } from "../shared/tools";
 import { messages } from "./messages";
 import { routingNote, routingNoteKind } from "../shared/routing";
-import { QuestionCard, QuestionReply } from "./questions";
 
 type Theme = PluginHostProps["theme"];
 
@@ -59,34 +57,11 @@ function TaskSnapshot({ theme, agentId, host, report }: PluginHostProps & { agen
 }
 
 export function contributeTools(client: PluginClientContext) {
-  const echoes = new Set<string>();
-  const clean = (text: string) => text.trim().split(/\r?\n/).map((line) => line.trim()).filter(Boolean).join("\n");
   const stop = [
     client.addTimelineTransformer({ id: "kit-agy-tools", query: { itemType: "tool_call" }, transform({ item }) {
-      const data = questionOf(item);
-      if (data) {
-        if (data.questions.some((entry) => entry.options.length)) {
-          const echo = clean(data.questions.map((entry) => [entry.question,
-            ...entry.options.map((option, index) => `- [${index + 1}] ${option}`)].join("\n")).join("\n\n"));
-          echoes.add(echo);
-          if (echoes.size > 160) echoes.delete(echoes.values().next().value!);
-        }
-        return { items: [{ type: "plugin", kind: questionKind, version: 1, data }] };
-      }
       const tool = compactTool(item);
       if (tool) return { items: [{ type: "plugin", kind: toolKind, version: 1, data: tool }] };
     } }),
-    client.addTimelineTransformer({ id: "kit-agy-choice-echo", query: { itemType: "assistant_message" }, transform({ item }) {
-      if (echoes.has(clean(item.text))) return { items: [] };
-    } }),
-    client.addTimelineTransformer({ id: "kit-agy-question-reply", query: { itemType: "user_message" }, transform({ item }) {
-      if (!item.clientMessageId?.startsWith(questionReplyPrefix) && !item.messageId?.startsWith(questionReplyPrefix)) return;
-      const data = questionReply.safeParse({ response: item.text });
-      if (data.success) return { items: [{ type: "plugin", kind: questionReplyKind, version: 1, data: data.data }] };
-    } }),
-    client.addTimelineRenderer({ kind: questionKind, version: 1, schema: questionCard,
-      Component: (props) => <QuestionCard key={props.item.data.callId} {...props} /> }),
-    client.addTimelineRenderer({ kind: questionReplyKind, version: 1, schema: questionReply, Component: QuestionReply }),
     client.addTimelineRenderer({ kind: toolKind, version: 1, schema: toolCard, Component: ToolCard }),
     client.addTimelineRenderer({ kind: routingNoteKind, version: 1, schema: routingNote, Component: ({ theme, item }) => {
       const { t } = useTranslation(messages);

@@ -1,3 +1,4 @@
+import { diagnosticsRpc } from "../shared/performance";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useAgent, useRpc, useSettings } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/react-native";
@@ -10,6 +11,7 @@ import { useFocusedAgentComposer, type ReadAgentComposer } from "./composer-focu
 import { chartColors } from "./data";
 import { formatDuration, LiveTurnDetails, observedMeasurement, observedPause, outputRate, type ObservedTurn } from "./live-speed-display";
 import { groupTurnSpeeds, recentSpeedReference } from "./speed-format";
+import { PerformancePanel } from "./performance";
 import { useSpeedMessages } from "./speed-messages";
 import { FONT } from "./summary";
 import { useLiveSpeed, type TurnSpeedRuntime } from "./turn-speed";
@@ -47,7 +49,7 @@ function details(sample: SessionSpeedSample, copy: Copy): string {
     sample.outputTokens === undefined ? null
       : t("tokens", { value: new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(sample.outputTokens) }),
     sample.durationMs === undefined ? null : t("duration", { value: formatDuration(sample.durationMs, copy) }),
-    sample.ttftMs === undefined ? null : t("firstToken", { value: formatDuration(sample.ttftMs, copy) }),
+
   ].filter(Boolean).join(" · ");
 }
 
@@ -76,19 +78,22 @@ export function SessionSpeed(props: SpeedPanelProps) {
 
 function AgentSpeed({ agentId, readAgentComposer, runtime, ...props }: SpeedPanelProps & { agentId: string; windowSeconds: number }) {
   const status = useAgent(agentId, (agent) => agent.status);
+  const provider = useAgent(agentId, agent => agent.provider);
   const focused = useFocusedAgentComposer(agentId, readAgentComposer, true);
   const observed = useLiveSpeed({ runtime: focused ? runtime : undefined, agentId, windowSeconds: props.windowSeconds });
-  return <SessionSpeedContent {...props} observed={observed} agentRunning={status === null ? undefined : status === "running"} />;
+  return <SessionSpeedContent {...props} observed={observed} provider={provider} agentRunning={status === null ? undefined : status === "running"} />;
 }
 
-function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agentRunning, observed }: SpeedPanelProps & {
+function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agentRunning, observed, provider }: SpeedPanelProps & {
   windowSeconds: number;
   agentRunning?: boolean;
   observed?: ObservedTurn | null;
+  provider?: string | null;
 }) {
   const copy = useSpeedMessages();
   const { t, locale } = copy;
   const read = useRpc(sessionSpeedRpc);
+  const readDiagnostics = useRpc(diagnosticsRpc);
   const current = "agentId" in target;
   const [expanded, setExpanded] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -100,27 +105,42 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
     refetchOnReconnect: true,
     refetchOnWindowFocus: false,
   });
+  const diagnostics = useQuery({ queryKey: [...speedQueryKey(hostId, target), "diagnostics"],
+    queryFn: () => readDiagnostics({ target }), staleTime: 15_000, retry: false,
+    refetchInterval: ({ state }) => agentRunning && observed?.summary.prefillMs == null && !state.data?.liveFirst ? 4000 : false });
+  const refetchDiagnostics = diagnostics.refetch;
   const previousRunning = useRef(agentRunning);
   const { refetch } = query;
   useEffect(() => {
     if (previousRunning.current !== agentRunning) {
       previousRunning.current = agentRunning;
       void refetch();
+      void refetchDiagnostics();
     }
-  }, [agentRunning, refetch]);
+  }, [agentRunning, refetch, refetchDiagnostics]);
   const completedTurnId = observed?.phase === "completed" ? observed.turnId : null;
   useEffect(() => {
     if (!completedTurnId) return;
     // Completed measurements can arrive after the stream has announced its terminal event.
-    const timer = setTimeout(() => void refetch(), 650);
+    const timer = setTimeout(() => { void refetch(); void refetchDiagnostics(); }, 750);
     return () => clearTimeout(timer);
-  }, [completedTurnId, refetch]);
+  }, [completedTurnId, refetch, refetchDiagnostics]);
   const groups = groupTurnSpeeds(query.data?.turns ?? []);
   const active = observed && observed.phase !== "idle" ? observed.phase === "running" : agentRunning ?? query.data?.active === true;
   const pause = observedPause(observed);
   const measured = observedMeasurement(observed);
   const latest = groups[0];
-  const primary = latest?.[0];
+  const performance = diagnostics.data?.turn;
+  const captured = performance?.values.output;
+  const fallback: SessionSpeedSample | undefined = performance && captured ? {
+    turnId: performance.id, measuredAt: new Date(performance.at).toISOString(), tokensPerSecond: captured.value,
+    approximate: captured.approximate || captured.basis === "estimated" || captured.basis === "clientEstimate",
+    basis: captured.basis === "response" || captured.basis === "model-time" || captured.basis === "whole-turn" ? captured.basis : "decode",
+    source: ["response", "model-time", "whole-turn", "provider"].includes(captured.basis) ? "provider" : "observed",
+  } : undefined;
+  const recorded = latest?.[0];
+  const primary = fallback && (!recorded || (recorded.turnId !== fallback.turnId && Date.parse(recorded.measuredAt) < performance!.at))
+    ? fallback : recorded;
   const finalProvider = !active && measured && latest?.find((sample) =>
     sample.turnId === measured.sample.turnId && sample.source === "provider");
   const useObserved = !!measured && !finalProvider &&
@@ -180,6 +200,8 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
           <Text style={{ color: theme.colors.accent, fontSize: FONT.body }}>{t("retry")}</Text>
         </Pressable>
       ) : null}
+      <PerformancePanel theme={theme} hostId={hostId} target={target} active={active} observed={observed}
+        basic={diagnostics.data} saved={main} provider={"provider" in target ? target.provider : provider} />
       {liveDetails ? (
         <>
           <SpeedExpander label={t("turnDetails")} expanded={detailsOpen} onChange={setDetailsOpen} theme={theme} testID="usage-session-speed-details" />

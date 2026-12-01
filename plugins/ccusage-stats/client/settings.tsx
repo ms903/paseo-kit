@@ -5,8 +5,8 @@ import { CCUSAGE_SETTINGS, SPEED_WINDOWS } from "../shared/settings";
 import { useSpeedMessages } from "./speed-messages";
 
 const windows = SPEED_WINDOWS.map((seconds) => String(seconds));
-const bases = { live: "liveBasis", decode: "decodeBasis", "whole-turn": "adjustedTurn" } as const;
-const basisOrder = ["live", "decode", "whole-turn"] as const;
+const bases = { first: "firstLatency", live: "liveBasis", decode: "decodeBasis", "whole-turn": "adjustedTurn" } as const;
+const basisOrder = ["live", "decode", "whole-turn", "first"] as const;
 
 export function UsageSettings({ theme }: PluginSurfaceProps) {
   const { t } = useSpeedMessages();

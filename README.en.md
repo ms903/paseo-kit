@@ -11,8 +11,8 @@ ms903 maintains this collection against **Paseo 0.18.1**. Plugins installed thro
 | [file-download](plugins/file-download) | Download the focused file preview on web and desktop with Ctrl+S or Cmd+S. The shortcut still saves edits inside the editor. |
 | [paseo-latex-companion](plugins/paseo-latex-companion) | Render inline, display and table formulas on web and desktop alongside official Better Paseo with its Markdown renderer enabled. |
 | [host-monitor](plugins/host-monitor) | Read CPU, memory, disk, network and available GPU metrics for the selected host. |
-| [ccusage-stats](plugins/ccusage-stats) | Filter token and cost trends, an activity calendar and model breakdowns by agent source. See output speed in each session. Installation runs npm on the daemon host. |
-| [Antigravity Workbench](plugins/antigravity-accounts) | Accounts, live quotas, routing, interactive questions, tasks, Orchestrator, artifact previews and attachments on an Ubuntu daemon. |
+| [ccusage-stats](plugins/ccusage-stats) | Filter token and cost trends, an activity calendar and model breakdowns by agent source. See time to first token, agent activity and same-model performance over 14 days in each session. Installation runs npm on the daemon host. |
+| [Antigravity Workbench](plugins/antigravity-accounts) | Accounts, live quotas, routing, tasks, Orchestrator, artifact previews and attachments on an Ubuntu daemon. |
 
 Workspace Sessions retains the `heartbeat-status` install ID. Workbench retains `antigravity-accounts`. After upgrading, disable the standalone `tab-recovery` and `antigravity-artifacts` to hand over their panels. [Migration](docs/plugin-registry.md#两个合并插件的交接)
 

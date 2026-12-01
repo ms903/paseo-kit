@@ -1,3 +1,6 @@
+import { DEFAULT_CHARS_PER_TOKEN, REASONING_CHARS_PER_TOKEN } from "../../shared/token-estimates";
+export { DEFAULT_CHARS_PER_TOKEN, REASONING_CHARS_PER_TOKEN };
+
 /**
  * Pure per-agent turn meter. No SDK, no timers, no I/O: every action carries
  * its own timestamp so the whole reducer is unit-testable with `node --test`.
@@ -43,7 +46,6 @@
 
 /** A live-window text gap longer than this is treated as a stall. */
 export const MAX_TEXT_GAP_MS = 2000;
-export const DEFAULT_CHARS_PER_TOKEN = 3.6;
 /** Steps implying a faster decode than this are treated as misattributed
  * usage (e.g. a previous message's late step-finish landing in this turn)
  * and folded into the baseline instead of opening a step. */
@@ -66,14 +68,6 @@ export const CAL_MIN_CHARS = 40;
 export const EXCLUDED_EVIDENCE_RATIO = 8;
 /** Below this many reasoning characters the evidence above is too noisy. */
 export const EXCLUDED_MIN_CHARS = 200;
-/** Reasoning prose encodes more characters per token than visible answers,
- * and the calibrated visible ratio is additionally biased low: usage
- * `output` counts tool-call arguments, which never stream as text. Measured
- * across ~41k reasoning tokens of real OpenCode + local reasoning sessions:
- * streamed reasoning text runs ~3.7 characters per reasoning token, so the
- * thinking estimate uses this dedicated ratio instead of the model's
- * visible-text calibration. */
-export const REASONING_CHARS_PER_TOKEN = 3.7;
 /** A closed step whose reported output tokens already pay for its streamed
  * reasoning characters — at most 1.4× the reasoning ratio, headroom for
  * token-dense prose — says thinking is inside `output`: excluded heavy

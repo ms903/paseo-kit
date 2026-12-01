@@ -18,13 +18,15 @@ import { EMPTY_CATALOG, type PriceCatalog } from "./price-catalog";
 
 const conversationSchema = z.object({
   lastActivity: z.number(),
+  activity: z.object({ parent: z.string(), phase: z.enum(["generating","tool","idle"]), at: z.number(), model: z.string() }).optional(),
   buckets: z.array(z.object({
     day: z.iso.date(), priceDay: z.iso.date(), contextSize: z.number(),
     modelId: z.string(), label: z.string(),
     inputTokens: z.number(), outputTokens: z.number(), cacheReadTokens: z.number(),
     hour: z.number().optional(), first: z.number().optional(), last: z.number().optional(),
-    requests: z.number().optional(), decodeSeconds: z.number().optional(), decodedTokens: z.number().optional(),
-    firstSeconds: z.number().optional(), firstSamples: z.number().optional(),
+    requests: z.number().optional(), decodeSeconds: z.number().optional(), decodedTokens: z.number().optional(), decodeSamples: z.number().optional(),
+    thinkingTokens: z.number().optional(), thinkingMs: z.number().optional(), thinkingSamples: z.number().optional(),
+    tier: z.string().optional(), tierAt: z.number().optional(), firstSeconds: z.number().optional(), firstSamples: z.number().optional(),
   })),
 });
 type Totals = z.infer<typeof conversationSchema>;
@@ -172,13 +174,13 @@ export function createAntigravityReport(store?: UsageStore, readBatch = readConv
     try {
       for (let start = 0; start < changed.length; start += 32) {
         const batch = await readBatch(changed.slice(start, start + 32), timezone, signal, contextBounds);
-        for (const { file, lastActivity, buckets, error } of batch) {
+        for (const { file, lastActivity, buckets, activity, error } of batch) {
           if (error) {
             console.error(`[ccusage-stats] Could not read ${path.basename(file)}: ${error}`);
             continue;
           }
           const signature = paths.get(file)!;
-          const totals = { lastActivity, buckets };
+          const totals = { lastActivity, buckets, activity };
           cached.set(file, { signature, totals });
           await index?.set(file, signature, totals);
         }
@@ -192,6 +194,13 @@ export function createAntigravityReport(store?: UsageStore, readBatch = readConv
   }
 
   return Object.assign(report, {
+    activities() {
+      const children = new Map<string, NonNullable<Totals["activity"]>>();
+      for (const [file, { totals }] of cached) {
+        if (totals.activity) children.set(path.basename(file, ".db").toLowerCase(), totals.activity);
+      }
+      return children;
+    },
     async observations(timezone: string, signal: AbortSignal, catalog: PriceCatalog): Promise<UsageObservation[]> {
       const root = geminiDirectory();
       await report(timezone, signal, root, catalog);
@@ -202,10 +211,11 @@ export function createAntigravityReport(store?: UsageStore, readBatch = readConv
         for (const bucket of cached.get(file)?.totals.buckets ?? []) {
           if (bucket.hour === undefined || bucket.first === undefined || bucket.last === undefined) continue;
           const model = modelName(bucket.modelId, bucket.label, catalog);
-          samples.push({ conversation, file, model, hour: bucket.hour, day: bucket.day, first: bucket.first, last: bucket.last,
+          samples.push({ conversation, file, model, sourceModel: bucket.modelId.trim() || bucket.label.trim(), hour: bucket.hour, day: bucket.day, first: bucket.first, last: bucket.last,
             input: bucket.inputTokens, cached: bucket.cacheReadTokens, output: bucket.outputTokens,
-            requests: bucket.requests ?? 0, decodeSeconds: bucket.decodeSeconds ?? 0, decodedTokens: bucket.decodedTokens ?? 0,
-            firstSeconds: bucket.firstSeconds ?? 0, firstSamples: bucket.firstSamples ?? 0,
+            requests: bucket.requests ?? 0, decodeSeconds: bucket.decodeSeconds ?? 0, decodedTokens: bucket.decodedTokens ?? 0, decodeSamples: bucket.decodeSamples,
+            thinkingTokens: bucket.thinkingTokens, thinkingMs: bucket.thinkingMs, thinkingSamples: bucket.thinkingSamples,
+            tier: bucket.tier, tierAt: bucket.tierAt, firstSeconds: bucket.firstSeconds ?? 0, firstSamples: bucket.firstSamples ?? 0,
             cost: generationCost(model, bucket.inputTokens, bucket.outputTokens, bucket.cacheReadTokens,
               bucket.contextSize, bucket.priceDay, catalog, overrides[model]),
           });
@@ -253,7 +263,7 @@ function pricingBounds(catalog: PriceCatalog, overrides: AgyRates) {
 }
 
 function cachePrefix(timezone: string, bounds: readonly number[]) {
-  return "agy2:" + timezone + ":" + bounds.join(",") + ":";
+  return "agy4:" + timezone + ":" + bounds.join(",") + ":";
 }
 
 function sessionRow(

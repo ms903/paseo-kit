@@ -1,7 +1,7 @@
 {
   "name": "antigravity-accounts",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Antigravity accounts, quotas, session tools and artifacts for Ubuntu daemons.",
   "license": "Apache-2.0",
   "repository": {
@@ -24,7 +24,7 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@getpaseo/plugin": "0.18.1",
+    "@getpaseo/plugin": "0.18.2",
     "@tanstack/react-query": "^5.90.11",
     "@types/node": "^22.20.5",
     "@types/react": "~19.2.0",
