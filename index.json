@@ -165,21 +165,21 @@
       },
       "repository": {
         "url": "https://github.com/ms903/paseo-kit",
-        "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59"
+        "commit": "94644ec7870c26a04cb6e42250c2e4ed78eb41ee"
       },
       "artifact": {
         "kind": "git",
         "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59",
+        "commit": "94644ec7870c26a04cb6e42250c2e4ed78eb41ee",
         "pluginPath": "plugins/host-monitor"
       },
       "media": [
-        "https://raw.githubusercontent.com/ms903/paseo-kit/aa194d45a89f81f5e4130c9864c0ddfe13007b59/plugins/host-monitor/assets/screenshot.png"
+        "https://raw.githubusercontent.com/ms903/paseo-kit/94644ec7870c26a04cb6e42250c2e4ed78eb41ee/plugins/host-monitor/assets/screenshot.png"
       ],
-      "submittedAt": "2026-12-01T16:49:24Z",
-      "reviewedAt": "2026-12-01T16:49:24Z",
-      "updatedAt": "2026-12-01T16:49:24Z",
-      "publishedAt": "2026-12-01T16:49:24Z"
+      "submittedAt": "2026-12-01T17:02:04Z",
+      "reviewedAt": "2026-12-01T17:02:04Z",
+      "updatedAt": "2026-12-01T17:02:04Z",
+      "publishedAt": "2026-12-01T17:02:04Z"
     },
     {
       "id": "ms903/media-studio",
@@ -220,21 +220,21 @@
       },
       "repository": {
         "url": "https://github.com/ms903/paseo-kit",
-        "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59"
+        "commit": "94644ec7870c26a04cb6e42250c2e4ed78eb41ee"
       },
       "artifact": {
         "kind": "git",
         "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59",
+        "commit": "94644ec7870c26a04cb6e42250c2e4ed78eb41ee",
         "pluginPath": "plugins/paseo-latex-companion"
       },
       "media": [],
-      "submittedAt": "2026-12-01T16:50:47Z",
-      "reviewedAt": "2026-12-01T16:50:47Z",
-      "updatedAt": "2026-12-01T16:50:47Z",
-      "publishedAt": "2026-12-01T16:50:47Z"
+      "submittedAt": "2026-12-01T17:02:02Z",
+      "reviewedAt": "2026-12-01T17:02:02Z",
+      "updatedAt": "2026-12-01T17:02:02Z",
+      "publishedAt": "2026-12-01T17:02:02Z"
     }
   ],
   "featured": [],
-  "generatedAt": "2026-12-01T16:50:47.000Z"
+  "generatedAt": "2026-12-01T17:02:04.000Z"
 }

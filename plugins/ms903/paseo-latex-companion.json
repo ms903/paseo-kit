@@ -10,18 +10,18 @@
   },
   "repository": {
     "url": "https://github.com/ms903/paseo-kit",
-    "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59"
+    "commit": "94644ec7870c26a04cb6e42250c2e4ed78eb41ee"
   },
   "artifact": {
     "kind": "git",
     "remote": "https://github.com/ms903/paseo-kit.git",
-    "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59",
+    "commit": "94644ec7870c26a04cb6e42250c2e4ed78eb41ee",
     "pluginPath": "plugins/paseo-latex-companion"
   },
   "media": [],
-  "submittedAt": "2026-12-01T16:50:47Z",
-  "reviewedAt": "2026-12-01T16:50:47Z",
-  "updatedAt": "2026-12-01T16:50:47Z",
-  "publishedAt": "2026-12-01T16:50:47Z",
-  "readme": "Render LaTeX inside Better Paseo web and desktop replies. Enable alongside the official Better Paseo plugin.\n\nVersion 1.1.1. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/aa194d45a89f81f5e4130c9864c0ddfe13007b59/plugins/paseo-latex-companion)"
+  "submittedAt": "2026-12-01T17:02:02Z",
+  "reviewedAt": "2026-12-01T17:02:02Z",
+  "updatedAt": "2026-12-01T17:02:02Z",
+  "publishedAt": "2026-12-01T17:02:02Z",
+  "readme": "Render LaTeX inside Better Paseo web and desktop replies. Enable alongside the official Better Paseo plugin.\n\nVersion 1.1.2. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/94644ec7870c26a04cb6e42250c2e4ed78eb41ee/plugins/paseo-latex-companion)"
 }
