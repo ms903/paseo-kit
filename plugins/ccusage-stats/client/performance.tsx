@@ -25,8 +25,8 @@ function reading(id: MetricId, p: Point, copy: Copy) {
   return outputRate(p.value, p.approximate === true || p.basis === "estimated" || p.basis === "clientEstimate", copy);
 }
 
-function Metrics({ values, baseline, theme, copy, requests }: {
-  values: Measures; baseline: Measures; theme: PluginTheme; copy: Copy; requests: boolean;
+function Metrics({ values, baseline, theme, copy, requests, dense }: {
+  values: Measures; baseline: Measures; theme: PluginTheme; copy: Copy; requests: boolean; dense: boolean;
 }) {
   const { t } = copy;
   const format = new Intl.NumberFormat(copy.locale, { maximumFractionDigits: 1 });
@@ -50,21 +50,21 @@ function Metrics({ values, baseline, theme, copy, requests }: {
       const footer = past ? [t("sinceBaseline", { value: reading(id, past, copy) }),
         t("samples", { value: String(past.samples) })].join(" · ") : undefined;
       return <KpiCard key={id} theme={theme} label={t(labels[id])} value={current ? reading(id, current, copy) : "—"}
-        badge={badge} footer={footer} />;
+        badge={badge} footer={footer} dense={dense} />;
     })}
   </View>;
 }
 
-function Roster({ hostId, agentId, theme, copy }: { hostId: string; agentId: string; theme: PluginTheme; copy: Copy }) {
+function Roster({ hostId, agentId, theme, copy, dense }: { hostId: string; agentId: string; theme: PluginTheme; copy: Copy; dense: boolean }) {
   const read = useRpc(rosterRpc);
   const [scope, setScope] = useState<"session" | "active">("session");
   const { t } = copy;
   const query = useQuery({ queryKey: ["usage-roster", hostId, agentId, scope], queryFn: () => read({ agentId, scope }), refetchInterval: 5000, retry: false });
   const muted = { color: theme.colors.foregroundMuted, fontSize: 12 };
-  return <View style={{ gap: 10 }}>
-    <Tabs<"session" | "active"> theme={theme} label={t("roster")} solid selected={scope} onSelect={setScope}
+  return <View style={{ gap: dense ? 6 : 10 }}>
+    <Tabs<"session" | "active"> theme={theme} label={t("roster")} solid dense={dense} selected={scope} onSelect={setScope}
       items={[{ key: "session", text: t("sessionTree") }, { key: "active", text: t("hostActive") }]} />
-    {query.data?.members.map(m => <View key={m.id} style={[cardSurface(theme), { padding: 13, gap: 7, marginLeft: m.parent ? 12 : 0 }]}>
+    {query.data?.members.map(m => <View key={m.id} style={[cardSurface(theme), { padding: dense ? 8 : 13, gap: dense ? 3 : 7, marginLeft: m.parent ? 12 : 0 }]}>
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <Icon name={m.parent ? "GitBranch" : "Bot"} size={14} color={theme.colors.foregroundMuted} />
@@ -74,7 +74,7 @@ function Roster({ hostId, agentId, theme, copy }: { hostId: string; agentId: str
       </View>
       <Text style={{ fontSize: 15, lineHeight: 21, color: theme.colors.foreground, fontWeight: "600" }}>{m.title}</Text>
       <Text style={muted}>{[m.model || m.provider, m.mode, m.effort, m.thinking && t("thinkingAt", { value: reading("thinking", m.thinking, copy) })].filter(Boolean).join(" · ")}</Text>
-      {m.request && <View style={{ borderTopWidth: 1, borderColor: theme.colors.border, paddingTop: 7 }}>
+      {m.request && <View style={{ borderTopWidth: 1, borderColor: theme.colors.border, paddingTop: dense ? 4 : 7 }}>
         <Text style={muted}>{[t("lastRequestMeta"), m.request.model, m.request.mode,
           m.request.thinking && t("thinkingAt", { value: reading("thinking", m.request.thinking, copy) })].filter(Boolean).join(" · ")}</Text>
       </View>}
@@ -85,9 +85,9 @@ function Roster({ hostId, agentId, theme, copy }: { hostId: string; agentId: str
 }
 
 type Section = "overview" | "agents" | "diagnostics";
-export function PerformancePanel({ theme, hostId, target, active, observed, saved, provider, basic, speed, speedNote, children }: {
+export function PerformancePanel({ theme, hostId, target, active, observed, saved, provider, basic, speed, speedNote, children, dense = false }: {
   theme: PluginTheme; hostId: string; target: PerformanceTarget; active: boolean; observed?: ObservedTurn | null;
-  saved?: SessionSpeedSample; provider?: string | null; speed?: string; speedNote?: string; children?: ReactNode;
+  saved?: SessionSpeedSample; provider?: string | null; speed?: string; speedNote?: string; children?: ReactNode; dense?: boolean;
   basic?: { turn: TurnPerformance | null; baseline: Measures; liveFirst?: { id: string; ms: number } };
 }) {
   const copy = useSpeedMessages();
@@ -122,28 +122,28 @@ export function PerformancePanel({ theme, hostId, target, active, observed, save
   const sample = requests ? native.data : turn;
   const baseline = (requests ? native.data?.baseline : latest?.baseline) ?? {};
   const hasComparison = metricIds.some(id => baseline[id] && baseline[id]?.basis === sample?.values[id]?.basis);
-  return <View style={{ gap: 14 }}>
-    <Tabs<Section> theme={theme} label={t("sessionUsage")} items={tabs} selected={section} onSelect={setSection} />
+  return <View style={{ gap: dense ? 7 : 14 }}>
+    <Tabs<Section> theme={theme} label={t("sessionUsage")} items={tabs} selected={section} onSelect={setSection} dense={dense} />
     {section === "overview" && <>
       <View style={cardGrid}>
-        <KpiCard theme={theme} testID="usage-first-token" icon="Timer" tone="blue" label={t("firstLatency")}
+        <KpiCard theme={theme} testID="usage-first-token" icon="Timer" tone="blue" label={t("firstLatency")} dense={dense}
           value={first != null ? formatDuration(first, copy) : waiting ? t("awaitingFirst") : "—"} note={streamFirst ? t("withReasoning") : undefined} />
-        <KpiCard theme={theme} valueID="usage-session-speed-rate" icon="Zap" tone="violet" label={t("speed")}
+        <KpiCard theme={theme} valueID="usage-session-speed-rate" icon="Zap" tone="violet" label={t("speed")} dense={dense}
           value={speed || "—"} note={speedNote} />
       </View>
       {children}
     </>}
-    {section === "agents" && "agentId" in target && <Roster agentId={target.agentId} hostId={hostId} theme={theme} copy={copy} />}
-    {details && <View style={{ gap: 12 }}>
+    {section === "agents" && "agentId" in target && <Roster agentId={target.agentId} hostId={hostId} theme={theme} copy={copy} dense={dense} />}
+    {details && <View style={{ gap: dense ? 7 : 12 }}>
       <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontSize: 17, fontWeight: "600" }}>{t("performance")}</Text>
-      {native.data && turn && <Tabs<"turn" | "requests"> theme={theme} label={t("measure")} solid selected={requests ? "requests" : "turn"} onSelect={setSource}
+      {native.data && turn && <Tabs<"turn" | "requests"> theme={theme} label={t("measure")} solid dense={dense} selected={requests ? "requests" : "turn"} onSelect={setSource}
         items={[{ key: "turn", text: t("turnTab") }, { key: "requests", text: t("requestsTab") }]} />}
       {sample && <View style={{ gap: 2 }}>
         <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>{sample.model || t(requests ? "requestsTab" : "turnTab")}</Text>
         <Text style={muted}>{[!turn && requests && t("requestsTab"), requests && native.data?.mode, new Date(sample.at).toLocaleString(copy.locale),
           requests && native.data && t("requestCount", { value: String(native.data.requests) })].filter(Boolean).join(" · ")}</Text>
       </View>}
-      {sample ? <Metrics values={sample.values} baseline={baseline} theme={theme} copy={copy} requests={requests} />
+      {sample ? <Metrics values={sample.values} baseline={baseline} theme={theme} copy={copy} requests={requests} dense={dense} />
         : <Text style={muted}>{t(q.isPending || native.isFetching ? "loading" : q.isError ? "diagnosticsError" : "noTurn")}</Text>}
       {sample && !hasComparison && <Text style={muted}>
         {t(!requests && q.data?.backfilling ? "backfilling" : "noComparison")}

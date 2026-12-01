@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Text, View } from "react-native";
+import { Text, View, type ViewStyle } from "react-native";
 import type { SessionSpeedSample } from "../shared/speed";
 import { formatPercent, formatTokens, shortSessionId } from "./format";
 import { formatRate } from "./speed-format";
@@ -59,20 +59,25 @@ export function observedMeasurement(turn: ObservedTurn | undefined | null): {
   };
 }
 
-function Metric({ label, value, theme }: { label: string; value: string; theme: PluginTheme }) {
+function Metric({ label, value, theme, style }: { label: string; value: string; theme: PluginTheme; style?: ViewStyle }) {
   return (
-    <View style={{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+    <View style={[{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }, style]}>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.body, flexShrink: 1 }}>{label}</Text>
       <Text style={{ color: theme.colors.foreground, fontSize: FONT.body, fontVariant: ["tabular-nums"], flexShrink: 1 }}>{value}</Text>
     </View>
   );
 }
 
-export function LiveTurnDetails({ turn, theme, copy }: { turn: ObservedTurn; theme: PluginTheme; copy: Copy }) {
+export function LiveTurnDetails({ turn, theme, copy, dense = false }: {
+  turn: ObservedTurn;
+  theme: PluginTheme;
+  copy: Copy;
+  dense?: boolean;
+}) {
   const { t } = copy;
   const { summary, state, team } = turn;
-  const lines: { label: string; value: string }[] = [];
-  const add = (key: Parameters<Copy["t"]>[0], value: string) => lines.push({ label: t(key), value });
+  const lines: { key: Parameters<Copy["t"]>[0]; value: string }[] = [];
+  const add = (key: Parameters<Copy["t"]>[0], value: string) => lines.push({ key, value });
   const timed = (key: Parameters<Copy["t"]>[0], value: number | null) => {
     if (positive(value)) add(key, formatDuration(value, copy));
   };
@@ -102,7 +107,14 @@ export function LiveTurnDetails({ turn, theme, copy }: { turn: ObservedTurn; the
   return (
     <View testID="usage-live-turn-details" style={{ gap: 6, borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: 8 }}>
       {summary.partial ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.caption }}>{t("partial")}</Text> : null}
-      {lines.map(({ label, value }) => <Metric key={label} label={label} value={value} theme={theme} />)}
+      {lines.length > 0 ? (
+        <View style={dense ? { flexDirection: "row", flexWrap: "wrap", columnGap: 16, rowGap: 4 } : { gap: 6 }}>
+          {lines.map(({ key, value }) => (
+            <Metric key={key} label={t(key)} value={value} theme={theme}
+              style={dense ? { flexBasis: key === "model" ? "100%" : 164, minWidth: "46%", maxWidth: "100%", flexGrow: 1, flexShrink: 1, rowGap: 1 } : undefined} />
+          ))}
+        </View>
+      ) : null}
       {team?.members.length ? (
         <View style={{ gap: 5, marginTop: 2 }}>
           <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{t("team")}</Text>

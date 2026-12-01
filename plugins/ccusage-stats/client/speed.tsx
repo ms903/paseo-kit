@@ -64,12 +64,15 @@ type SpeedPanelProps = {
   clock?: Intl.DateTimeFormat;
   readAgentComposer?: ReadAgentComposer;
   runtime?: TurnSpeedRuntime;
+  dense?: boolean;
+  usageSummary?: ReactNode;
+  tokenBreakdown?: ReactNode;
   children?: ReactNode;
 };
 
 export function SessionSpeed(props: SpeedPanelProps) {
   const settings = useSettings(CCUSAGE_SETTINGS);
-  if (settings.status !== "ready" || !settings.values.showSessionSpeed) return <>{props.children}</>;
+  if (settings.status !== "ready" || !settings.values.showSessionSpeed) return <>{props.usageSummary}{props.tokenBreakdown}{props.children}</>;
   if ("agentId" in props.target) {
     return <AgentSpeed key={`${props.hostId}:${props.target.agentId}`} {...props} agentId={props.target.agentId} windowSeconds={settings.values.speedWindowSeconds} />;
   }
@@ -84,7 +87,7 @@ function AgentSpeed({ agentId, readAgentComposer, runtime, ...props }: SpeedPane
   return <SessionSpeedContent {...props} observed={observed} provider={provider} agentRunning={status === null ? undefined : status === "running"} />;
 }
 
-function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agentRunning, observed, provider, children }: SpeedPanelProps & {
+function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agentRunning, observed, provider, dense = false, usageSummary, tokenBreakdown, children }: SpeedPanelProps & {
   windowSeconds: number;
   agentRunning?: boolean;
   observed?: ObservedTurn | null;
@@ -160,32 +163,33 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
   const muted: TextStyle = { fontSize: FONT.caption, color: theme.colors.foregroundMuted };
   const speedNote = pause ? t(pause) : main?.approximate ? t("estimated") : !main && active ? t("collecting") : undefined;
 
+  const turnDetails = liveDetails && <>
+    <SpeedExpander dense={dense} label={t("turnDetails")} expanded={detailsOpen} onChange={setDetailsOpen} theme={theme} testID="usage-session-speed-details" />
+    {detailsOpen && <LiveTurnDetails dense={dense} turn={liveDetails} copy={copy} theme={theme} />}
+  </>;
+
   return (
     <View testID="usage-session-speed" style={{ gap: 10 }}>
-      <PerformancePanel theme={theme} hostId={hostId} target={target} active={active} observed={observed}
+      <PerformancePanel theme={theme} hostId={hostId} target={target} active={active} observed={observed} dense={dense}
         saved={main} basic={diagnostics.data} provider={"provider" in target ? target.provider : provider}
         speed={main ? labelRate(main, copy) : undefined} speedNote={speedNote}>
+        {dense && <>{usageSummary}{turnDetails}{tokenBreakdown}</>}
         {main && <SpeedNote sample={main} copy={copy} clock={active ? undefined : clockFormat} style={muted} />}
         {!active && alternates?.map(sample => <SpeedRow key={sample.basis + ":" + sample.source} sample={sample} copy={copy} theme={theme} />)}
         {reference ? <Text style={muted}>
           {t("speedReference", { value: `${outputRate(reference.rate, false, copy)} · ${t(basisLabels[reference.basis])}` })}
         </Text> : null}
-        {observed?.trend.length ? <OutputTrend points={observed.trend} theme={theme} /> : null}
+        {observed?.trend.length ? <OutputTrend points={observed.trend} theme={theme} dense={dense} /> : null}
         {query.isError && (main || active) ? <Text style={muted}>{t(active || useObserved ? "historyError" : "error")}</Text> : null}
         {query.isError ? (
           <Pressable accessibilityRole="button" onPress={() => void query.refetch()} style={{ alignSelf: "flex-start", paddingVertical: 6 }}>
             <Text style={{ color: theme.colors.accent, fontSize: FONT.body }}>{t("retry")}</Text>
           </Pressable>
         ) : null}
-        {liveDetails ? (
-          <>
-            <SpeedExpander label={t("turnDetails")} expanded={detailsOpen} onChange={setDetailsOpen} theme={theme} testID="usage-session-speed-details" />
-            {detailsOpen ? <LiveTurnDetails turn={liveDetails} copy={copy} theme={theme} /> : null}
-          </>
-        ) : null}
+        {!dense && turnDetails}
         {history.length ? (
           <>
-            <SpeedExpander label={t("recentTurns")} expanded={expanded} onChange={setExpanded} theme={theme} testID="usage-session-speed-history" />
+            <SpeedExpander dense={dense} label={t("recentTurns")} expanded={expanded} onChange={setExpanded} theme={theme} testID="usage-session-speed-history" />
             {expanded ? history.map((turn) => (
               <View key={turn[0]!.turnId} style={{ borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: 6, gap: 3 }}>
                 <SpeedNote sample={turn[0]!} copy={copy} clock={clockFormat} style={muted} />
@@ -195,13 +199,15 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
             )) : null}
           </>
         ) : null}
+        {!dense && usageSummary}
         {children}
       </PerformancePanel>
     </View>
   );
 }
 
-const OutputTrend = memo(function OutputTrend({ points, theme }: {
+const OutputTrend = memo(function OutputTrend({ points, theme, dense }: {
+  dense: boolean;
   points: readonly (number | null)[];
   theme: PluginTheme;
 }) {
@@ -217,7 +223,7 @@ const OutputTrend = memo(function OutputTrend({ points, theme }: {
       <Text style={{ fontSize: FONT.caption, color: theme.colors.foregroundMuted }}>{label}</Text>
       <Text style={{ fontSize: FONT.caption, fontVariant: ["tabular-nums"], color: theme.colors.foregroundMuted }}>{scale}</Text>
     </View>
-    <View importantForAccessibility="no-hide-descendants" style={{ flexDirection: "row", alignItems: "flex-end", gap: 1, height: 30,
+    <View importantForAccessibility="no-hide-descendants" style={{ flexDirection: "row", alignItems: "flex-end", gap: 1, height: dense ? 18 : 30,
       backgroundColor: theme.colors.surface2, borderRadius: 4, overflow: "hidden" }}>
       {Array.from({ length: TREND_SECONDS }, (_, index) => {
         const point = points[index - start];
@@ -228,7 +234,8 @@ const OutputTrend = memo(function OutputTrend({ points, theme }: {
   </View>;
 });
 
-function SpeedExpander({ label, expanded, onChange, theme, testID }: {
+function SpeedExpander({ label, expanded, onChange, theme, testID, dense }: {
+  dense: boolean;
   label: string;
   expanded: boolean;
   onChange(expanded: boolean): void;
@@ -237,7 +244,7 @@ function SpeedExpander({ label, expanded, onChange, theme, testID }: {
 }) {
   return (
     <Pressable accessibilityRole="button" accessibilityState={{ expanded }} testID={testID} onPress={() => onChange(!expanded)}
-      style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6, minHeight: 36 }}>
+      style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6, minHeight: dense ? 26 : 36 }}>
       <Text style={{ flexShrink: 1, color: theme.colors.foreground, fontSize: FONT.body }}>{label}</Text>
       <Icon name={expanded ? "ChevronUp" : "ChevronDown"} size={14} color={theme.colors.foregroundMuted} />
     </Pressable>

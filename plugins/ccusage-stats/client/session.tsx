@@ -6,7 +6,7 @@ import type {
 import { Icon } from "@getpaseo/plugin/client/react-native";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { PARENT_AGENT_LABEL, sessionUsageRpc, type SessionMatch } from "../shared/usage";
 import type { ReadAgentComposer } from "./composer-focus";
 import { cacheHitRate, useSessionUsage } from "./data";
@@ -47,36 +47,43 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
   const muted = { fontSize: 12, color: theme.colors.foregroundMuted };
   const targetLabel = session ? agentLabel(session.agent) + " · " + shortSessionId(session.id) : undefined;
   const busy = refresh.isPending;
+  const dense = layout.platform === "web" && !layout.compact;
+  const inlineMetric: ViewStyle | undefined = dense
+    ? { flexDirection: "row", alignItems: "baseline", flexWrap: "wrap", columnGap: 5, rowGap: 0 }
+    : undefined;
 
   useEffect(() => {
     if (match) onUpdate(match);
   }, [match, onUpdate]);
 
   const stamp = (at: number) => new Date(at).toLocaleString(locale, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-  const overview = <>
-    {usage && <View style={[cardSurface(theme), { padding: 14, gap: 14 }]}>
+  const breakdown = usage && <Composition theme={theme} usage={usage} dense={dense} legend={[t("inputLabel"), t("outputLabel"), t("cacheWriteLabel"), t("cacheReadLabel")]} />;
+  const summary = <>
+    {usage && <View style={dense ? { paddingHorizontal: 3 } : [cardSurface(theme), { padding: 14, gap: 14 }]}>
       <View style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
-        <View style={{ gap: 4 }}>
+        <View style={[{ gap: 4 }, inlineMetric]}>
           <Text style={muted}>{t(session?.recorded ? "recorded" : "totalUsage")}</Text>
-          <Text style={{ color: theme.colors.foreground, fontSize: 24, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{formatTokens(usage.totalTokens)}</Text>
+          <Text style={{ color: theme.colors.foreground, fontSize: dense ? 18 : 24, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{formatTokens(usage.totalTokens)}</Text>
         </View>
-        {usage.cost !== null && <View style={{ gap: 4, alignItems: "flex-end" }}>
+        {usage.cost !== null && <View style={[{ gap: 4, alignItems: "flex-end" }, inlineMetric]}>
           <Text style={muted}>{t("costLabel")}</Text>
-          <Text style={{ color: theme.colors.foreground, fontSize: 18, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{formatCost(usage.cost)}</Text>
+          <Text style={{ color: theme.colors.foreground, fontSize: dense ? 16 : 18, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{formatCost(usage.cost)}</Text>
         </View>}
       </View>
-      <Composition theme={theme} usage={usage} legend={[t("inputLabel"), t("outputLabel"), t("cacheWriteLabel"), t("cacheReadLabel")]} />
+      {!dense && breakdown}
     </View>}
-    {(cacheHit !== null || used !== undefined || limit !== undefined) && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12, paddingHorizontal: 3 }}>
-      {cacheHit !== null && <View style={{ flexGrow: 1, gap: 3 }}>
+    {(cacheHit !== null || used !== undefined || limit !== undefined) && <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 12, rowGap: dense ? 2 : 12, paddingHorizontal: 3 }}>
+      {cacheHit !== null && <View style={[{ flexGrow: 1, gap: 3 }, inlineMetric]}>
         <Text style={muted}>{t("cacheLabel")}</Text>
-        <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>{formatPercent(cacheHit)}</Text>
+        <Text style={{ color: theme.colors.foreground, fontSize: dense ? 13 : 14, fontWeight: "600" }}>{formatPercent(cacheHit)}</Text>
       </View>}
-      {(used !== undefined || limit !== undefined) && <View style={{ flexGrow: 1, gap: 3 }}>
+      {(used !== undefined || limit !== undefined) && <View style={[{ flexGrow: 1, gap: 3 }, inlineMetric]}>
         <Text style={muted}>{t("context")}</Text>
-        <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>{context}{occupied === undefined ? "" : " · " + formatPercent(occupied)}</Text>
+        <Text style={{ color: theme.colors.foreground, fontSize: dense ? 13 : 14, fontWeight: "600" }}>{context}{occupied === undefined ? "" : " · " + formatPercent(occupied)}</Text>
       </View>}
     </View>}
+  </>;
+  const additional = <>
     {session?.models.length ? <ModelRows theme={theme} models={session.models} /> : null}
     {!usage && !refresh.isError && !query.isError && <Text style={muted}>{t(query.isPending ? "loadingUsage" : match?.status === "unknown" ? "noSession" : "emptyUsage")}</Text>}
     {(refresh.isError || (query.isError && !data)) && <Text accessibilityLiveRegion="polite" style={{ ...muted, color: theme.colors.statusWarning }}>{t("refreshFailed")}</Text>}
@@ -86,9 +93,10 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
     </View>}
   </>;
   return (
-    <View style={{ gap: 8, padding: layout.compact ? 4 : 0, minWidth: layout.compact ? 0 : 260 }}>
+    <View style={{ gap: dense ? 4 : 8, padding: layout.compact ? 4 : 0, minWidth: dense || layout.compact ? 0 : 260,
+      width: dense ? 390 : undefined, maxWidth: dense ? "100%" : undefined }}>
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <Text accessibilityRole="header" style={{ flexShrink: 1, fontSize: 19, fontWeight: "600", letterSpacing: -0.4, color: theme.colors.foreground }}>
+        <Text accessibilityRole="header" style={{ flexShrink: 1, fontSize: dense ? 16 : 19, fontWeight: "600", letterSpacing: -0.4, color: theme.colors.foreground }}>
           {t(!session && usage ? "latestRequest" : "sessionUsage")}
         </Text>
         <Pressable accessibilityRole="button" accessibilityLabel={t("sessionRefresh")} accessibilityState={{ busy, disabled: busy || !agentId }}
@@ -97,13 +105,15 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
             void queryClient.invalidateQueries({ queryKey: ["usage-diagnostics", host.id, "agent", agentId] });
             void queryClient.invalidateQueries({ queryKey: ["usage-agy-request-metrics", host.id, "agent", agentId] });
             refresh.mutate();
-          }} style={({ pressed }) => ({ alignItems: "center", justifyContent: "center", minWidth: 42, minHeight: 42,
+          }} style={({ pressed }) => ({ alignItems: "center", justifyContent: "center", minWidth: dense ? 30 : 42, minHeight: dense ? 30 : 42,
             borderRadius: 8, opacity: busy ? 0.5 : 1, backgroundColor: pressed ? theme.colors.surface2 : undefined })}>
           <Icon name="RefreshCw" size={16} color={theme.colors.foregroundMuted} />
         </Pressable>
       </View>
       {agentId ? <SessionSpeed key={host.id + ":" + agentId} theme={theme} hostId={host.id}
-        target={{ agentId }} readAgentComposer={readAgentComposer} runtime={turnSpeed}>{overview}</SessionSpeed> : overview}
+        target={{ agentId }} readAgentComposer={readAgentComposer} runtime={turnSpeed} dense={dense} usageSummary={summary} tokenBreakdown={dense ? breakdown : undefined}>
+        {additional}
+      </SessionSpeed> : <>{summary}{dense && breakdown}{additional}</>}
     </View>
   );
 }
