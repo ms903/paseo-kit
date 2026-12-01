@@ -1,6 +1,8 @@
 # Antigravity 工作台 · Antigravity Workbench
 
-在 Paseo 里选账号、检查套餐额度、回答交互式提问和管理 Orchestrator。需要 Ubuntu daemon 和 Paseo 0.18.1 或更新版本。
+在 Paseo 里选账号、检查套餐额度、查看任务和管理 Orchestrator。需要 Ubuntu daemon 和 Paseo 0.18.1 或更新版本。
+
+Paseo 客户端和 daemon 均为 **0.18.2 或更新版本**时，AGY 通过 ACP `elicitation/create` 发出的表单由原生提问卡处理。它把选择直接返回给等待中的 AGY 请求。旧记录里的文字回复仍可在会话中阅读。[Paseo 0.18.2 发布说明](https://github.com/getpaseo/paseo/releases/tag/v0.18.2)
 
 | 位置 | 功能 |
 |---|---|
@@ -9,7 +11,7 @@
 | 已有会话输入框 → 账号 | 立即切换空闲会话，或在下次打开时切换。也可用 `/account [名称或编号]` |
 | 原生使用情况 | 按 daemon 显示系统登录和附加账号。读取套餐、各模型池的余额、重置时间和更新时间 |
 | 设置中的侧栏开关 | 打开带刷新和默认账号选择的快捷额度弹层。默认隐藏，命令面板和输入框旁的入口仍可使用 |
-| 时间线和输入框旁 | `ask_question` 的单选、多选、自定义回复和跳过。任务清单与 `schedule`、`run_workflow`、`send_message` 摘要 |
+| 时间线和输入框旁 | 任务清单与 `schedule`、`run_workflow`、`send_message` 摘要 |
 | Orchestrator | 从账号页或 Orchestrator 会话的输入区设置 Planner 和 Executor。支持全局值、账号覆盖、均衡或最高质量预设，以及 `/orchestrator` 命令 |
 | 会话产物 | 查看当前会话和已关联子 Agent 的 Markdown、文本、图片，筛选归属，复制正文或路径，将产物作为附件加入输入框 |
 

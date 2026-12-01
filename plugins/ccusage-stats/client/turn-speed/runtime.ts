@@ -125,8 +125,10 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
         durationMs: basis === "decode" && summary.decodeMs > 0 ? summary.decodeMs : undefined,
       });
     }
-    if (!samples.length) return;
-    const payload = { agentId, samples };
+    const cacheReported = store.state.usageCached !== null && summary.promptTokens > 0;
+    if (!samples.length && summary.prefillMs === null && !cacheReported) return;
+    const payload = { agentId, samples, observation: { turnId, firstMs: summary.prefillMs ?? undefined,
+      prompt: cacheReported ? summary.promptTokens : undefined, cached: cacheReported ? summary.cachedTokens : undefined } };
     // The daemon's completed-turn hook can run just after the client receives its terminal event.
     void client.rpc(recordSessionSpeedRpc, payload).then(result => {
       if (result.recorded || disposed) return;

@@ -1,3 +1,4 @@
+import { agyRequestPerformance, latestRequestMeta } from "./performance";
 import { summarizeAntigravity } from "./agy-analysis";
 import type { AgyFilters, AgyRates } from "../shared/agy-analysis";
 import { randomUUID } from "node:crypto";
@@ -188,6 +189,8 @@ interface Snapshot {
 }
 
 export interface ReportCache {
+  agyRoster(): { requests: ReturnType<typeof latestRequestMeta>; activities: ReturnType<ReturnType<typeof createAntigravityReport>["activities"]> };
+  agyPerformance(session: string): Promise<ReturnType<typeof agyRequestPerformance>>;
   read(refresh?: boolean): Promise<ReportResponse>;
   read(refresh: boolean | undefined, knownRevision: string | undefined): Promise<UsageRead>;
   updatePrices(): Promise<ReportResponse>;
@@ -424,6 +427,23 @@ export function createReportCache(scan = runCcusage, cacheDirectory?: string, ra
     return { status: "loading", progress };
   }
 
+  let requestMetadata: ReturnType<typeof latestRequestMeta> = new Map();
+  let workerActivities: ReturnType<typeof readAntigravity.activities> = new Map();
+  let perfObservations: { until: number; result: ReturnType<typeof readAntigravity.observations> } | undefined;
+  function observations() {
+    if (!perfObservations || perfObservations.until <= Date.now()) {
+      const budget = pricingDeadline(signal, 55_000);
+      const result = priceCatalog.read().then(prices => readAntigravity.observations(timezone, budget, prices));
+      perfObservations = { until: Date.now() + 15_000, result };
+      void result.then(rows => {
+        if (perfObservations?.result === result) {
+          requestMetadata = latestRequestMeta(rows, Date.now());
+          workerActivities = readAntigravity.activities();
+        }
+      }).catch(() => { /* The next refresh retries after the cache interval. */ });
+    }
+    return perfObservations.result;
+  }
   return {
     read,
     updatePrices() {
@@ -437,6 +457,13 @@ export function createReportCache(scan = runCcusage, cacheDirectory?: string, ra
     async sessions(refreshReport) {
       await current(refreshReport);
       return snapshot?.sessions ?? [];
+    },
+    agyRoster() {
+      void observations().catch(() => {});
+      return { requests: requestMetadata, activities: workerActivities };
+    },
+    async agyPerformance(session: string) {
+      return agyRequestPerformance(await observations(), session, Date.now());
     },
     async antigravityAnalysis(filters: AgyFilters, agents: ReadonlyMap<string, { id: string; title: string | null }>) {
       const budget = pricingDeadline(signal, 55_000);

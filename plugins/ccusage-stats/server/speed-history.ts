@@ -16,7 +16,9 @@ const PAGE_LIMIT = 100;
 const MAX_PAGES = 4;
 const MAX_TURNS = 12;
 
-function durationMs(value?: string): number | undefined {
+export function durationMs(value?: string): number | undefined {
+  const millis = /^(\d+(?:\.\d+)?)\s*ms$/.exec(value ?? "");
+  if (millis) return Number(millis[1]);
   const seconds = /^(\d+(?:\.\d+)?)s$/.exec(value ?? "");
   if (seconds) return Number(seconds[1]) * 1_000;
   const minutes = /^(\d+)m (\d+)s$/.exec(value ?? "");

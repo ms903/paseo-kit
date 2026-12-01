@@ -10,7 +10,7 @@ import { Orchestrator } from "../plugins/antigravity-accounts/server/orchestrato
 import { Profiles } from "../plugins/antigravity-accounts/server/profiles";
 import { quotaSource } from "../plugins/antigravity-accounts/server/quota";
 import { pickAccount } from "../plugins/antigravity-accounts/server/routing";
-import { answerText, compactTool, questionAnswers, questionOf, resolveQuestionOutput } from "../plugins/antigravity-accounts/shared/tools";
+import { compactTool } from "../plugins/antigravity-accounts/shared/tools";
 import { account, ACCOUNT, LAUNCH_HOME, LEGACY_RUNTIME, PENDING, SYSTEM } from "../plugins/antigravity-accounts/shared/accounts";
 import { defaultRouting } from "../plugins/antigravity-accounts/shared/routing";
 
@@ -75,42 +75,12 @@ test("keeps a queued account separate from the effective migrated binding", () =
   }), { effective: "a12345678", next: "a02468ace" });
 });
 
-test("adapts AGY questions and task states without taking over a different tool's input", () => {
-  const item = {
-    name: "ask_question", callId: "question-1", status: "running", detail: { type: "unknown", input: {
-      questions: JSON.stringify([
-        { question: "Transport?", options: ["[Recommended] Local", "Remote"] },
-        { question: "Which parts?", options: ["Cache", "Tracking"], is_multi_select: true },
-      ]),
-    } },
-  };
-  const card = questionOf(item);
-  assert.ok(card);
-  assert.equal(answerText(questionAnswers(card.questions, [[0], [0, 1]], ["", "Layout"])), "1. Local\n2. Cache; Tracking; Layout");
-  assert.equal(questionOf({ ...item, detail: { type: "unknown", input: {
-    questions: [{ question: "Other provider", header: "Category", options: [{ label: "Option" }] }],
-  } } }), null);
+test("leaves ACP questions to Paseo and still adapts AGY task lists", () => {
+  assert.equal(compactTool({ name: "ask_question", callId: "question", status: "running",
+    detail: { type: "unknown", input: { questions: [{ question: "Choose", options: ["A", "B"] }] } } }), null);
   const task = compactTool({ name: "update_steps", callId: "steps", status: "completed", detail: { type: "unknown",
     input: { steps: [{ title: "Done", status: "done" }] } } });
   assert.deepEqual(task?.steps, [{ title: "Done", status: "done" }]);
-});
-
-test("pairs each saved AGY answer with its question and unwraps repeated chat replies", () => {
-  const questions = [
-    { question: "Output format?", options: ["[Recommended] Markdown", "Plain text"], multi: false },
-    { question: "Which sections?", options: ["Overview", "Results"], multi: true },
-  ];
-  assert.deepEqual(resolveQuestionOutput(questions, "A1: 1\nA2: 1, 2"), {
-    state: "answered", answers: ["Markdown", "Overview; Results"],
-  });
-  const numbered = "1. Markdown\n2. Overview; Results\nInclude the charts.";
-  const perQuestion = { state: "answered", answers: ["Markdown", "Overview; Results\nInclude the charts."] };
-  assert.deepEqual(resolveQuestionOutput(questions, numbered), perQuestion);
-  assert.deepEqual(resolveQuestionOutput(questions, `A1: ${numbered}\nA2: ${numbered}`), perQuestion);
-  assert.deepEqual(resolveQuestionOutput(questions, "A1: User Skipped\nA2: User Skipped"), { state: "skipped" });
-  assert.deepEqual(resolveQuestionOutput(questions, "One common reply"), {
-    state: "answered", answers: [], fallback: "One common reply",
-  });
 });
 
 test("Orchestrator presets pick only installed model variants", async () => {

@@ -70,18 +70,62 @@ function generationTimestamp(data, idx, event, step) {
   }
   return stepTimestamp(step.get(idx)?.metadata);
 }
+// Planner metadata fields follow agent-speed's documented AGY SQLite format (MIT).
+function millis(metadata, n) {
+  const stamp = field(metadata, n), seconds = timestamp(stamp);
+  return seconds ? seconds * 1000 + Math.min(count(stamp, 2), 999999999) / 1e6 : 0;
+}
+function plannerStats(record) {
+  if (record?.step_type !== 15 || [1, 2, 6, 7, 8, 9, 11, 12].includes(record.status)) return null;
+  const metadata = record.metadata, usage = field(metadata, 9);
+  const thinking = count(usage, 9), output = count(usage, 3) || thinking + count(usage, 10);
+  if (thinking > 1e7 || output > 1e7) return null;
+  const start = millis(metadata, 1), end = millis(metadata, 7) || millis(metadata, 22) || millis(metadata, 8);
+  const ms = start && end > start && end - start < 86400000 ? end - start : 0;
+  return { tokens: Math.min(thinking, output), ms, tier: text(usage, 13).slice(0, 80), end };
+}
+// The AGY trajectory links a provider-private worker even before it generates a billable request.
+function workerActivity(db) {
+  try {
+    const trajectory = db.prepare("SELECT CASE WHEN length(data)<=1048576 THEN data END AS data FROM trajectory_metadata_blob LIMIT 1").get();
+    const parent = text(trajectory?.data, 5).toLowerCase();
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(parent)) return;
+    const last = db.prepare("SELECT idx,step_type,status,CASE WHEN length(metadata)<=1048576 THEN metadata END AS metadata FROM steps ORDER BY idx DESC LIMIT 1").get();
+    if (!last) return;
+    let ended = false, model = "";
+    try {
+      const executor = db.prepare("SELECT CASE WHEN length(data)<=1048576 THEN data END AS data FROM executor_metadata ORDER BY idx DESC LIMIT 1").get()?.data;
+      ended = count(executor, 1) !== 0 && count(executor, 3) >= last.idx;
+      model = text(field(field(executor, 10), 1), 28).slice(0, 160);
+    } catch {}
+    const open = [1, 2, 8, 9, 11].includes(last.status);
+    let phase = "idle";
+    if (!ended && ![6, 7, 12].includes(last.status)) {
+      if (last.step_type === 15) phase = open ? "generating" : "idle";
+      else if (last.step_type === 14) phase = "generating";
+      else phase = open ? "tool" : last.status === 3 ? "generating" : "idle";
+    }
+    const at = Math.max(...[1, 6, 7, 8, 22, 32].map(n => millis(last.metadata, n)));
+    return { parent, phase, at, model };
+  } catch { return; }
+}
 const results = [];
 for (const file of files) {
   let db;
   try {
     db = new DatabaseSync(file, { readOnly: true });
     db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000; BEGIN DEFERRED;');
+    const activity = workerActivity(db);
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gen_metadata'").get()) {
-      results.push({ file, buckets: [], lastActivity: 0 });
+      results.push({ file, buckets: [], lastActivity: 0, activity });
       continue;
     }
     const hasSteps = db.prepare("SELECT 1 FROM pragma_table_info('steps') WHERE name='metadata'").get();
     const step = hasSteps ? db.prepare('SELECT CASE WHEN length(metadata)<=1048576 THEN metadata END AS metadata FROM steps WHERE idx=?') : null;
+    const columns = hasSteps ? db.prepare("SELECT name FROM pragma_table_info('steps')").all().map(x => x.name) : [];
+    const planner = columns.includes('step_type') && columns.includes('status') ?
+      db.prepare('SELECT step_type,status,CASE WHEN length(metadata)<=1048576 THEN metadata END AS metadata FROM steps WHERE idx=?') : null;
+    const seenSteps = new Set();
     const query = db.prepare('SELECT idx, CASE WHEN length(data)<=1048576 THEN data END AS data FROM gen_metadata WHERE data IS NOT NULL ORDER BY idx');
     const buckets = new Map();
     let lastActivity = 0;
@@ -106,18 +150,28 @@ for (const file of files) {
         const hour = Math.floor(at / 3600000) * 3600000;
         const key = JSON.stringify([day, priceDay, modelId, label, contextSize, hour]);
         const bucket = buckets.get(key) || { day, priceDay, modelId, label, contextSize, hour, first: at, last: at, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
-          requests: 0, decodeSeconds: 0, decodedTokens: 0, firstSeconds: 0, firstSamples: 0 };
+          requests: 0, thinkingTokens: 0, thinkingMs: 0, thinkingSamples: 0, tier: '', tierAt: 0, decodeSamples: 0, decodeSeconds: 0, decodedTokens: 0, firstSeconds: 0, firstSamples: 0 };
         bucket.inputTokens += inputTokens; bucket.outputTokens += outputTokens; bucket.cacheReadTokens += cacheReadTokens;
         const firstToken = duration(field(event, 11)), decode = duration(field(event, 12));
         bucket.requests++;
         bucket.first = Math.min(bucket.first, at);
         bucket.last = Math.max(bucket.last, at);
         if (firstToken) { bucket.firstSamples++; bucket.firstSeconds += firstToken; }
-        if (decode && outputTokens) { bucket.decodedTokens += outputTokens; bucket.decodeSeconds += decode; }
+        if (decode && outputTokens) { bucket.decodeSamples++; bucket.decodedTokens += outputTokens; bucket.decodeSeconds += decode; }
+        if (planner) for (const idx of stepIndices(row.data)) {
+          if (seenSteps.has(idx)) continue;
+          const stat = plannerStats(planner.get(idx));
+          if (!stat) continue;
+          seenSteps.add(idx);
+          if (stat.tokens > 0 && stat.ms > 0) {
+            bucket.thinkingTokens += stat.tokens; bucket.thinkingMs += stat.ms; bucket.thinkingSamples++;
+          }
+          if (stat.tier && stat.end >= bucket.tierAt) { bucket.tier = stat.tier; bucket.tierAt = stat.end; }
+        }
         buckets.set(key, bucket); lastActivity = Math.max(lastActivity, seconds * 1000);
       } catch {}
     }
-    results.push({ file, buckets: [...buckets.values()], lastActivity });
+    results.push({ file, buckets: [...buckets.values()], lastActivity, activity });
   } catch (error) {
     results.push({ file, error: error.message });
   } finally { db?.close(); }

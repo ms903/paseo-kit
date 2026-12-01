@@ -1,0 +1,260 @@
+import { createHash } from "node:crypto";
+import { hostname } from "node:os";
+import { observeTurn, type TurnObservation } from "./turn-observation";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import type { RpcInput } from "@getpaseo/plugin";
+import type { recordSessionSpeedRpc } from "../shared/speed";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import { metricIds, type Measures, type MetricId, type PerformanceTarget, type Point, type TurnPerformance } from "../shared/performance";
+import { paseoHome } from "./ccusage";
+import { dayMs, diagnoseTurn, point, utcDay, type Page, type Row } from "./performance";
+import { findAgent, indexedSession } from "./session-speed";
+import { speedSession, type SpeedSession } from "./speed-history";
+
+type Paseo = PluginHandlerContext["paseo"];
+type Handle = ReturnType<Paseo["agents"]["ref"]>;
+type DbRow = { turn: string; at: number; model: string | null; metrics: string };
+const empty = () => ({ turn: null, baseline: {} as Measures });
+export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusage-stats"), now = Date.now) {
+  let opened: Promise<DatabaseSync> | undefined;
+  let lastPruned = -1, closed = false;
+  function open() {
+    if (closed) throw new Error("Performance history has closed.");
+    opened ??= import("node:sqlite").then(({ DatabaseSync }) => {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const db = new DatabaseSync(join(dir, "performance-" + createHash("sha256").update(hostname()).digest("hex").slice(0, 16) + "-v1.sqlite"));
+      db.exec(`PRAGMA busy_timeout=2000;
+        CREATE TABLE IF NOT EXISTS turns(provider TEXT NOT NULL, session TEXT NOT NULL, turn TEXT NOT NULL,
+          at INTEGER NOT NULL, model TEXT, metrics TEXT NOT NULL, PRIMARY KEY(provider,session,turn));
+        CREATE INDEX IF NOT EXISTS model_days ON turns(provider,model,at);
+        CREATE INDEX IF NOT EXISTS latest_session ON turns(provider,session,at DESC);`);
+      return db;
+    }).catch(error => { opened = undefined; throw error; });
+    return opened;
+  }
+  async function save(target: SpeedSession, sample: TurnPerformance) {
+    const day = utcDay(now());
+    if (sample.at < day - 45 * dayMs || sample.at > now() + 60_000 || !Object.keys(sample.values).length) return;
+    const db = await open();
+    if (lastPruned !== day) {
+      db.prepare("DELETE FROM turns WHERE at < ?").run(day - 45 * dayMs);
+      lastPruned = day;
+    }
+    // The first full observation wins ties. Provider measurements supersede estimates,
+    // irrespective of whether the phone, desktop or completion hook arrives first.
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const old = db.prepare("SELECT metrics FROM turns WHERE provider=? AND session=? AND turn=?")
+        .get(target.provider,target.sessionId,sample.id);
+      const values: Measures = old ? JSON.parse(String(old.metrics)) : {};
+      const rank = (p: Point) => ({ provider: 6, response: 6, "model-time": 6, "whole-turn": 5, decode: 5, requests: 5,
+        countedCache: 5, reportedCache: 4, clientStream: 4, observed: 3, clientEstimate: 2, estimated: 1 })[p.basis];
+      for (const id of metricIds) {
+        const next = sample.values[id], previous = values[id];
+        if (next && (!previous || rank(next) > rank(previous))) values[id] = next;
+      }
+      db.prepare(`INSERT INTO turns VALUES(?,?,?,?,?,?) ON CONFLICT(provider,session,turn)
+        DO UPDATE SET model=coalesce(excluded.model,turns.model),metrics=excluded.metrics`)
+        .run(target.provider, target.sessionId, sample.id, Math.trunc(sample.at), sample.model, JSON.stringify(values));
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  async function read(target: SpeedSession) {
+    const db = await open();
+    const row = db.prepare("SELECT turn,at,model,metrics FROM turns WHERE provider=? AND session=? ORDER BY at DESC LIMIT 1")
+      .get(target.provider, target.sessionId) as DbRow | undefined;
+    if (!row) return empty();
+    const turn: TurnPerformance = { id: row.turn, at: row.at, model: row.model, values: JSON.parse(row.metrics) };
+    const baseline: Measures = {};
+    if (row.model) {
+      const end = utcDay(now());
+      const rows = db.prepare(`SELECT j.key AS metric, json_extract(j.value,'$.basis') AS basis,
+        1.0 * SUM(json_extract(j.value,'$.value') * json_extract(j.value,'$.weight')) / SUM(json_extract(j.value,'$.weight')) AS value,
+        MAX(json_extract(j.value,'$.approximate')) AS approximate, SUM(json_extract(j.value,'$.weight')) AS weight, SUM(json_extract(j.value,'$.samples')) AS samples
+        FROM turns, json_each(turns.metrics) j WHERE provider=? AND model=? AND at>=? AND at<?
+          AND NOT (session=? AND turn=?) GROUP BY j.key,basis`).all(target.provider, row.model, end - 14 * dayMs, end, target.sessionId, row.turn);
+      for (const r of rows) {
+        const id = r.metric as MetricId;
+        if (metricIds.includes(id) && turn.values[id]?.basis === r.basis) baseline[id] = {
+          value: Number(r.value), weight: Number(r.weight), samples: Number(r.samples), basis: r.basis as Point["basis"], ...(r.approximate ? { approximate: true } : {}),
+        };
+      }
+    }
+    return { turn, baseline };
+  }
+  return { save, read, async close() { closed = true; const previous = opened; opened = undefined; (await previous)?.close(); } };
+}
+
+async function turnRows(ref: Handle, id: string, expected?: SpeedSession) {
+  let cursor: Page["startCursor"] = null, epoch: string | undefined;
+  const rows: Row[] = [];
+  for (let page = 0; page < 6; page++) {
+    const result: Page = await ref.timeline.refetch({ projection: "canonical", direction: cursor ? "before" : "tail",
+      ...(cursor ? { cursor } : {}), limit: 128 });
+    const target = speedSession(result.agent);
+    if (expected && (target?.provider !== expected.provider || target.sessionId !== expected.sessionId)) return { rows: [], complete: false, epoch: null };
+    if (epoch !== undefined && (epoch !== result.epoch || result.reset || result.staleCursor || result.gap)) return { rows: [], complete: false, epoch: null };
+    epoch = result.epoch;
+    const matching = result.entries.filter(row => row.turnId === id);
+    rows.unshift(...matching);
+    const first = result.entries.findIndex(row => row.turnId === id);
+    if (!result.hasOlder || first > 0 || matching.some(r => r.item.type === "user_message") ||
+      (!matching.length && rows.length)) return { rows, complete: true, epoch };
+    if (!result.startCursor || cursor?.seq === result.startCursor.seq) break;
+    cursor = result.startCursor;
+  }
+  return { rows, complete: false, epoch };
+}
+
+export async function performanceTarget(paseo: Paseo, input: PerformanceTarget) {
+  if ("agentId" in input) return speedSession((await paseo.agents.ref(input.agentId).refresh())?.agent);
+  return indexedSession(input.provider, input.sessionId);
+}
+
+export function createSessionDiagnostics(history = createPerformanceHistory()) {
+  const starts = new Map<string, TurnObservation>();
+  const jobs = new Set<Promise<void>>();
+  let epoch = 0;
+  function begin(paseo: Paseo, agentId: string, id: string | null) {
+    if (!id || starts.get(agentId)?.id === id) return;
+    starts.get(agentId)?.stop();
+    if (starts.size >= 2048) {
+      const oldest = starts.keys().next().value!;
+      starts.get(oldest)?.stop(); starts.delete(oldest);
+    }
+    starts.set(agentId, observeTurn(paseo.agents.ref(agentId), id, Date.now()));
+  }
+  async function capture(ref: Handle, id: string, live: boolean, observation?: TurnObservation, expected?: SpeedSession) {
+    const generation = epoch;
+    const [tail, canonical] = await Promise.all([
+      ref.timeline.refetch({ direction: "tail", limit: 32 }), turnRows(ref, id, expected),
+    ]);
+    const target = speedSession(tail.agent);
+    if (!target || generation !== epoch || canonical.epoch !== tail.epoch ||
+        expected && (target.provider !== expected.provider || target.sessionId !== expected.sessionId)) return;
+    const rows = canonical.rows;
+    const footer = tail.entries.find(r => r.turnId === id && r.turnMetrics?.length);
+    const at = Date.parse(rows.at(-1)?.timestamp ?? footer?.timestamp ?? "");
+    if (!Number.isFinite(at)) return;
+    const prompt = rows.find(row => row.item.type === "user_message");
+    const promptAt = prompt && Date.parse(prompt.timestamp);
+    const turn = diagnoseTurn(rows, footer, { id, at, start: observation?.start ?? promptAt, complete: canonical.complete,
+      model: live ? tail.agent?.runtimeInfo?.model ?? tail.agent?.model : null });
+    if (observation) {
+      const streamed = observation.measures(rows, canonical.complete);
+      for (const key of metricIds) {
+        const v = streamed[key], prev = turn.values[key];
+        if (v && (!prev || prev.basis === "observed" || prev.basis === "estimated")) turn.values[key] = v;
+      }
+    }
+    if (generation === epoch) await history.save(target, turn);
+    return turn;
+  }
+  function end(paseo: Paseo, agentId: string, id: string | null) {
+    const start = starts.get(agentId);
+    if (start?.id === id) { start.stop(); starts.delete(agentId); }
+    if (!id) return;
+    const job = capture(paseo.agents.ref(agentId), id, true, start?.id === id ? start : undefined).then(() => {});
+    jobs.add(job);
+    void job.catch(() => {}).finally(() => jobs.delete(job));
+  }
+  const scans = new Map<string, { running: boolean; until: number }>();
+  async function backfill(paseo: Paseo, provider: string, generation: number) {
+    const since = utcDay(Date.now()) - 14 * dayMs;
+    const deadline = Date.now() + 45_000;
+    const live = () => epoch === generation && Date.now() < deadline;
+    let cursor: string | undefined;
+    for (let page = 0; page < 8 && live(); page++) {
+      const agents = await paseo.agents.list({ filter: { includeArchived: true, includeBackground: true },
+        sort: [{ key: "updated_at", direction: "desc" }], page: { limit: 64, cursor }, timeout: 3000 });
+      for (const { agent } of agents.entries) {
+        if (!live() || Date.parse(agent.updatedAt) < since) return;
+        const expected = speedSession(agent);
+        if (!expected || expected.provider !== provider) continue;
+        const ref = paseo.agents.ref(agent.id);
+        let before: Page["startCursor"] = null, epochSeen: string | undefined;
+        for (let n = 0; n < 4 && live(); n++) {
+          const tail: Page = await ref.timeline.refetch({ direction: before ? "before" : "tail",
+            ...(before ? { cursor: before } : {}), limit: 96 });
+          const actual = speedSession(tail.agent);
+          if (actual?.provider !== provider || actual.sessionId !== expected.sessionId || tail.gap || tail.staleCursor ||
+            epochSeen && tail.epoch !== epochSeen) break;
+          epochSeen = tail.epoch;
+          for (const row of tail.entries) {
+            if (!live()) return;
+            const at = Date.parse(row.timestamp);
+            if (at < since || !row.turnId || !row.turnMetrics?.some(m => m.label === "Model" && m.value)) continue;
+            const sample = diagnoseTurn([], row, { id: row.turnId, at, complete: false });
+            await history.save(expected, sample);
+          }
+          if (!tail.hasOlder || !tail.startCursor || before?.seq === tail.startCursor.seq ||
+            Date.parse(tail.entries[0]?.timestamp ?? "") < since) break;
+          before = tail.startCursor;
+        }
+      }
+      if (!agents.pageInfo.nextCursor || cursor === agents.pageInfo.nextCursor) break;
+      cursor = agents.pageInfo.nextCursor;
+    }
+  }
+  function startScan(paseo: Paseo, provider: string) {
+    const prev = scans.get(provider);
+    if (prev && (prev.running || prev.until > Date.now())) return prev.running;
+    const state = { running: true, until: Date.now() + 6 * 3600_000 };
+    scans.set(provider, state);
+    const job = backfill(paseo, provider, epoch).catch(() => { state.until = Date.now() + 60_000; });
+    jobs.add(job);
+    void job.finally(() => { state.running = false; jobs.delete(job); });
+    return true;
+  }
+  async function read(paseo: Paseo, input: PerformanceTarget, scan = false) {
+    const target = await performanceTarget(paseo, input);
+    let liveFirst: { id: string; ms: number } | undefined;
+    if ("agentId" in input) {
+      const probe = starts.get(input.agentId);
+      if (probe?.firstSeen()) {
+        let ms = probe.firstLatency([], false);
+        if (ms === undefined) {
+          const page = await turnRows(paseo.agents.ref(input.agentId), probe.id);
+          ms = probe.firstLatency(page.rows, page.complete);
+        }
+        if (ms !== undefined) liveFirst = { id: probe.id, ms };
+      }
+    }
+    if (!target) return { ...empty(), liveFirst };
+    let saved = await history.read(target);
+    if (!saved.turn) {
+      const id = "agentId" in input ? input.agentId : (await findAgent(paseo, target))?.id;
+      if (!id) return { ...saved, liveFirst };
+      const ref = paseo.agents.ref(id);
+      const tail = await ref.timeline.refetch({ direction: "tail", limit: 64 });
+      const last = [...tail.entries].reverse().find(row => row.turnId && row.turnId !== tail.agent?.activeTurn?.turnId);
+      if (last?.turnId) {
+        const sample = await capture(ref, last.turnId, false, undefined, target);
+        saved = await history.read(target);
+        if (!saved.turn && sample) return { turn: sample, baseline: {}, liveFirst };
+      }
+    }
+    return { ...saved, liveFirst, backfilling: scan && !!saved.turn?.model && startScan(paseo, target.provider) };
+  }
+  async function observed(target: SpeedSession, info: { at: number; model: string | null }, input: RpcInput<typeof recordSessionSpeedRpc>) {
+    const o = input.observation;
+    if (!o) return;
+    const values: Measures = {};
+    if (o.firstMs !== undefined) values.first = point(o.firstMs, "clientStream");
+    if (o.prompt && o.cached !== undefined && o.cached <= o.prompt) values.cache = point(o.cached / o.prompt, "countedCache", o.prompt);
+    const decode = input.samples.find(s => s.basis === "decode");
+    if (decode) values.output = point(decode.tokensPerSecond, decode.approximate ? "clientEstimate" : "decode", decode.durationMs ?? 1);
+    await history.save(target, { id: o.turnId, ...info, values });
+  }
+  function clear() { epoch++; scans.clear(); for (const obs of starts.values()) obs.stop(); starts.clear(); }
+  return { begin, end, read, observed, live(agentId: string, turnId?: string) {
+    const live = starts.get(agentId); return live?.id === turnId ? live : undefined;
+  }, clear, async stop() {
+    clear(); await Promise.allSettled(jobs); await history.close();
+  } };
+}

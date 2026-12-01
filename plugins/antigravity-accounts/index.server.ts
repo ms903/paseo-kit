@@ -1,6 +1,5 @@
 import { join } from "node:path";
 import { registerArtifactModule } from "./server/artifacts/module";
-import { randomUUID } from "node:crypto";
 import { LoginSessions } from "./server/login";
 import type { PluginServerContext, PluginHandlerContext } from "@getpaseo/plugin/server";
 import { ACCOUNT, assigned, cancelLogin, CREATED_MODEL, display, edit, finishLogin, isAgy, LEGACY_RUNTIME, list, login,
@@ -9,7 +8,7 @@ import { ACCOUNT, assigned, cancelLogin, CREATED_MODEL, display, edit, finishLog
 import { modelCatalog, orchestratorEdit } from "./shared/orchestrator";
 import { Attribution, conversation } from "./server/attribution";
 import { Orchestrator } from "./server/orchestrator";
-import { answer, compactTool, questionOf, questionReplyPrefix, tasks } from "./shared/tools";
+import { compactTool, tasks } from "./shared/tools";
 import { AccountStore, sessionChoice } from "./server/accounts";
 import { paths, Profiles, recoverFiles } from "./server/profiles";
 import { quotaSource } from "./server/quota";
@@ -226,30 +225,6 @@ export default function contribute(server: PluginServerContext) {
     }
     return { steps: [] };
   });
-
-  const answered = new Map<string, true>();
-  server.handle(answer, ({ agentId, callId, response }, { paseo }) => serialize(agentId, async () => {
-    const key = agentId + "/" + callId;
-    if (answered.has(key)) throw new Error("This question already has an answer.");
-    const { ref } = await agent(paseo, agentId);
-    const tail = await ref.timeline.refetch({ direction: "tail", limit: 160 });
-    const entries = [...tail.entries].reverse();
-    let pending = false;
-    for (const { item } of entries) {
-      // Later user input already advanced the conversation.
-      if (item.type === "user_message") break;
-      if (item.type !== "tool_call") continue;
-      const data = questionOf(item);
-      if (!data) continue;
-      pending = data.callId === callId && !data.result && data.status !== "canceled" && data.status !== "failed";
-      break;
-    }
-    if (!pending) throw new Error("This question is no longer waiting for a reply.");
-    await ref.send(response, { activeTurnBehavior: "steer", messageId: questionReplyPrefix + randomUUID() });
-    answered.set(key, true);
-    if (answered.size > 1000) answered.delete(answered.keys().next().value!);
-    return { ok: true as const };
-  }));
 
   async function assignedSessions(paseo: Paseo, id: string, options: { includePending?: boolean; activeOnly?: boolean; limit?: number } = {}) {
     const matches = [];

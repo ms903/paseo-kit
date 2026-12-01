@@ -1,3 +1,6 @@
+import { createSessionDiagnostics, performanceTarget } from "./server/performance-history";
+import { createAgentRoster } from "./server/agent-roster";
+import { agyPerformanceRpc, diagnosticsRpc, rosterRpc } from "./shared/performance";
 import { legacyAgyRates } from "./server/agy-analysis";
 import { agyAnalysis, agyPricing, type AgyRates } from "./shared/agy-analysis";
 import v8 from "node:v8";
@@ -33,13 +36,15 @@ export default function contribute(server: PluginServerContext) {
     void readyRates.then(() => cache.read(true));
   });
   const matcher = createSessionMatcher(cache);
-  const speed = createSessionSpeed();
+  const diagnostics = createSessionDiagnostics();
+  const speed = createSessionSpeed({ onObservation: diagnostics.observed });
+  const roster = createAgentRoster(undefined, diagnostics.live, cache.agyRoster);
   const settings = server.registerSettings(CCUSAGE_SETTINGS);
   server.registerSettings(turnCalibration);
   let trackSpeed = false;
   const updateSpeed = (state: Awaited<ReturnType<typeof settings.read>>) => {
     trackSpeed = state.status === "ready" && state.values.showSessionSpeed;
-    if (!trackSpeed) speed.clear();
+    if (!trackSpeed) { speed.clear(); diagnostics.clear(); void roster.stop().catch(() => {}); }
   };
   const stopSettings = settings.subscribe(updateSpeed);
   void settings.read().then(updateSpeed).catch(() => {});
@@ -74,9 +79,20 @@ export default function contribute(server: PluginServerContext) {
     const state = await settings.read();
     return { recorded: state.status === "ready" && state.values.showSessionSpeed && await speed.record(input) };
   });
+  server.handle(diagnosticsRpc, (input, { paseo }) => trackSpeed ? diagnostics.read(paseo, input.target, input.backfill) : { turn: null, baseline: {} });
+  server.handle(rosterRpc, (input, { paseo }) => trackSpeed ? roster.read(paseo, input.agentId, input.scope) : { members: [], partial: false });
+  server.handle(agyPerformanceRpc, async (input, { paseo }) => {
+    if (!trackSpeed) return null;
+    const target = await performanceTarget(paseo, input);
+    return target?.provider === "antigravity" ? cache.agyPerformance(target.sessionId) : null;
+  });
+  server.on("agent.turn_started", (event, { paseo }) => {
+    if (trackSpeed) diagnostics.begin(paseo, event.agent.id, event.turnId);
+  });
   // A finished turn may establish a provider session id.
   server.on("agent.turn_ended", (event, { paseo }) => {
     matcher.forget(event.agent.id);
+    if (trackSpeed) diagnostics.end(paseo, event.agent.id, event.turnId);
     if (trackSpeed && event.outcome.kind === "completed") {
       void speed.complete(paseo, event.agent.id, event.turnId).catch(() => {});
     }
@@ -85,6 +101,6 @@ export default function contribute(server: PluginServerContext) {
     await stopSettings?.();
     await stopAgy?.();
     cache.stop();
-    await speed.stop();
+    await Promise.all([speed.stop(), diagnostics.stop(), roster.stop()]);
   };
 }

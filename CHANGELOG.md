@@ -1,5 +1,13 @@
 # 更新记录
 
+## Token Usage 0.4.0
+
+会话用量移植 Tremor Blocks 的指标卡、状态列表和变化徽章。首 token 延迟与输出速度并排展示，可在输入栏固定首 token。新增会话及本机 Agent 活动列表、思考和执行模式，以及同机同模型过去 14 天的性能对照。AGY 还可读取已有请求的首 token、解码、思考和缓存数据。[指标与来源](plugins/ccusage-stats/README.md#会话性能)
+
+## Antigravity 工作台 0.7.0
+
+AGY 的 ACP 表单交由 Paseo 0.18.2 的原生提问卡处理。移除工作台的问答卡、回显折叠和代发消息 RPC。工作台继续提供任务清单、工具摘要、账号、额度和产物。[原生提问](https://github.com/getpaseo/paseo/pull/11135)
+
 ## 会话管理 0.3.1
 
 工作区标题下的子 Agent 数量改用 Paseo 原生蓝色机器人徽章，与 Antigravity Console 的样式一致。开启心跳时，旁边另有绿色波形。默认侧栏、自定义侧栏和设置预览共用这套显示。

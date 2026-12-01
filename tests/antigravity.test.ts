@@ -460,3 +460,40 @@ test("resolves served model labels and official price boundaries", () => {
     0.0502505,
   );
 });
+
+test("reads measured thinking spans and service tier once from linked AGY planner steps", async () => {
+  const f = await fixture();
+  try {
+    f.db.exec("ALTER TABLE steps ADD COLUMN step_type INTEGER; ALTER TABLE steps ADD COLUMN status INTEGER;");
+    const metadata = Buffer.concat([msg(1, num(1, seconds)), msg(7, num(1, seconds + 2)),
+      msg(9, Buffer.concat([num(3, 100), num(9, 60), msg(13, "priority")]))]);
+    f.db.prepare("INSERT INTO steps(idx,metadata,step_type,status) VALUES(?,?,15,3)").run(7, metadata);
+    f.db.prepare("INSERT INTO steps(idx,metadata,step_type,status) VALUES(?,?,15,8)").run(8, metadata);
+    const record = Buffer.concat([generation(), msg(2, Buffer.concat([vi(7), vi(8)]))]);
+    f.insert(0, record);
+    f.insert(1, record);
+    const [db] = await readConversations([f.file], "UTC");
+    const [sample] = db.buckets;
+    assert.equal(sample.thinkingSamples, 1);
+    assert.equal(sample.thinkingTokens, 60);
+    assert.equal(sample.thinkingMs, 2000);
+    assert.equal(sample.tier, "priority");
+  } finally { await f.cleanup(); }
+});
+
+test("reads a provider-private child's phase before its first billing record and respects executor termination", async () => {
+  const f = await fixture();
+  try {
+    f.db.exec("DROP TABLE gen_metadata; ALTER TABLE steps ADD COLUMN step_type INTEGER; ALTER TABLE steps ADD COLUMN status INTEGER; CREATE TABLE trajectory_metadata_blob(data BLOB); CREATE TABLE executor_metadata(idx INTEGER,data BLOB);");
+    const parent = "70707070-1234-4321-beef-708090a0b0c0";
+    f.db.prepare("INSERT INTO trajectory_metadata_blob VALUES(?)").run(msg(5, parent));
+    f.db.prepare("INSERT INTO steps(idx,metadata,step_type,status) VALUES(?,?,21,2)").run(8, msg(1, num(1, seconds)));
+    const read = async () => (await readConversations([f.file], "UTC"))[0].activity;
+    assert.equal((await read())?.parent, parent);
+    assert.equal((await read())?.phase, "tool");
+    f.db.exec("UPDATE steps SET step_type=15");
+    assert.equal((await read())?.phase, "generating");
+    f.db.prepare("INSERT INTO executor_metadata VALUES(1,?)").run(Buffer.concat([num(1, 1), num(3, 8)]));
+    assert.equal((await read())?.phase, "idle");
+  } finally { await f.cleanup(); }
+});

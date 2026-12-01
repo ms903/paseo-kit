@@ -5,8 +5,8 @@ import { CCUSAGE_SETTINGS, SPEED_WINDOWS } from "../shared/settings";
 import { useSpeedMessages } from "./speed-messages";
 
 const windows = SPEED_WINDOWS.map((seconds) => String(seconds));
-const bases = { live: "liveBasis", decode: "decodeBasis", "whole-turn": "adjustedTurn" } as const;
-const basisOrder = ["live", "decode", "whole-turn"] as const;
+const bases = { first: "firstLatency", live: "liveBasis", decode: "decodeBasis", "whole-turn": "adjustedTurn" } as const;
+const basisOrder = ["live", "decode", "whole-turn", "first"] as const;
 
 export function UsageSettings({ theme }: PluginSurfaceProps) {
   const { t } = useSpeedMessages();
@@ -31,7 +31,6 @@ export function UsageSettings({ theme }: PluginSurfaceProps) {
         <SettingsSwitch
           testID="usage-show-output-speed"
           label={t("showSpeed")}
-          hint={t("showSpeedHint")}
           value={values.showSessionSpeed}
           disabled={saving}
           onValueChange={(showSessionSpeed) => void settings.save({ ...values, showSessionSpeed }, revision)}
@@ -39,7 +38,6 @@ export function UsageSettings({ theme }: PluginSurfaceProps) {
         <SettingsSelect
           testID="usage-speed-pill-basis"
           label={t("speedPillBasis")}
-          hint={t("speedPillBasisHint")}
           value={values.speedPillBasis}
           options={basisOrder.map((value) => ({ value, label: t(bases[value]) }))}
           disabled={saving || !values.showSessionSpeed}
@@ -48,7 +46,6 @@ export function UsageSettings({ theme }: PluginSurfaceProps) {
         <SettingsSelect
           testID="usage-live-speed-window"
           label={t("speedWindow")}
-          hint={t("speedWindowHint")}
           value={String(values.speedWindowSeconds)}
           options={windows.map((value) => ({ value, label: t("seconds", { value }) }))}
           disabled={saving || !values.showSessionSpeed}

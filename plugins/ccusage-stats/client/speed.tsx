@@ -1,8 +1,9 @@
+import { diagnosticsRpc } from "../shared/performance";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useAgent, useRpc, useSettings } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/react-native";
 import { useQuery } from "@tanstack/react-query";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View, type TextStyle } from "react-native";
 import { CCUSAGE_SETTINGS } from "../shared/settings";
 import { sessionSpeedRpc, type SessionSpeedSample } from "../shared/speed";
@@ -10,6 +11,7 @@ import { useFocusedAgentComposer, type ReadAgentComposer } from "./composer-focu
 import { chartColors } from "./data";
 import { formatDuration, LiveTurnDetails, observedMeasurement, observedPause, outputRate, type ObservedTurn } from "./live-speed-display";
 import { groupTurnSpeeds, recentSpeedReference } from "./speed-format";
+import { PerformancePanel } from "./performance";
 import { useSpeedMessages } from "./speed-messages";
 import { FONT } from "./summary";
 import { useLiveSpeed, type TurnSpeedRuntime } from "./turn-speed";
@@ -47,7 +49,6 @@ function details(sample: SessionSpeedSample, copy: Copy): string {
     sample.outputTokens === undefined ? null
       : t("tokens", { value: new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(sample.outputTokens) }),
     sample.durationMs === undefined ? null : t("duration", { value: formatDuration(sample.durationMs, copy) }),
-    sample.ttftMs === undefined ? null : t("firstToken", { value: formatDuration(sample.ttftMs, copy) }),
   ].filter(Boolean).join(" · ");
 }
 
@@ -63,11 +64,12 @@ type SpeedPanelProps = {
   clock?: Intl.DateTimeFormat;
   readAgentComposer?: ReadAgentComposer;
   runtime?: TurnSpeedRuntime;
+  children?: ReactNode;
 };
 
 export function SessionSpeed(props: SpeedPanelProps) {
   const settings = useSettings(CCUSAGE_SETTINGS);
-  if (settings.status !== "ready" || !settings.values.showSessionSpeed) return null;
+  if (settings.status !== "ready" || !settings.values.showSessionSpeed) return <>{props.children}</>;
   if ("agentId" in props.target) {
     return <AgentSpeed key={`${props.hostId}:${props.target.agentId}`} {...props} agentId={props.target.agentId} windowSeconds={settings.values.speedWindowSeconds} />;
   }
@@ -76,19 +78,22 @@ export function SessionSpeed(props: SpeedPanelProps) {
 
 function AgentSpeed({ agentId, readAgentComposer, runtime, ...props }: SpeedPanelProps & { agentId: string; windowSeconds: number }) {
   const status = useAgent(agentId, (agent) => agent.status);
+  const provider = useAgent(agentId, agent => agent.provider);
   const focused = useFocusedAgentComposer(agentId, readAgentComposer, true);
   const observed = useLiveSpeed({ runtime: focused ? runtime : undefined, agentId, windowSeconds: props.windowSeconds });
-  return <SessionSpeedContent {...props} observed={observed} agentRunning={status === null ? undefined : status === "running"} />;
+  return <SessionSpeedContent {...props} observed={observed} provider={provider} agentRunning={status === null ? undefined : status === "running"} />;
 }
 
-function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agentRunning, observed }: SpeedPanelProps & {
+function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agentRunning, observed, provider, children }: SpeedPanelProps & {
   windowSeconds: number;
   agentRunning?: boolean;
   observed?: ObservedTurn | null;
+  provider?: string | null;
 }) {
   const copy = useSpeedMessages();
   const { t, locale } = copy;
   const read = useRpc(sessionSpeedRpc);
+  const readDiagnostics = useRpc(diagnosticsRpc);
   const current = "agentId" in target;
   const [expanded, setExpanded] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -100,27 +105,42 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
     refetchOnReconnect: true,
     refetchOnWindowFocus: false,
   });
+  const diagnostics = useQuery({ queryKey: [...speedQueryKey(hostId, target), "diagnostics"],
+    queryFn: () => readDiagnostics({ target }), staleTime: 15_000, retry: false,
+    refetchInterval: ({ state }) => agentRunning && observed?.summary.prefillMs == null && !state.data?.liveFirst ? 4000 : false });
+  const refetchDiagnostics = diagnostics.refetch;
   const previousRunning = useRef(agentRunning);
   const { refetch } = query;
   useEffect(() => {
     if (previousRunning.current !== agentRunning) {
       previousRunning.current = agentRunning;
       void refetch();
+      void refetchDiagnostics();
     }
-  }, [agentRunning, refetch]);
+  }, [agentRunning, refetch, refetchDiagnostics]);
   const completedTurnId = observed?.phase === "completed" ? observed.turnId : null;
   useEffect(() => {
     if (!completedTurnId) return;
     // Completed measurements can arrive after the stream has announced its terminal event.
-    const timer = setTimeout(() => void refetch(), 650);
+    const timer = setTimeout(() => { void refetch(); void refetchDiagnostics(); }, 750);
     return () => clearTimeout(timer);
-  }, [completedTurnId, refetch]);
+  }, [completedTurnId, refetch, refetchDiagnostics]);
   const groups = groupTurnSpeeds(query.data?.turns ?? []);
   const active = observed && observed.phase !== "idle" ? observed.phase === "running" : agentRunning ?? query.data?.active === true;
   const pause = observedPause(observed);
   const measured = observedMeasurement(observed);
   const latest = groups[0];
-  const primary = latest?.[0];
+  const performance = diagnostics.data?.turn;
+  const captured = performance?.values.output;
+  const fallback: SessionSpeedSample | undefined = performance && captured ? {
+    turnId: performance.id, measuredAt: new Date(performance.at).toISOString(), tokensPerSecond: captured.value,
+    approximate: captured.approximate || captured.basis === "estimated" || captured.basis === "clientEstimate",
+    basis: captured.basis === "response" || captured.basis === "model-time" || captured.basis === "whole-turn" ? captured.basis : "decode",
+    source: ["response", "model-time", "whole-turn", "provider"].includes(captured.basis) ? "provider" : "observed",
+  } : undefined;
+  const recorded = latest?.[0];
+  const primary = fallback && (!recorded || (recorded.turnId !== fallback.turnId && Date.parse(recorded.measuredAt) < performance!.at))
+    ? fallback : recorded;
   const finalProvider = !active && measured && latest?.find((sample) =>
     sample.turnId === measured.sample.turnId && sample.source === "provider");
   const useObserved = !!measured && !finalProvider &&
@@ -138,69 +158,45 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
     month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
   });
   const muted: TextStyle = { fontSize: FONT.caption, color: theme.colors.foregroundMuted };
-  const value: TextStyle = { fontSize: 20, fontWeight: "600", color: theme.colors.foreground, fontVariant: ["tabular-nums"] };
+  const speedNote = pause ? t(pause) : main?.approximate ? t("estimated") : !main && active ? t("collecting") : undefined;
 
   return (
-    <View testID="usage-session-speed" style={{
-      padding: 10, gap: 6, borderRadius: 8, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1,
-    }}>
-      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-        <Text accessibilityRole="header" style={{ fontSize: FONT.title, fontWeight: "600", color: theme.colors.foreground, flexGrow: 1 }}>
-          {t("speed")}
-        </Text>
-        {active ? <Icon name={pause ? "Pause" : "Activity"} size={13} color={chartColors(theme)[1]} /> : null}
-        {active || main ? <Text style={muted}>{t(pause ?? (active ? "live" : "last"))}</Text> : null}
-      </View>
-      {main ? (
-        <>
-          <View style={{ flexDirection: "row", alignItems: "baseline", flexWrap: "wrap", gap: 7 }}>
-            <Text testID="usage-session-speed-rate" style={value}>{labelRate(main, copy)}</Text>
-            <Text style={muted}>
-              {useObserved && measured.recent ? t("recentOutput", { value: String(windowSeconds) }) : sourceLabel(main, copy)}
-              {main.approximate ? ` · ${t("estimated")}` : ""}
-            </Text>
-          </View>
-          <SpeedNote sample={main} copy={copy} clock={active ? undefined : clockFormat} style={muted} />
-          {!active ? alternates?.map((sample) => (
-            <SpeedRow key={`${sample.basis}:${sample.source}`} sample={sample} copy={copy} theme={theme} />
-          )) : null}
-        </>
-      ) : pause ? null : (
-        <Text style={muted}>
-          {t(active ? "collecting" : query.isError ? "error" : query.isPending ? "loading" : "missing")}
-        </Text>
-      )}
-      {reference ? <Text style={muted}>
-        {t("speedReference", { value: `${outputRate(reference.rate, false, copy)} · ${t(basisLabels[reference.basis])}` })}
-      </Text> : null}
-      {observed?.trend.length ? <OutputTrend points={observed.trend} theme={theme} /> : null}
-      {query.isError && (main || active) ? <Text style={muted}>{t(active || useObserved ? "historyError" : "error")}</Text> : null}
-      {query.isError ? (
-        <Pressable accessibilityRole="button" onPress={() => void query.refetch()} style={{ alignSelf: "flex-start", paddingVertical: 6 }}>
-          <Text style={{ color: theme.colors.accent, fontSize: FONT.body }}>{t("retry")}</Text>
-        </Pressable>
-      ) : null}
-      {liveDetails ? (
-        <>
-          <SpeedExpander label={t("turnDetails")} expanded={detailsOpen} onChange={setDetailsOpen} theme={theme} testID="usage-session-speed-details" />
-          {detailsOpen ? <LiveTurnDetails turn={liveDetails} copy={copy} theme={theme} /> : null}
-        </>
-      ) : null}
-      {history.length ? (
-        <>
-          <SpeedExpander label={t("recentTurns")} expanded={expanded} onChange={setExpanded} theme={theme} testID="usage-session-speed-history" />
-          {expanded ? history.map((turn) => (
-            <View key={turn[0]!.turnId} style={{ borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: 6, gap: 3 }}>
-              <SpeedNote sample={turn[0]!} copy={copy} clock={clockFormat} style={muted} />
-              {turn.map((sample) => <SpeedRow key={`${sample.basis}:${sample.source}`} sample={sample} copy={copy} theme={theme}
-                chartMaximum={chartSeries.includes(sample) ? chartMaximum : 0} />)}
-            </View>
-          )) : null}
-          {expanded && (query.data?.hasOlder || groups.length > RECENT_TURNS) ? (
-            <Text style={muted}>{t("historyLimit")}</Text>
-          ) : null}
-        </>
-      ) : null}
+    <View testID="usage-session-speed" style={{ gap: 10 }}>
+      <PerformancePanel theme={theme} hostId={hostId} target={target} active={active} observed={observed}
+        saved={main} basic={diagnostics.data} provider={"provider" in target ? target.provider : provider}
+        speed={main ? labelRate(main, copy) : undefined} speedNote={speedNote}>
+        {main && <SpeedNote sample={main} copy={copy} clock={active ? undefined : clockFormat} style={muted} />}
+        {!active && alternates?.map(sample => <SpeedRow key={sample.basis + ":" + sample.source} sample={sample} copy={copy} theme={theme} />)}
+        {reference ? <Text style={muted}>
+          {t("speedReference", { value: `${outputRate(reference.rate, false, copy)} · ${t(basisLabels[reference.basis])}` })}
+        </Text> : null}
+        {observed?.trend.length ? <OutputTrend points={observed.trend} theme={theme} /> : null}
+        {query.isError && (main || active) ? <Text style={muted}>{t(active || useObserved ? "historyError" : "error")}</Text> : null}
+        {query.isError ? (
+          <Pressable accessibilityRole="button" onPress={() => void query.refetch()} style={{ alignSelf: "flex-start", paddingVertical: 6 }}>
+            <Text style={{ color: theme.colors.accent, fontSize: FONT.body }}>{t("retry")}</Text>
+          </Pressable>
+        ) : null}
+        {liveDetails ? (
+          <>
+            <SpeedExpander label={t("turnDetails")} expanded={detailsOpen} onChange={setDetailsOpen} theme={theme} testID="usage-session-speed-details" />
+            {detailsOpen ? <LiveTurnDetails turn={liveDetails} copy={copy} theme={theme} /> : null}
+          </>
+        ) : null}
+        {history.length ? (
+          <>
+            <SpeedExpander label={t("recentTurns")} expanded={expanded} onChange={setExpanded} theme={theme} testID="usage-session-speed-history" />
+            {expanded ? history.map((turn) => (
+              <View key={turn[0]!.turnId} style={{ borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: 6, gap: 3 }}>
+                <SpeedNote sample={turn[0]!} copy={copy} clock={clockFormat} style={muted} />
+                {turn.map((sample) => <SpeedRow key={`${sample.basis}:${sample.source}`} sample={sample} copy={copy} theme={theme}
+                  chartMaximum={chartSeries.includes(sample) ? chartMaximum : 0} />)}
+              </View>
+            )) : null}
+          </>
+        ) : null}
+        {children}
+      </PerformancePanel>
     </View>
   );
 }
