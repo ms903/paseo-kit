@@ -2,7 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useState } from "react";
 import { Pressable, Text, View, type LayoutChangeEvent, type PressableStateCallbackType } from "react-native";
 import type { PeriodKind, UsagePeriod, UsageView } from "../shared/usage";
-import { formatMetric, METRIC_LABELS, metricValue, type UsageMetric } from "./dashboard-data";
+import { formatHistoryReading, formatMetric, METRIC_LABELS, metricValue, type UsageMetric } from "./dashboard-data";
 import { agentSeriesKey, agentSwatch, foldAgents, OTHER_AGENTS_LABEL, type Swatch } from "./data";
 import { agentLabel, formatPeriodLong, formatPeriodShort } from "./format";
 
@@ -234,6 +234,7 @@ export function PeriodBars({
   labelEvery,
   today,
   showScale = false,
+  title,
   metric = "tokens",
 }: {
   theme: PluginTheme;
@@ -248,8 +249,11 @@ export function PeriodBars({
   labelEvery: number;
   today: string;
   showScale?: boolean;
+  title?: string;
   metric?: UsageMetric;
 }) {
+  const [hoveredPeriod, setHoveredPeriod] = useState<string | null>(null);
+  const [focusedPeriod, setFocusedPeriod] = useState<string | null>(null);
   const [plotWidth, setPlotWidth] = useState(0);
   const onPlotLayout = (event: LayoutChangeEvent) => setPlotWidth(event.nativeEvent.layout.width);
   const values = periods.map(({ usage }) => metricValue(usage, metric));
@@ -263,7 +267,10 @@ export function PeriodBars({
   const labelWidth = kind === "monthly" ? 57 : 49;
   const slotWidth = (plotWidth || 240) / Math.max(periods.length, 1);
   const labelStep = Math.max(labelEvery, Math.ceil(labelWidth / slotWidth));
-  return (
+  const pointedPeriod = hoveredPeriod ?? focusedPeriod;
+  const detail = (pointedPeriod ? periods.find(row => row.period === pointedPeriod) : undefined)
+    ?? periods[selected] ?? periods.at(-1);
+  const chart = (
     <View style={{ flexDirection: "row", gap: 10, paddingTop: showScale ? 5 : 0 }}>
       {showScale ? (
         <View style={{ height: height + 12, marginTop: -6, alignItems: "flex-end", justifyContent: "space-between" }}>
@@ -294,7 +301,11 @@ export function PeriodBars({
                 key={period.period}
                 accessibilityRole="button"
                 accessibilityState={{ selected: isSelected }}
-                accessibilityLabel={`${formatPeriodLong(kind, period.period, today)}, ${METRIC_LABELS[metric]} ${formatMetric(value, metric)}`}
+                accessibilityLabel={`${formatPeriodLong(kind, period.period, today)}, ${METRIC_LABELS[metric]} ${formatHistoryReading(value, metric)}`}
+                onHoverIn={title ? () => setHoveredPeriod(period.period) : undefined}
+                onHoverOut={title ? () => setHoveredPeriod(null) : undefined}
+                onFocus={title ? () => setFocusedPeriod(period.period) : undefined}
+                onBlur={title ? () => setFocusedPeriod(null) : undefined}
                 onPress={() => onSelect(index)}
                 style={({ hovered, pressed }: HoverState) => ({
                   flex: 1,
@@ -305,6 +316,9 @@ export function PeriodBars({
                   backgroundColor: hovered || pressed ? theme.colors.surface2 : undefined,
                 })}
               >
+                {title && detail?.period === period.period && <View pointerEvents="none" style={{
+                  position: "absolute", top: 0, bottom: 0, width: 1, backgroundColor: theme.colors.foregroundMuted, opacity: 0.55,
+                }} />}
                 {segments.length ? (
                   <View style={{
                     width: barWidth, maxWidth: 42, height: Math.max(barHeight, 2), flexDirection: "column-reverse",
@@ -353,6 +367,18 @@ export function PeriodBars({
         </View>
       </View>
     </View>
+  );
+  if (!title || !detail) return chart;
+  return (
+    <>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", justifyContent: "space-between", gap: 4 }}>
+        <Text accessibilityRole="header" style={{ fontSize: 12, fontWeight: "600", color: theme.colors.foreground }}>{title}</Text>
+        <Text testID="usage-history-reading" style={{ fontSize: 11, color: theme.colors.foregroundMuted, fontVariant: ["tabular-nums"] }}>
+          {formatPeriodLong(kind, detail.period, today)} · <Text style={{ fontWeight: "600", color: theme.colors.foreground }}>{formatHistoryReading(metricValue(detail.usage, metric), metric)}</Text>
+        </Text>
+      </View>
+      {chart}
+    </>
   );
 }
 

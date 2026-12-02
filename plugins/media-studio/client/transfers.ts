@@ -11,7 +11,7 @@ import {
   type ByteRange,
   type PendingUpload,
 } from "../shared/rpc";
-import { addTransfer, getPluginClient, notifyUploaded, updateTransfer } from "./state";
+import { addTransfer, getPluginClient, hasUploadRecord, notifyUploaded, updateTransfer } from "./state";
 import { SaveCanceledError, fileFingerprint, base64ToBytes, bytesToBase64, openSaveSink, type WebFile } from "./web";
 
 /** Pieces in flight per upload; enough to fill a link with a 100 ms round trip. */
@@ -206,9 +206,10 @@ function controls(job: UploadJob, state: "running" | "paused" | "failed" | "done
 /** Uploads of this copy of the plugin that have not landed or been canceled. */
 const jobs = new Set<UploadJob>();
 
-function createJob(file: WebFile, dir: string, resumedFrom: number | null = null): UploadJob {
-  const job: UploadJob = { transferId: "", file, dir, uploadId: null, resumedFrom, stop: null, paused: false, running: null, wake: null };
-  job.transferId = addTransfer({ kind: "upload", name: file.name, target: dir, total: file.size });
+function createJob(file: WebFile, dir: string, uploadId: string | null, resumedFrom: number | null): UploadJob {
+  const job: UploadJob = { transferId: "", file, dir, uploadId, resumedFrom, stop: null, paused: false, running: null, wake: null };
+  job.transferId = addTransfer({ kind: "upload", name: file.name, target: dir, total: file.size, uploadId,
+    done: resumedFrom ?? 0, resumedFrom: resumedFrom ?? 0 });
   jobs.add(job);
   return job;
 }
@@ -300,8 +301,7 @@ async function uploadQueue(entries: HandedOver[]): Promise<string[]> {
     while (index < entries.length) {
       const entry = entries[index++];
       if (!waiting.delete(entry)) return; // already handed to the next plugin instance
-      const job = createJob(entry.file, entry.dir, entry.resumedFrom);
-      job.uploadId = entry.uploadId;
+      const job = createJob(entry.file, entry.dir, entry.uploadId, entry.resumedFrom);
       if (entry.paused) {
         job.paused = true;
         updateTransfer(job.transferId, { status: "paused", resumedFrom: entry.resumedFrom ?? 0, ...controls(job, "paused") });
@@ -326,17 +326,33 @@ export function matchesPending(file: WebFile, pending: PendingUpload): boolean {
   return pending.lastModified === null || file.lastModified === undefined || file.lastModified === pending.lastModified;
 }
 
+function hasUploadJob(uploadId: string) {
+  if (hasUploadRecord(uploadId)) return true;
+  for (const entry of waiting) if (entry.uploadId === uploadId) return true;
+  return false;
+}
+
+const discarding = new Set<string>();
+
 /** Continues an unfinished upload with the file the user picked again; sends only what is missing. */
 export function resumePending(pending: PendingUpload, file: WebFile): Promise<string[]> {
   if (!matchesPending(file, pending)) throw new Error(`Pick the same file: ${pending.name}`);
-  const job = createJob(file, pending.dir);
-  job.uploadId = pending.uploadId;
+  if (hasUploadJob(pending.uploadId) || discarding.has(pending.uploadId)) return Promise.resolve([]);
+  const job = createJob(file, pending.dir, pending.uploadId, pending.receivedBytes);
   return start(job).then((path) => path ? [path] : []);
 }
 
 /** Discards an unfinished upload and the bytes already on the host. */
-export async function discardPending(pending: PendingUpload): Promise<void> {
-  await getPluginClient().rpc(uploadAbortRpc, { uploadId: pending.uploadId });
+export async function discardPending(pending: PendingUpload): Promise<boolean> {
+  const { uploadId } = pending;
+  if (hasUploadJob(uploadId) || discarding.has(uploadId)) return false;
+  discarding.add(uploadId);
+  try {
+    await getPluginClient().rpc(uploadAbortRpc, { uploadId });
+    return true;
+  } finally {
+    discarding.delete(uploadId);
+  }
 }
 
 /**

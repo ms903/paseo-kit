@@ -5,6 +5,7 @@ import { Icon } from "@getpaseo/plugin/client/ui";
 import type { RpcOutput } from "@getpaseo/plugin";
 import { list, refreshQuotas, SYSTEM, type QuotaIssue } from "../shared/accounts";
 import { messages } from "./messages";
+import { groupQuotaWindows } from "./quota-windows";
 
 export type Entry = RpcOutput<typeof list>["entries"][number];
 export type Theme = PluginHostProps["theme"];
@@ -54,15 +55,6 @@ const problems = {
 } as const satisfies Record<QuotaIssue, string>;
 const periods = { "5h": "periodFiveHours", weekly: "periodWeekly", daily: "periodDaily", monthly: "periodMonthly" } as const;
 
-function resetCountdown(until: string | null) {
-  if (!until) return null;
-  const minutes = Math.ceil((Date.parse(until) - Date.now()) / 60_000);
-  if (!Number.isFinite(minutes) || minutes <= 0) return null;
-  if (minutes < 60) return { key: "resetInMinutes", remaining: minutes } as const;
-  if (minutes < 1440) return { key: "resetInHours", remaining: Math.ceil(minutes / 60) } as const;
-  return { key: "resetInDays", remaining: Math.ceil(minutes / 1440) } as const;
-}
-
 export function quotaColor(theme: Theme, fraction: number | null) {
   if (fraction === null) return theme.colors.foregroundMuted;
   if (fraction <= 0.05) return theme.colors.statusDanger;
@@ -106,42 +98,42 @@ export function Quotas({ entry, theme, checking = false, model }: {
   if (!value) return <Text accessibilityLiveRegion="polite" style={muted}>
     {checking ? t("checkingQuota") : problem ?? t("noQuota")}
   </Text>;
-  const target = model?.toLowerCase();
-  const modelWindows = target ? value.windows.filter(({ pool }) =>
-    /claude|gpt|third.party/i.test(target) ? /claude|gpt|third.party/i.test(pool) : /gemini/i.test(pool)) : [];
-  const windows = modelWindows.length ? modelWindows : value.windows;
-  const groups = new Map<string, typeof windows>();
-  for (const bucket of windows) groups.set(bucket.pool, [...(groups.get(bucket.pool) ?? []), bucket]);
+  const groups = groupQuotaWindows(value.windows, model);
   const percent = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 1 });
-  const observed = new Intl.DateTimeFormat(locale,
-    { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(value.observedAt));
-  return <View style={{ gap: 12 }}>
-    {[...groups].map(([group, buckets]) => <View key={group} style={{ gap: 9 }}>
-      <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 13 }}>
-        {/gemini/i.test(group) ? "Gemini" : /claude|gpt|third.party/i.test(group) ? "Claude / GPT" : group}
-      </Text>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        {buckets.map(bucket => {
-          const period = periods[bucket.period as keyof typeof periods];
-          const label = period ? t(period) : bucket.label;
-          const reset = resetCountdown(bucket.resetAt);
-          const color = quotaColor(theme, bucket.remaining);
-          const amount = bucket.remaining === null ? "—" : percent.format(bucket.remaining);
-          return <View key={bucket.id} style={{ flex: 1, flexBasis: "44%", minWidth: 98, gap: 5, borderRadius: 8,
-            backgroundColor: theme.colors.surface1, borderWidth: 1, borderColor: theme.colors.border, padding: 10 }}>
-            <Text style={muted}>{label}</Text>
-            <Text style={{ fontSize: 22, color: theme.colors.foreground, fontWeight: "600", letterSpacing: -0.6,
-              fontVariant: ["tabular-nums"] }}>{amount}</Text>
-            <View accessibilityRole="progressbar" accessibilityLabel={group + " · " + label}
-              accessibilityValue={bucket.remaining === null ? { text: t("quotaUnavailable") } :
-                { min: 0, max: 100, now: Math.round(bucket.remaining * 100) }}
-              style={{ height: 4, marginTop: 3, borderRadius: 2, backgroundColor: theme.colors.surface2, overflow: "hidden" }}>
-              {bucket.remaining !== null && <View style={{ height: 4, borderRadius: 2, backgroundColor: color, width: `${bucket.remaining * 100}%` }} />}
-            </View>
-            {reset && <Text style={{ ...muted, fontSize: 11 }}>{t(reset.key, { remaining: reset.remaining })}</Text>}
-          </View>;
-        })}
+  const dateTime = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const observed = dateTime.format(new Date(value.observedAt));
+  return <View style={{ gap: 10 }}>
+    {groups.length === 0 && <Text style={muted}>{t("noModelQuota")}</Text>}
+    {groups.map(({ pool, label: name, buckets }) => <View key={pool} style={{ gap: 3 }}>
+      <View style={{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
+        <Text accessibilityRole="header" style={{ flexShrink: 1, color: theme.colors.foreground, fontWeight: "600", fontSize: 13 }}>{name}</Text>
+        <Text style={{ ...muted, fontSize: 11 }}>{t("remainingLabel")}</Text>
       </View>
+      {buckets.map(bucket => {
+        const period = periods[bucket.period as keyof typeof periods];
+        const label = period ? t(period) : bucket.label;
+        const amount = bucket.remaining === null ? "—" : percent.format(bucket.remaining);
+        const reset = bucket.resetAt ? t("resetsAt", { time: dateTime.format(new Date(bucket.resetAt)) }) : null;
+        // Tremor ProgressBar's horizontal track + trailing value (MIT). License in client/licenses.
+        return <View key={bucket.id} accessible accessibilityRole="progressbar"
+          accessibilityLabel={[name, label, t("remainingLabel"), reset].filter(Boolean).join(" · ")}
+          aria-valuemin={0} aria-valuemax={100} aria-valuenow={bucket.remaining === null ? undefined : bucket.remaining * 100}
+          aria-valuetext={bucket.remaining === null ? t("unknownRemaining") : amount}
+          style={{ flexDirection: "row", alignItems: "center", gap: 9, paddingVertical: 3 }}>
+          <View style={{ flex: 3, minWidth: 0 }}>
+            <Text style={{ color: theme.colors.foreground, fontSize: 13 }}>{label}</Text>
+            {reset && <Text style={{ ...muted, fontSize: 11 }}>{reset}</Text>}
+          </View>
+          <View style={{ flex: 2, height: 5, borderRadius: 3, overflow: "hidden",
+            backgroundColor: bucket.remaining === null ? undefined : theme.colors.surface2 }}>
+            {bucket.remaining !== null && <View style={{ height: 5, borderRadius: 3,
+              backgroundColor: quotaColor(theme, bucket.remaining), width: `${bucket.remaining * 100}%` }} />}
+          </View>
+          <Text style={{ minWidth: 51, textAlign: "right", fontSize: 14,
+            color: bucket.remaining !== null && bucket.remaining <= 0.2 ? quotaColor(theme, bucket.remaining) : theme.colors.foreground,
+            fontWeight: "600", fontVariant: ["tabular-nums"] }}>{amount}</Text>
+        </View>;
+      })}
     </View>)}
     <Text style={{ ...muted, fontSize: 11 }}>
       {t(value.source === "agy" && !checking && !problem ? "liveReading" : "history", { time: observed })}

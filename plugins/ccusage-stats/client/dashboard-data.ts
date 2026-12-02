@@ -1,4 +1,4 @@
-import { addUsage, cacheHitRate, EMPTY_USAGE, type Usage, type UsagePeriod, type UsageReport } from "../shared/usage";
+import { addUsage, cacheHitRate, EMPTY_USAGE, type Usage, type UsagePeriod, type UsageReport, type UsageView } from "../shared/usage";
 import { formatCost, formatPercent, formatTokens } from "./format";
 
 export type UsageMetric = "tokens" | "cost" | "output" | "cache";
@@ -21,6 +21,31 @@ export function formatMetric(value: number | null, metric: UsageMetric): string 
   if (metric === "cache") return formatPercent(value);
   if (metric === "cost") return formatCost(value);
   return formatTokens(value);
+}
+
+const count = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+const preciseCost = new Intl.NumberFormat("en-US", {
+  style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6,
+});
+const rate = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 2 });
+
+export function formatHistoryReading(value: number | null, metric: UsageMetric): string {
+  if (value === null) return "—";
+  if (metric === "cache") return rate.format(value);
+  if (metric === "cost") return value > 0 && value < 0.000001 ? "<$0.000001" : preciseCost.format(value);
+  return count.format(value) + " tokens";
+}
+
+/** Past-period cards end at the selected bucket. The all-time view uses the latest available buckets. */
+export function cardHistory(history: readonly UsagePeriod[], kind: UsageView, period: string) {
+  const end = kind === "total" ? history.length : history.findIndex(row => row.period === period) + 1;
+  return history.slice(Math.max(0, end - 12), end);
+}
+
+export function modelShare(usage: Usage, period: Usage, metric: "tokens" | "cost") {
+  const value = metricValue(usage, metric);
+  const total = metricValue(period, metric);
+  return value === null || total === null || total <= 0 ? null : value / total;
 }
 
 export function modelUsage(period: UsagePeriod) {

@@ -5,7 +5,7 @@ import { Pressable, Text, TextInput, View, type PressableStateCallbackType } fro
 import type { UsagePeriod, UsageReport, UsageView } from "../shared/usage";
 import { cardSurface, toneColors } from "./tremor/blocks";
 import { Segmented } from "./charts";
-import { activityWeeks, formatMetric, METRIC_LABELS, metricValue, modelUsage, type UsageMetric } from "./dashboard-data";
+import { activityWeeks, cardHistory, formatMetric, METRIC_LABELS, metricValue, modelShare, modelUsage, type UsageMetric } from "./dashboard-data";
 import { formatCost, formatPercent, formatPeriodLong, formatPeriodShort, formatTokens } from "./format";
 import { FONT, TokenChange } from "./summary";
 
@@ -26,6 +26,7 @@ export function MetricCards({ theme, period, previous, history, kind, narrow, se
 }) {
   const { usage } = period;
   const { colors } = theme;
+  const cardPeriods = cardHistory(history, kind, period.period);
   const perMillion = usage.cost !== null && usage.totalTokens > 0 ? usage.cost / (usage.totalTokens / 1_000_000) : null;
   const caption = { color: colors.foregroundMuted, fontSize: FONT.caption };
   return (
@@ -34,7 +35,7 @@ export function MetricCards({ theme, period, previous, history, kind, narrow, se
         const active = selected === metric;
         const [ink, tint] = toneColors(theme, metricTones[metric]);
         const value = formatMetric(metricValue(usage, metric), metric);
-        const trend = history.slice(-12).map((point) => metricValue(point.usage, metric));
+        const trend = cardPeriods.map((point) => metricValue(point.usage, metric));
         const peak = Math.max(metric === "cache" ? 1 : Number.EPSILON, ...trend.map((value) => value ?? 0));
         return (
           <Pressable key={metric} accessibilityRole="button" accessibilityState={{ selected: active }}
@@ -59,9 +60,9 @@ export function MetricCards({ theme, period, previous, history, kind, narrow, se
             {trend.some((value) => value !== null && value > 0) ? (
               <View accessible={false} style={{ marginTop: "auto", paddingTop: 4, flexDirection: "row", alignItems: "flex-end", gap: 2 }}>
                 {trend.map((point, index) => (
-                  <View key={history[history.length - trend.length + index].period} style={{
+                  <View key={cardPeriods[index].period} style={{
                     flex: 1, minWidth: 0, height: Math.max(1, 14 * ((point ?? 0) / peak)), borderRadius: 1,
-                    backgroundColor: point ? ink : colors.border, opacity: active ? 0.88 : 0.62,
+                    backgroundColor: point === null ? "transparent" : point ? ink : colors.border, opacity: active ? 0.88 : 0.62,
                   }} />
                 ))}
               </View>
@@ -174,11 +175,13 @@ export function ActivityCalendar({ theme, report, width }: { theme: PluginTheme;
 
 const MODEL_SORTS = [{ value: "tokens", label: "Tokens" }, { value: "cost", label: "Cost" }] as const;
 
+// Label-over-fill layout adapted from Tremor BarList, MIT. See client/tremor/LICENSE and the README.
 export function ModelBreakdown({ theme, period, narrow }: { theme: PluginTheme; period: UsagePeriod; narrow: boolean }) {
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<"tokens" | "cost">("tokens");
   const [expanded, setExpanded] = useState(false);
   const { colors } = theme;
+  const [barColor] = toneColors(theme, sort === "cost" ? "green" : "blue");
   const models = useMemo(() => modelUsage(period), [period]);
   const query = search.trim().toLowerCase();
   const matches = models.filter(({ model }) => model.toLowerCase().includes(query)).sort((a, b) => {
@@ -206,21 +209,27 @@ export function ModelBreakdown({ theme, period, narrow }: { theme: PluginTheme; 
         <Segmented theme={theme} accessibilityLabel="Sort models by" options={MODEL_SORTS} value={sort} onChange={(next) => setSort(next)} />
       </View>
       {visible.map(({ model, usage }) => {
-        const share = period.usage.totalTokens > 0 ? usage.totalTokens / period.usage.totalTokens : 0;
+        const share = modelShare(usage, period.usage, sort);
+        const primary = formatMetric(metricValue(usage, sort), sort);
+        const alternate = sort === "tokens" ? formatCost(usage.cost) : formatTokens(usage.totalTokens) + " tokens";
+        const shareLabel = share === null ? null : formatPercent(share);
+        const shareOf = sort === "tokens" ? "tokens" : "estimated cost";
         return (
-          <View key={model} style={{ gap: 5, paddingTop: 8, borderTopWidth: 1, borderColor: colors.border }}>
-            <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8 }}>
-              <Text style={{ flex: 1, minWidth: 0, fontSize: FONT.body, fontWeight: "500", color: colors.foreground }}>{model}</Text>
-              <Text style={{ fontSize: FONT.body, color: colors.foreground, fontVariant: ["tabular-nums"] }}>
-                {formatTokens(usage.totalTokens)}
-              </Text>
-              <Text accessibilityLabel={`${formatPercent(share)} of tokens`} style={[caption, { width: 34, textAlign: "right" }]}>{formatPercent(share)}</Text>
+          <View key={model} accessible accessibilityLabel={`${model}, ${METRIC_LABELS[sort]} ${primary}, ${alternate}${shareLabel ? ", " + shareLabel + " of period " + shareOf : ""}`}
+            style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 36 }}>
+            <View style={{ flex: 1, minWidth: 0, justifyContent: "center", paddingVertical: 6, paddingHorizontal: 8 }}>
+              {share !== null && share > 0 ? (
+                <View pointerEvents="none" style={{ position: "absolute", top: 0, bottom: 0, left: 0, borderRadius: 4,
+                  width: `${Math.min(share, 1) * 100}%`, backgroundColor: barColor,
+                  opacity: 0.16 }} />
+              ) : null}
+              <Text style={{ fontSize: FONT.body, fontWeight: "500", color: colors.foreground }}>{model}</Text>
             </View>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <View style={{ flex: 1, height: 3, borderRadius: 2, backgroundColor: colors.surface2, overflow: "hidden" }}>
-                <View style={{ height: 3, width: `${Math.min(share, 1) * 100}%`, backgroundColor: colors.accent }} />
-              </View>
-              <Text accessibilityLabel={`Estimated cost ${formatCost(usage.cost)}`} style={caption}>{formatCost(usage.cost)}</Text>
+            <View style={{ alignItems: "flex-end", gap: 2 }}>
+              <Text style={{ fontSize: FONT.body, fontWeight: "600", color: colors.foreground, fontVariant: ["tabular-nums"] }}>
+                {primary}{shareLabel ? <Text style={caption}> · {shareLabel}</Text> : null}
+              </Text>
+              <Text style={caption}>{alternate}</Text>
             </View>
           </View>
         );

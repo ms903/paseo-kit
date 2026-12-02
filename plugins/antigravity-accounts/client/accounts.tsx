@@ -10,7 +10,7 @@ import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import { ACCOUNT, assigned, cancelLogin, display, edit, finishLogin, isAgy, login, migrate, quota, recover, resumeAccount,
   sessionAccount, sessionSwitch, signOut, startLogin, SYSTEM,
   type LoginProblem } from "../shared/accounts";
-import { quotaPool } from "../shared/routing";
+import { quotaChoiceLabel } from "./quota-windows";
 import { supportsVariant } from "../shared/orchestrator";
 import { OrchestratorEditor } from "./orchestrator";
 import { messages } from "./messages";
@@ -29,14 +29,6 @@ const loginMessages = {
   "cli-failed": "loginCliFailed",
 } as const satisfies Record<LoginProblem["issue"], string>;
 const strategies = { order: "strategyOrder", quota: "strategyQuota", reset: "strategyReset" } as const;
-
-function shortQuota(entry: Entry, model: string | null | undefined) {
-  const pool = quotaPool(model);
-  const buckets = entry.quota?.windows.filter((item) => (pool === "all" || quotaPool(item.pool) === pool) &&
-    item.remaining !== null && (item.period === "5h" || item.period === "weekly")) ?? [];
-  return [...new Set(buckets.map(({ period, remaining }) =>
-    (period === "weekly" ? "7D" : "5H") + " " + Math.round((remaining ?? 0) * 100) + "%"))].slice(0, 2).join(" · ");
-}
 
 function Action({ text, onPress, theme, disabled = false, primary = false }: {
   text: string; onPress(): void; theme: Theme; disabled?: boolean; primary?: boolean;
@@ -364,13 +356,13 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
 }
 
 export function DraftAccount({ host }: PluginHostProps) {
-  const { t } = useTranslation(messages);
+  const { t, locale } = useTranslation(messages);
   const composer = useComposer();
   const state = useAccounts(host.id, composer.context !== "agent").data;
   if (composer.context === "agent" || !state || !isAgy(composer.agent.provider, state.providers)) return null;
   const selected = composer.agent.metadata[ACCOUNT];
   const options = [{ label: t("auto"), value: "auto" }, ...state.entries.filter(selectable).map((entry) => ({
-    label: entry.label, value: entry.id, description: [entry.note, shortQuota(entry, composer.agent.model)].filter(Boolean).join(" · ") || t(entry.availability),
+    label: entry.label, value: entry.id, description: [entry.note, quotaChoiceLabel(entry.quota?.windows ?? [], composer.agent.model, locale)].filter(Boolean).join(" · ") || t(entry.availability),
   }))];
   return <Select title={t("choose")} icon="UserRound"
     value={typeof selected === "string" ? selected : state.defaultId} options={options}
@@ -378,7 +370,7 @@ export function DraftAccount({ host }: PluginHostProps) {
 }
 
 export function SwitchOptions({ host, theme, agentId }: PluginHostProps & { agentId: string }) {
-  const { t } = useTranslation(messages);
+  const { t, locale } = useTranslation(messages);
   const toast = useToast();
   const read = useRpc(sessionAccount);
   const change = useRpc(sessionSwitch);
@@ -402,7 +394,7 @@ export function SwitchOptions({ host, theme, agentId }: PluginHostProps & { agen
     {current.error && <Text style={{ color: theme.colors.statusDanger }}>{current.error.message}</Text>}
     <SettingsCard>
       <SettingsSelect label={t("choose")} value={choice} options={accounts.data?.entries.filter(selectable).map((entry) => ({
-        label: [entry.label, shortQuota(entry, current.data?.model)].filter(Boolean).join(" · "), value: entry.id,
+        label: [entry.label, quotaChoiceLabel(entry.quota?.windows ?? [], current.data?.model, locale)].filter(Boolean).join(" · "), value: entry.id,
       })) ?? []} onValueChange={setTarget} />
     </SettingsCard>
     {!compatible && <Text style={{ color: theme.colors.statusWarning }}>{t("incompatibleModel")}</Text>}

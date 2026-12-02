@@ -12,6 +12,7 @@ export interface DownloadRecord {
   name: string;
   workspaceId: string;
   startedAt: number;
+  completedAt: number | null;
   status: "downloading" | "done" | "failed" | "canceled";
   received: number;
   total: number;
@@ -81,7 +82,7 @@ export async function downloadFile(rpc: Rpc, workspaceId: string, path: string):
   cancellations.set(id, state);
   const name = path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
   setRecords([
-    { id, path, name, workspaceId, startedAt: Date.now(), status: "downloading", received: 0, total: 0, error: null },
+    { id, path, name, workspaceId, startedAt: Date.now(), completedAt: null, status: "downloading", received: 0, total: 0, error: null },
     ...records,
   ]);
   notify({ message: `Downloading ${name}`, variant: "info" });
@@ -109,7 +110,7 @@ export async function downloadFile(rpc: Rpc, workspaceId: string, path: string):
     if (state.canceled) throw new Error("Canceled");
     await sink.close();
     sink = null;
-    updateRecord(id, { status: "done", received: transfer.size });
+    updateRecord(id, { status: "done", received: transfer.size, completedAt: Date.now() });
     notify({ message: `Downloaded ${name}`, variant: "success" });
   } catch (error) {
     await sink?.abort().catch(() => undefined);

@@ -17,6 +17,7 @@ import type { GpuUsage, hostStatsRpc } from "../shared/stats";
 import { formatBytes, formatCompactRate, formatPercent, formatRate, formatUptime, gpuActivityRatio, gpuSummary } from "./format";
 import { useLabels } from "./messages";
 import { GpuSection } from "./gpus";
+import { NetworkSection } from "./network";
 import {
   Meter,
   MonitorCard,
@@ -25,7 +26,6 @@ import {
   memoryPercent,
   memorySeverity,
   percentSeverity,
-  scaleToPeak,
   severityColor,
   sumDisks,
   useHostGpus,
@@ -113,7 +113,8 @@ function metricsOf(stats: HostStats, gpu: ReturnType<typeof gpuSummary>, gpuText
     metrics.push({
       key: "network",
       icon: "ArrowDownUp",
-      texts: [formatCompactRate(current.rxBytesPerSec), formatCompactRate(current.txBytesPerSec)],
+      texts: current.networkRateAvailable === false ? ["—", "—"]
+        : [formatCompactRate(current.rxBytesPerSec), formatCompactRate(current.txBytesPerSec)],
     });
   }
   return metrics;
@@ -245,7 +246,8 @@ function describe(hostLabel: string, stats: HostStats, gpuText: string, settings
     parts.push(`disk ${formatPercent(disk.percent)}, ${formatBytes(disk.availableBytes)} available`);
   }
   if (settings.network && network) {
-    parts.push(
+    if (current.networkRateAvailable === false) parts.push("network rate unavailable");
+    else parts.push(
       `download ${formatRate(current.rxBytesPerSec)}`,
       `upload ${formatRate(current.txBytesPerSec)}`,
     );
@@ -362,37 +364,6 @@ function memoryDetail(memory: HostStats["memory"]): string {
   if (memory.cachedBytes !== null) parts.push(`Cached files ${formatBytes(memory.cachedBytes)}`);
   if (memory.pressure !== null) parts.push(`Pressure ${memory.pressure}`);
   return parts.join(" · ");
-}
-
-function NetworkSection({ theme, current, history }: {
-  theme: PluginTheme;
-  current: HostStats["current"];
-  history: HostStats["history"];
-}) {
-  const rates = [
-    { label: "Download", icon: "ArrowDown", value: current.rxBytesPerSec,
-      color: theme.colors.accent, values: scaleToPeak(history, (sample) => sample.rxBytesPerSec) },
-    { label: "Upload", icon: "ArrowUp", value: current.txBytesPerSec,
-      color: theme.colors.foregroundMuted, values: scaleToPeak(history, (sample) => sample.txBytesPerSec) },
-  ];
-  return (
-    <MonitorCard theme={theme} icon="ArrowDownUp" title="Network">
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 7 }}>
-        {rates.map(({ label, icon, value, color, values }) => (
-          <View key={label} style={[summaryCard, {
-            minWidth: 0, padding: 7, gap: 4, borderRadius: 7, backgroundColor: theme.colors.surface0,
-          }]}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-              <Icon name={icon} size={12} color={color} />
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, flexShrink: 1 }}>{label}</Text>
-            </View>
-            <Text style={[reading, { color: theme.colors.foreground, fontSize: 15 }]}>{formatRate(value)}</Text>
-            <Sparkline values={values} color={color} height={14} />
-          </View>
-        ))}
-      </View>
-    </MonitorCard>
-  );
 }
 
 function StorageUsage({ theme, percent, total, used, available, mount }: {

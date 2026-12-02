@@ -129,7 +129,9 @@ test("streams chunks to disk, invokes picker during the gesture and releases ser
   await c.api.downloadFile(rpc, "w", "/x");
   assert.equal(c.events[0], "picker");
   assert.equal(Buffer.from(c.written[0]).toString(), "abc");
-  assert.equal(c.api.useDownloadRecords()[0].status, "done");
+  const record = c.api.useDownloadRecords()[0];
+  assert.equal(record.status, "done");
+  assert.ok(Number.isFinite(record.completedAt) && record.completedAt >= record.startedAt);
   assert.equal(calls.at(-1), "download.close");
 });
 
@@ -264,6 +266,7 @@ test("canceling an in-flight download aborts the file sink and closes the server
   release({ base64: "YWJj", nextOffset: 3, done: true });
   await pending;
   assert.equal(c.api.useDownloadRecords()[0].status, "canceled");
+  assert.equal(c.api.useDownloadRecords()[0].completedAt, null);
   assert.equal(c.written.length, 0);
   assert.equal(c.isAborted(), true);
   assert.equal(closed, true);

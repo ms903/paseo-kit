@@ -5,6 +5,8 @@ const sampleSchema = z.object({
   at: z.number(),
   cpuPercent: z.number(),
   memoryPercent: z.number(),
+  /** Older daemons only sent the numeric fields. */
+  networkRateAvailable: z.boolean().optional(),
   rxBytesPerSec: z.number(),
   txBytesPerSec: z.number(),
 });

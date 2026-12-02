@@ -10,16 +10,17 @@ export function formatBytes(bytes: number): string {
   return `${value.toFixed(unit === 0 ? 0 : 1)} ${UNITS[unit]}`;
 }
 
-export function formatAgo(timeMs: number, now = Date.now()): string {
+export function formatAgo(timeMs: number, now = Date.now(), locale = "en"): string {
   const seconds = Math.max(0, Math.round((now - timeMs) / 1000));
-  if (seconds < 60) return "just now";
+  const zh = locale.startsWith("zh");
+  if (seconds < 60) return zh ? "刚刚" : "just now";
   const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 60) return zh ? `${minutes} 分钟前` : `${minutes}m ago`;
   const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return zh ? `${hours} 小时前` : `${hours}h ago`;
   const days = Math.round(hours / 24);
-  if (days < 30) return `${days}d ago`;
-  return new Date(timeMs).toLocaleDateString();
+  if (days < 30) return zh ? `${days} 天前` : `${days}d ago`;
+  return new Date(timeMs).toLocaleDateString(locale);
 }
 
 export function formatPercent(part: number, total: number): string {

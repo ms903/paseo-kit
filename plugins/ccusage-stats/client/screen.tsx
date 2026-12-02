@@ -237,10 +237,8 @@ function Body({
                 gap: 10, marginTop: 2, paddingTop: 12,
                 borderTopWidth: 1, borderTopColor: theme.colors.border,
               }}>
-                <Text accessibilityRole="header" style={{ fontSize: FONT.body, fontWeight: "600", color: theme.colors.foreground }}>
-                  {historyTitles[metric]}{kind === "total" ? " · Last 12 months" : ""}
-                </Text>
                 <PeriodBars
+                  title={historyTitles[metric] + (kind === "total" ? " · Last 12 months" : "")}
                   theme={theme}
                   kind={kind === "total" ? "monthly" : kind}
                   periods={history}

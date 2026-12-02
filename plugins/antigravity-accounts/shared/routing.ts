@@ -24,6 +24,6 @@ export const routingNote = z.object({
 export const routingNoteKind = "kit-agy-account-routing";
 
 export function quotaPool(value: string | null | undefined): Pool {
-  if (/claude|gpt|anthropic|openai/i.test(value ?? "")) return "third-party";
+  if (/claude|gpt|anthropic|openai|third[ _-]party/i.test(value ?? "")) return "third-party";
   return /gemini/i.test(value ?? "") ? "gemini" : "all";
 }

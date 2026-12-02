@@ -88,10 +88,16 @@ export function start(document: Document): Companion {
   let active = true;
   return {
     read: instance.read, subscribe: instance.subscribe, update: instance.update,
-    preview(element) {
-      const formula = typeset(document, String.raw`f(x) = \frac{1}{\sqrt{2\pi}} e^{-x^2/2}`, true);
+    preview(element, kind) {
+      const { scale, tables } = instance.read();
+      const tex = kind === "table" ? String.raw`f(0) = 1/\sqrt{2\pi}` : String.raw`f(x) = \frac{1}{\sqrt{2\pi}} e^{-x^2/2}`;
+      if (kind === "table" && !tables) {
+        element.textContent = "$" + tex + "$";
+        return;
+      }
+      const formula = typeset(document, tex, kind === "display");
       if (formula) {
-        formula.style.fontSize = instance.read().scale + "%";
+        formula.style.fontSize = scale + "%";
         element.replaceChildren(formula);
       }
     },

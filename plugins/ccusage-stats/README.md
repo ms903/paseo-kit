@@ -35,6 +35,8 @@ See [OVERVIEW.md](OVERVIEW.md) for what it shows, how it works and its limits.
 
 Open the full **Token usage** report and use **All agents** next to the period controls. Pick a source such as Codex or OpenCode. The totals, estimated cost, history, model breakdown, and sessions follow that choice. The filter stays selected when you change the period or refresh usage. Use the clear button to return to the combined report.
 
+Hover or focus a history column to read a period and its value. Tap a column to select that period throughout the report. The KPI mini-charts end at the selected period. Under **By model**, switching between **Tokens** and **Cost** changes the ranking, values, and shares together. The list adapts the label-over-bar layout from Tremor Blocks. [BarList (MIT)](https://github.com/tremorlabs/tremor-blocks/blob/b319e8d3d3678a4f60f4802f7e85bc1abc52d598/src/components/BarList.tsx)
+
 <img src="preview/report-agent-filter.png" width="320" alt="Narrow Token Usage report filtered to Claude Code with its own totals and history">
 
 ## Antigravity analysis

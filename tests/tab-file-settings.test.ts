@@ -48,31 +48,66 @@ test("partial legacy clients pick up shortcut changes using RPC and stop polling
   assert.equal(reads, 2);
 });
 
-test("the closed panel immediately shows its selected number of newest entries", async () => {
+test("the closed panel filters within the selected history limit and restores the selected match", async () => {
   let limit = "50";
   assert.equal(historySettings.schema.parse({}).limit, limit);
-  const rows = Array.from({ length: 50 }, (_, id) => ({ id: String(id) }));
+  const rows = Array.from({ length: 50 }, (_, id) => ({
+    id: String(id), title: id === 6 || id === 30 ? "Nightly review" : "Build",
+    provider: "Codex", model: "Astra", archivedAt: "2026-01-01T12:00:00Z",
+  }));
   const bundle = await build({
     entryPoints: ["plugins/tab-recovery/client/closed-panel.tsx"], bundle: true, write: false,
     platform: "node", format: "cjs", external: ["@getpaseo/plugin", "@getpaseo/plugin/*", "@tanstack/react-query", "react", "react/*", "react-native"],
   });
-  const jsx = (type: unknown, props: any) => ({ type, props });
+  const controls = new Map<unknown, any>();
+  const jsx = (type: unknown, props: any) => {
+    controls.set(type, props);
+    return { type, props };
+  };
+  const state: unknown[] = [];
+  let nextHook = 0;
+  const restores: string[] = [];
   const modules: Record<string, unknown> = {
     "@getpaseo/plugin": { defineRpc: (c: unknown) => c, defineSettings: (s: unknown) => s },
-    "@getpaseo/plugin/client": { useSettings: () => ({ status: "ready", values: { limit } }), useRpc: () => () => {} },
+    "@getpaseo/plugin/client": {
+      useSettings: () => ({ status: "ready", values: { limit } }),
+      useRpc: ({ name }: { name: string }) => async ({ workspaceId, agentId }: { workspaceId: string; agentId: string }) => {
+        assert.equal(name, "agents.restore");
+        restores.push(`${workspaceId}/${agentId}`);
+      },
+    },
     "@getpaseo/plugin/client/react-native": { useToast: () => ({}), FlatList: "FlatList" },
-    "@tanstack/react-query": { useQuery: () => ({ data: { agents: rows } }) },
-    react: { useState: () => [null, () => {}] }, "react/jsx-runtime": { jsx, jsxs: jsx },
-    "react-native": { View: "View", Text: "Text" },
+    "@tanstack/react-query": { useQuery: () => ({ data: { agents: rows }, refetch: async () => {} }) },
+    react: { useState(initial: unknown) {
+      const index = nextHook++;
+      if (index === state.length) state.push(initial);
+      return [state[index], (value: unknown) => { state[index] = value; }];
+    } }, "react/jsx-runtime": { jsx, jsxs: jsx },
+    "react-native": { View: "View", Text: "Text", TextInput: "TextInput", Pressable: "Pressable" },
   };
   const context = { module: { exports: {} as any }, require: (name: string) => modules[name] };
   runInNewContext(bundle.outputFiles[0].text, context);
-  for (limit of ["50", "10", "25", "50"]) {
+  function render() {
+    nextHook = 0;
+    controls.clear();
     const outer = context.module.exports.ClosedAgentsPanel({ theme: { colors: {} }, host: { id: "h" }, layout: {}, workspaceId: "work" });
-    const content = outer.type(outer.props);
-    const list = content.props.children.find((entry: any) => entry?.type === "FlatList");
-    assert.deepEqual(list.props.data, rows.slice(0, Number(limit)));
+    outer.type(outer.props);
+    return controls.get("FlatList");
   }
+  for (limit of ["50", "10", "25", "50"]) {
+    assert.deepEqual(render().data, rows.slice(0, Number(limit)));
+  }
+  limit = "10";
+  controls.get("TextInput").onChangeText(" AsTrA   NIGHTLY ");
+  const filtered = render();
+  assert.deepEqual(filtered.data, [rows[6]]);
+  const result = filtered.renderItem({ item: filtered.data[0] });
+  result.type(result.props).props.onPress();
+  await flush();
+  assert.deepEqual(restores, ["work/6"]);
+  render();
+  controls.get("Pressable").onPress();
+  assert.deepEqual(render().data, rows.slice(0, 10));
 });
 
 test("the file command remains usable with the shortcut off and an enabled shortcut leaves editor saves alone", async () => {
@@ -88,6 +123,7 @@ test("the file command remains usable with the shortcut off and an enabled short
   const commands: Record<string, any> = {};
   const modules: Record<string, unknown> = {
     "react-native": { Platform: { OS: "web" } },
+    "@getpaseo/plugin/client": {}, // Older hosts use the English titles.
     "@getpaseo/plugin": { defineSettings: (s: unknown) => s, settingsRpc: () => ({ read: { name: "read" } }) },
     "./client/downloads": {
       createHostCheck: () => () => true, downloadFocusedFile: () => { shortcutCalls++; return true; },
@@ -110,14 +146,15 @@ test("the file command remains usable with the shortcut off and an enabled short
     }] : [] },
   };
   runInNewContext(bundle.outputFiles[0].text, context);
-  const dispose = context.module.exports.default({
+  const host = {
     rpc: async () => ({ status: "ready", values: { saveShortcut: enabled } }),
     paseo: { observeEvents: () => ({
       subscribe(value: typeof observer) { observer = value; return () => {}; }, release: async () => {},
     }) },
     addCommandCenterItem: (command: any) => { commands[command.id] = command; },
     addWorkspacePanel() {}, addSidebarFooterItem() {}, addSettingsScreen() {},
-  });
+  };
+  const dispose = context.module.exports.default(host);
   await flush();
   assert.equal(typeof keydown, "undefined");
   commands["download-current-file"].onSelect({ workspace: { id: "w", hostId: "daemon" }, rpc: () => {} });
@@ -137,4 +174,12 @@ test("the file command remains usable with the shortcut off and an enabled short
   assert.equal(shortcutCalls, 1);
   dispose();
   assert.equal(typeof keydown, "undefined");
+
+  modules["react-native"] = { Platform: { OS: "ios" } };
+  const native = { ...context, module: { exports: {} as any } };
+  runInNewContext(bundle.outputFiles[0].text, native);
+  const nativeCommands: string[] = [];
+  const disposeNative = native.module.exports.default({ ...host, addCommandCenterItem(command: any) { nativeCommands.push(command.id); } });
+  assert.deepEqual(nativeCommands, ["open-downloads"]);
+  disposeNative?.();
 });
