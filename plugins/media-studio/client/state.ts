@@ -116,6 +116,10 @@ export function clearFinishedTransfers(): void {
   transfers.set(transfers.get().filter((transfer) => transfer.status !== "done" && transfer.status !== "canceled"));
 }
 
+export function hasUploadRecord(uploadId: string): boolean {
+  return transfers.get().some(transfer => transfer.uploadId === uploadId);
+}
+
 export function useTransfers(): readonly Transfer[] {
   return useSyncExternalStore(transfers.subscribe, transfers.get);
 }

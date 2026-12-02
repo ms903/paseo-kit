@@ -10,7 +10,8 @@ import type { DiskUsage, HostSample, MemoryPressure, MemoryUsage } from "../shar
 const execFileAsync = promisify(execFile);
 
 const SAMPLE_INTERVAL_MS = 2000;
-const SAMPLE_GAP_MS = 10_000;
+// Keep continuity at the 30-second refresh option, allowing for scheduling jitter.
+const SAMPLE_GAP_MS = 45_000;
 // Disk usage moves slowly; there is no point in asking the kernel every two seconds.
 const DISK_INTERVAL_MS = 30_000;
 const MAC_MEMORY_INTERVAL_MS = 10_000;
@@ -271,6 +272,8 @@ export function startSampler(): { read(): Promise<HostStats>; stop(): void } {
     if (!previous) history.length = 0;
     const cpu = readCpuTimes();
     const net = readNetworkTotals();
+    const priorNet = previous?.net;
+    const validNet = net && priorNet && net.rx >= priorNet.rx && net.tx >= priorNet.tx;
     const seconds = elapsed / 1000;
     const totalDelta = previous ? cpu.total - previous.cpu.total : 0;
     const idleDelta = previous ? cpu.idle - previous.cpu.idle : 0;
@@ -281,8 +284,9 @@ export function startSampler(): { read(): Promise<HostStats>; stop(): void } {
       at: now,
       cpuPercent: totalDelta > 0 ? (1 - idleDelta / totalDelta) * 100 : 0,
       memoryPercent: (memory.usedBytes / memory.totalBytes) * 100,
-      rxBytesPerSec: net && previous?.net ? Math.max(net.rx - previous.net.rx, 0) / seconds : 0,
-      txBytesPerSec: net && previous?.net ? Math.max(net.tx - previous.net.tx, 0) / seconds : 0,
+      networkRateAvailable: !!validNet,
+      rxBytesPerSec: validNet ? (net.rx - priorNet.rx) / seconds : 0,
+      txBytesPerSec: validNet ? (net.tx - priorNet.tx) / seconds : 0,
     };
     history.push(current);
     if (history.length > HISTORY_LENGTH) history.shift();

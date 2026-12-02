@@ -103,6 +103,8 @@
     "files_other": "{{count}} files"
   },
   "transfers": {
+    "active": "{{count}} active",
+    "preparing": "Preparing…",
     "title": "Transfers",
     "clear": "Clear finished",
     "done": "Done",

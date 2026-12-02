@@ -10,7 +10,6 @@ import {
   gpuStatsRpc,
   hostStatsRpc,
   type DiskUsage,
-  type HostSample,
   type MemoryPressure,
   type MemoryUsage,
 } from "../shared/stats";
@@ -81,11 +80,6 @@ export function sumDisks(disks: readonly DiskUsage[]) {
     sum.availableBytes += disk.availableBytes;
   }
   return { ...sum, percent: diskPercent(sum) };
-}
-
-export function scaleToPeak(samples: readonly HostSample[], pick: (s: HostSample) => number) {
-  const peak = Math.max(1, ...samples.map(pick));
-  return samples.map((sample) => (pick(sample) / peak) * 100);
 }
 
 // A load above zero always shows a sliver, so a nearly idle meter is not mistaken for an empty one.

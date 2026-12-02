@@ -3,7 +3,7 @@ import { useAgent, useRpc, useSettings, useTranslation, type PluginWorkspacePane
 import { FlatList, Icon, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
 import { historySettings } from "../../shared/recovery/settings";
 import { closedAgentsRpc, restoreAgentRpc, type ClosedAgent } from "../../shared/recovery/agents";
 
@@ -30,6 +30,8 @@ function WorkspaceClosedAgents({ theme, host, layout, workspaceId, navigation }:
     queryFn: () => listClosed({ workspaceId }),
     refetchInterval: REFRESH_MS,
   });
+  const [search, setSearch] = useState("");
+  const [searchFocused, setSearchFocused] = useState(false);
   const [restoring, setRestoring] = useState<string | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
 
@@ -52,21 +54,48 @@ function WorkspaceClosedAgents({ theme, host, layout, workspaceId, navigation }:
   const limit = settings.status === "ready" ? Number(settings.values.limit) : 50;
   const agents = closed.data?.agents.slice(0, limit) ?? [];
 
+  const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = words.length ? agents.filter(agent => {
+    const label = [agent.title ?? t("untitled"), agent.provider, agent.model].join(" ").toLowerCase();
+    return words.every(word => label.includes(word));
+  }) : agents;
+
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: padding, paddingVertical: 12 }}>
         <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontSize: 17, fontWeight: "600" }}>{t("heading")}</Text>
-        {!!agents.length && <Text style={{ color: muted, fontSize: 12, fontVariant: ["tabular-nums"] }}>{agents.length}</Text>}
+        {!!agents.length && <Text accessibilityLiveRegion="polite" accessibilityLabel={words.length ? t("matches", { n: matches.length, total: agents.length }) : undefined}
+          style={{ color: muted, fontSize: 12, fontVariant: ["tabular-nums"] }}>
+          {words.length ? `${matches.length} / ${agents.length}` : agents.length}
+        </Text>}
       </View>
+      {!closed.isError && agents.length > 0 && (agents.length > 1 || !!search) && (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginHorizontal: padding, marginBottom: 8,
+          paddingLeft: 10, borderWidth: 1, borderRadius: 8, borderColor: searchFocused ? theme.colors.accent : theme.colors.border, backgroundColor: theme.colors.surface1 }}>
+          <Icon name="Search" size={15} color={muted} />
+          <TextInput accessibilityLabel={t("search")} placeholder={t("search")}
+            placeholderTextColor={muted} autoCapitalize="none" autoCorrect={false} returnKeyType="search"
+            value={search} onChangeText={setSearch} onFocus={() => setSearchFocused(true)} onBlur={() => setSearchFocused(false)}
+            style={{ outlineWidth: 0, flex: 1, minWidth: 0, minHeight: layout.compact ? 44 : 36, fontSize: 14, color: theme.colors.foreground }} />
+          {!!search && <Pressable accessibilityRole="button" accessibilityLabel={t("clear")}
+            onPress={() => setSearch("")} style={{ width: layout.compact ? 44 : 36, alignSelf: "stretch",
+              alignItems: "center", justifyContent: "center" }}>
+            <Icon name="X" size={15} color={muted} />
+          </Pressable>}
+        </View>
+      )}
       {closed.isError ? (
         <Empty theme={theme} icon="TriangleAlert" text={String(closed.error)} />
       ) : !closed.data || settings.status === "loading" ? (
         <Empty theme={theme} loading text={t("loading")} />
       ) : agents.length === 0 ? (
         <Empty theme={theme} icon="ArchiveRestore" text={t("empty")} />
+      ) : matches.length === 0 ? (
+        <Empty theme={theme} icon="Search" text={t("noMatch")} />
       ) : (
         <FlatList
-          data={agents}
+          data={matches}
+          keyboardShouldPersistTaps="handled"
           keyExtractor={(agent) => agent.id}
           contentContainerStyle={{ paddingHorizontal: 6, paddingBottom: 24 }}
           renderItem={({ item }) => (

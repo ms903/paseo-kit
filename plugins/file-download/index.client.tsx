@@ -1,20 +1,20 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { createHostCheck, downloadFile, downloadFocusedFile, NOT_A_FILE } from "./client/downloads";
+import { message } from "./client/messages";
 import { createHistoryPanel } from "./client/history-panel";
 import { DownloadSettingsScreen } from "./client/settings-screen";
 import { watchSaveShortcut } from "./client/shortcut-settings";
 import { NoticeHost } from "./client/notice-host";
-import { listenForSaveShortcut, readFocusedTab } from "./client/web";
+import { isWeb, listenForSaveShortcut, readFocusedTab } from "./client/web";
 
 export default function contribute(client: PluginClientContext) {
-  const ownsServer = createHostCheck(client.rpc);
-  client.addSettingsScreen({ id: "downloads", title: "Downloads", icon: "Download", Component: DownloadSettingsScreen });
+  client.addSettingsScreen({ id: "downloads", title: message("downloads"), icon: "Download", Component: DownloadSettingsScreen });
 
-  client.addCommandCenterItem({
+  if (isWeb) client.addCommandCenterItem({
     id: "download-current-file",
-    title: "Download current file",
+    title: message("download"),
     icon: "Download",
-    keywords: ["download", "save", "file", "export"],
+    keywords: ["download", "save", "file", "export", "下载", "保存"],
     context: "workspace",
     onSelect({ workspace, rpc }) {
       const focused = readFocusedTab();
@@ -26,9 +26,9 @@ export default function contribute(client: PluginClientContext) {
   });
   client.addCommandCenterItem({
     id: "open-downloads",
-    title: "Open downloads",
+    title: message("open"),
     icon: "FolderDown",
-    keywords: ["download", "history", "files"],
+    keywords: ["download", "history", "files", "下载", "记录"],
     context: "workspace",
     onSelect({ openPanel }) {
       openPanel("downloads");
@@ -36,14 +36,16 @@ export default function contribute(client: PluginClientContext) {
   });
   client.addWorkspacePanel({
     id: "downloads",
-    title: "Downloads",
+    title: message("downloads"),
     icon: "FolderDown",
     context: "workspace",
     locations: ["workspace", "explorer"],
     Component: createHistoryPanel(client.rpc),
   });
-  client.addSidebarFooterItem({ id: "notices", title: "Download notices", Component: NoticeHost });
+  client.addSidebarFooterItem({ id: "notices", title: message("notices"), Component: NoticeHost });
 
+  if (!isWeb) return;
+  const ownsServer = createHostCheck(client.rpc);
   return watchSaveShortcut(client, () => listenForSaveShortcut((event) => {
     if (downloadFocusedFile(client.rpc, ownsServer)) event.preventDefault();
   }));

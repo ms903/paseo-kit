@@ -274,12 +274,15 @@ export function Kbd({ theme, children }: { theme: PluginTheme; children: string 
   );
 }
 
-export function ProgressBar({ theme, value, tone }: { theme: PluginTheme; value: number; tone?: "accent" | "danger" | "success" | "warning" }) {
+export function ProgressBar({ theme, label, value, tone }: { theme: PluginTheme; label: string; value: number; tone?: "accent" | "danger" | "success" | "warning" }) {
   const { colors } = theme;
   const color = tone === "danger" ? colors.statusDanger : tone === "success" ? colors.statusSuccess : tone === "warning" ? colors.statusWarning : colors.accent;
+  const progress = Math.max(0, Math.min(1, value)) * 100;
   return (
-    <View style={{ height: 3, borderRadius: 2, backgroundColor: colors.surface2, overflow: "hidden" }}>
-      <View style={{ width: `${Math.max(0, Math.min(1, value)) * 100}%`, height: 3, borderRadius: 2, backgroundColor: color }} />
+    <View accessible accessibilityRole="progressbar" accessibilityLabel={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress)}
+      accessibilityValue={{ min: 0, max: 100, now: Math.round(progress) }}
+      style={{ height: 3, borderRadius: 2, backgroundColor: colors.surface2, overflow: "hidden" }}>
+      <View style={{ width: `${progress}%`, height: 3, borderRadius: 2, backgroundColor: color }} />
     </View>
   );
 }

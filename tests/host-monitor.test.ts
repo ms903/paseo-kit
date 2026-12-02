@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { createGpuSampler, parseNvidiaGpus, readDrmGpus } from "../plugins/host-monitor/server/gpus";
+import { trafficHistory } from "../plugins/host-monitor/client/traffic";
 import { startSampler } from "../plugins/host-monitor/server/sampler";
 import { gpuActivityRatio, gpuSummary } from "../plugins/host-monitor/client/format";
 
@@ -140,18 +141,45 @@ test("samples on demand, coalesces bursts and bounds history", async (t) => {
     t.mock.timers.tick(60_000);
     const responses = await Promise.all(Array.from({ length: 32 }, () => sampler.read()));
     assert.ok(responses.every((response) => response.history.length === 1));
+    assert.equal(responses[0].current.networkRateAvailable, false);
     t.mock.timers.tick(1_999);
     assert.equal((await sampler.read()).history.length, 1);
     t.mock.timers.tick(1);
     assert.equal((await sampler.read()).history.length, 2);
+    t.mock.timers.tick(30_120);
+    const slower = await sampler.read();
+    assert.equal(slower.history.length, 3);
+    if (slower.network) assert.equal(slower.current.networkRateAvailable, true);
     for (let i = 0; i < 95; i += 1) {
       t.mock.timers.tick(2_000);
       await sampler.read();
     }
     assert.equal((await sampler.read()).history.length, 90);
     t.mock.timers.tick(60_000);
-    assert.equal((await sampler.read()).history.length, 1);
+    const resumed = await sampler.read();
+    assert.equal(resumed.history.length, 1);
+    assert.equal(resumed.current.networkRateAvailable, false);
   } finally {
     sampler.stop();
   }
+});
+
+test("duplex traffic uses one scale, actual sample times and only contiguous readings", () => {
+  const sample = (at: number, rx: number, tx: number, networkRateAvailable = true) =>
+    ({ at, rxBytesPerSec: rx, txBytesPerSec: tx, networkRateAvailable });
+  const readings = [sample(0, 0, 0, false), sample(1000, 512, 1024), sample(2000, 2048, 0), sample(10000, 0, 64)];
+  const chart = trafficHistory(readings)!;
+  assert.equal(chart.peak, 2048);
+  assert.equal(chart.seconds, 10);
+  assert.ok(Math.abs(chart.columns[0].rx - 768) < 1e-9);
+  const downloaded = chart.columns.reduce((sum, bin) => sum + bin.rx, 0) * chart.seconds / chart.columns.length;
+  const uploaded = chart.columns.reduce((sum, bin) => sum + bin.tx, 0) * chart.seconds / chart.columns.length;
+  assert.ok(Math.abs(downloaded - (512 + 2048)) < 1e-9);
+  assert.ok(Math.abs(uploaded - (1024 + 8 * 64)) < 1e-9);
+  const steady = trafficHistory([sample(0, 0, 0, false), ...[2000, 4000, 34000].map(at => sample(at, 1024, 2048))])!;
+  assert.equal(steady.seconds, 34);
+  assert.equal(steady.columns.length, 3);
+  assert.ok(steady.columns.every(bin => Math.abs(bin.rx - 1024) < 1e-9 && Math.abs(bin.tx - 2048) < 1e-9));
+  assert.equal(trafficHistory([...readings, sample(12000, 0, 0, false), sample(14000, 512, 0)]), null);
+  assert.equal(trafficHistory([sample(1, 0, 0), sample(2001, 0, 0)])?.peak, 0);
 });

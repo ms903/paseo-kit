@@ -101,6 +101,8 @@
     "files_other": "{{count}} 个文件"
   },
   "transfers": {
+    "active": "{{count}} 个进行中",
+    "preparing": "准备中…",
     "title": "传输",
     "clear": "清除已完成",
     "done": "完成",

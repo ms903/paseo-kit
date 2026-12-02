@@ -11,6 +11,7 @@ import { settingsDefinition } from "../shared/settings";
 import { messages } from "./i18n";
 import { MediaViewer } from "./player";
 import { useEntryPoster } from "./queries";
+import { partitionTransfers } from "./transfer-queue";
 import { clearFinishedTransfers, dismissTransfer, onUploaded, useOpenRequest, useTransfers, type Transfer } from "./state";
 import type { WebFile } from "./web";
 import { discardPending, matchesPending, resumePending, uploadFiles } from "./transfers";
@@ -226,7 +227,7 @@ function TransferRow({ theme, transfer, onShow }: { theme: PluginTheme; transfer
   const seconds = transfer.retryAt ? Math.max(0, Math.ceil((transfer.retryAt - Date.now()) / 1000)) : 0;
   const status =
     transfer.status === "running"
-      ? amounts + resumed
+      ? transfer.kind === "download" && transfer.total === 0 ? t("transfers.preparing") : amounts + resumed
       : transfer.status === "retrying"
         ? `${seconds > 0 ? t("transfers.retrying", { seconds }) : t("transfers.reconnecting")} · ${amounts}`
         : transfer.status === "paused"
@@ -257,11 +258,12 @@ function TransferRow({ theme, transfer, onShow }: { theme: PluginTheme; transfer
           <Button theme={theme} compact icon="X" accessibilityLabel={t("transfers.dismiss")} onPress={() => dismissTransfer(transfer.id)} />
         )}
       </View>
-      <ProgressBar
+      {active && transfer.total > 0 && <ProgressBar
         theme={theme}
+        label={transfer.name}
         value={progress}
-        tone={transfer.status === "failed" ? "danger" : transfer.status === "done" ? "success" : "accent"}
-      />
+        tone={transfer.status === "retrying" ? "warning" : "accent"}
+      />}
       <Text
         numberOfLines={2}
         style={{
@@ -298,7 +300,7 @@ function PendingUploads({
     <View style={{ borderTopWidth: 1, borderTopColor: colors.border, padding: 10, gap: 4 }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>{t("pending.title")}</Text>
       <Text style={{ color: colors.foregroundMuted, fontSize: 10 }}>{t("pending.hint")}</Text>
-      {uploads.slice(0, 6).map((upload) => (
+      {uploads.map((upload) => (
         <View key={upload.uploadId} style={{ gap: 4, paddingVertical: 4 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <Icon name="CloudUpload" size={13} color={colors.foregroundMuted} />
@@ -308,7 +310,7 @@ function PendingUploads({
             {isWeb ? <Button theme={theme} compact icon="Play" label={t("pending.resume")} onPress={() => onResume(upload)} /> : null}
             <Button theme={theme} compact icon="Trash2" accessibilityLabel={t("pending.discard")} onPress={() => onDiscard(upload)} />
           </View>
-          <ProgressBar theme={theme} value={upload.size > 0 ? upload.receivedBytes / upload.size : 0} />
+          {upload.size > 0 && <ProgressBar theme={theme} label={upload.name} value={upload.receivedBytes / upload.size} />}
           <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 10 }}>
             {t("pending.progress", {
               done: formatBytes(upload.receivedBytes),
@@ -349,6 +351,7 @@ export function MediaPanel({ theme, layout, workspaceId, tab }: PluginWorkspaceP
   const list = useRpc(listRpc);
   const status = useRpc(statusRpc);
   const transfers = useTransfers();
+  const [queueExpanded, setQueueExpanded] = useState(true);
   const [dropActive, setDropActive] = useState(false);
   const [sourceOpen, setSourceOpen] = useState(false);
   const [viewerHeight, setViewerHeight] = useState(0);
@@ -403,11 +406,8 @@ export function MediaPanel({ theme, layout, workspaceId, tab }: PluginWorkspaceP
     enabled: !!base,
     refetchInterval: 10_000,
   });
-  const activeUploadIds = useMemo(
-    () => new Set(transfers.filter((transfer) => transfer.status !== "done" && transfer.status !== "canceled").map((transfer) => transfer.uploadId)),
-    [transfers],
-  );
-  const unfinished = (pending.data?.uploads ?? []).filter((upload) => !activeUploadIds.has(upload.uploadId));
+  const queue = useMemo(() => partitionTransfers(transfers, pending.data?.uploads), [transfers, pending.data]);
+  const unfinished = queue.pending;
   const transferStates = transfers.map((transfer) => transfer.status).join();
   useEffect(() => {
     void pending.refetch();
@@ -448,7 +448,8 @@ export function MediaPanel({ theme, layout, workspaceId, tab }: PluginWorkspaceP
 
   const discardFromList = (upload: PendingUpload) => {
     void discardPending(upload)
-      .then(() => {
+      .then((discarded) => {
+        if (!discarded) return;
         toast.show(t("pending.discarded"), { variant: "default", durationMs: 1500 });
         return pending.refetch();
       })
@@ -477,7 +478,7 @@ export function MediaPanel({ theme, layout, workspaceId, tab }: PluginWorkspaceP
   const narrow = layout.compact;
   const showList = !narrow || !state.selected;
   const showViewer = !!state.selected && (!narrow || !!state.selected);
-  const visibleTransfers = transfers.slice(0, 6);
+  const queueSize = transfers.length + unfinished.length;
   const remoteHosts = hosts.data?.remoteHosts ?? [];
 
   const fileEntries = entries.filter((entry) => entry.kind !== "directory");
@@ -640,21 +641,31 @@ export function MediaPanel({ theme, layout, workspaceId, tab }: PluginWorkspaceP
         />
       )}
 
-      <PendingUploads theme={theme} uploads={unfinished} root={base ?? ""} locale={locale} onResume={resumeFromList} onDiscard={discardFromList} />
-
-      {visibleTransfers.length > 0 ? (
-        <View style={{ borderTopWidth: 1, borderTopColor: colors.border, paddingHorizontal: 12, paddingVertical: 10, gap: 2 }}>
-          <View style={{ flexDirection: "row", alignItems: "center" }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600", flex: 1, textTransform: "uppercase", letterSpacing: 0.5 }}>{t("transfers.title")}</Text>
-            <Pressable onPress={clearFinishedTransfers} accessibilityRole="button">
-              <Text style={{ color: colors.accent, fontSize: 11 }}>{t("transfers.clear")}</Text>
+      {queueSize > 0 && (
+        <View style={{ maxHeight: "42%", borderTopWidth: 1, borderTopColor: colors.border, paddingHorizontal: 12 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Pressable accessibilityRole="button" accessibilityState={{ expanded: queueExpanded }} onPress={() => setQueueExpanded(!queueExpanded)}
+              style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minHeight: narrow ? 44 : 36 }}>
+              <Icon name={queueExpanded ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} />
+              <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>{t("transfers.title")} · {queueSize}</Text>
+              {queue.active.length > 0 && <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("transfers.active", { count: queue.active.length })}</Text>}
             </Pressable>
+            {queue.finished.length > 0 && <Pressable onPress={clearFinishedTransfers} accessibilityRole="button"
+              style={{ minHeight: narrow ? 44 : 36, justifyContent: "center" }}>
+              <Text style={{ color: colors.accent, fontSize: 11 }}>{t("transfers.clear")}</Text>
+            </Pressable>}
           </View>
-          {visibleTransfers.map((transfer) => (
-            <TransferRow key={transfer.id} theme={theme} transfer={transfer} onShow={(path) => update({ selected: path })} />
-          ))}
+          {queueExpanded && <ScrollView nestedScrollEnabled style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 8, gap: 2 }}>
+            {[...queue.active, ...queue.attention].map((transfer) => (
+              <TransferRow key={transfer.id} theme={theme} transfer={transfer} onShow={(path) => update({ selected: path })} />
+            ))}
+            <PendingUploads theme={theme} uploads={unfinished} root={base ?? ""} locale={locale} onResume={resumeFromList} onDiscard={discardFromList} />
+            {queue.finished.map((transfer) => (
+              <TransferRow key={transfer.id} theme={theme} transfer={transfer} onShow={(path) => update({ selected: path })} />
+            ))}
+          </ScrollView>}
         </View>
-      ) : null}
+      )}
     </View>
   );
 

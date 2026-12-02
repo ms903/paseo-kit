@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activityWeeks, metricValue, modelUsage } from "../plugins/ccusage-stats/client/dashboard-data";
+import { activityWeeks, cardHistory, formatHistoryReading, metricValue, modelShare, modelUsage } from "../plugins/ccusage-stats/client/dashboard-data";
 import { filterUsageReport } from "../plugins/ccusage-stats/client/report-filter";
 import { createSessionList } from "../plugins/ccusage-stats/server/session-list";
 import { EMPTY_USAGE, type SessionUsage, type UsageReport } from "../plugins/ccusage-stats/shared/usage";
@@ -52,4 +52,28 @@ test("lifetime session ranking covers earlier pages and keeps activity sorting a
   const page = list(rows, { sort: "tokens", agent: "codex", offset: 12 }, true);
   assert.equal(page.sessions[0].id, rows[0].id);
   assert.equal(page.total, 13);
+});
+
+test("past KPI windows end at the inspected period and the all-time window ends at the latest", () => {
+  const days = Array.from({ length: 20 }, (_, i) => ({ period: String(i + 1), usage: EMPTY_USAGE, agents: [] }));
+  assert.deepEqual(cardHistory(days, "daily", "13"), days.slice(1, 13));
+  assert.deepEqual(cardHistory(days, "daily", "1"), days.slice(0, 1));
+  assert.deepEqual(cardHistory(days, "total", "all"), days.slice(-12));
+});
+
+test("model percentages and history readouts follow the chosen metric and preserve unknown prices", () => {
+  const model = { ...EMPTY_USAGE, totalTokens: 100, cost: 4 };
+  const period = { ...EMPTY_USAGE, totalTokens: 1000, cost: 5 };
+  assert.equal(modelShare(model, period, "tokens"), 0.1);
+  assert.equal(modelShare(model, period, "cost"), 0.8);
+  assert.equal(modelShare(model, { ...period, cost: null }, "cost"), null);
+  assert.equal(modelShare({ ...model, cost: null }, period, "cost"), null);
+  assert.equal(modelShare({ ...model, cost: 0 }, period, "cost"), 0);
+  assert.equal(modelShare(model, { ...period, cost: 0 }, "cost"), null);
+  assert.equal(formatHistoryReading(123456, "output"), "123,456 tokens");
+  assert.equal(formatHistoryReading(null, "cost"), "—");
+  assert.equal(formatHistoryReading(0, "cost"), "$0.00");
+  assert.equal(formatHistoryReading(0.00245, "cost"), "$0.00245");
+  assert.equal(formatHistoryReading(0.0000001, "cost"), "<$0.000001");
+  assert.equal(formatHistoryReading(0.14324, "cache"), "14.32%");
 });
