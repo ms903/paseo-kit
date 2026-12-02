@@ -1,9 +1,13 @@
-import type { ColabAccount, ColabMachine, ColabStatus } from "../shared/status";
+import type { ColabAccount, ColabMachine, ColabRateSample, ColabStatus } from "../shared/status";
 import { readColabCommand, StatusError } from "./command";
 
 const CACHE_MS = 55_000;
 const MANUAL_CACHE_MS = 5_000;
 const RETAIN_MS = 60 * 60_000;
+const HISTORY_LIMIT = 24;
+const HISTORY_BUCKET_MS = 60_000;
+// Allow a missed tick at the slowest (5-minute) polling interval plus CLI latency.
+const HISTORY_MAX_GAP_MS = 11 * 60_000;
 
 type Row = Record<string, unknown>;
 function isRow(value: unknown): value is Row {
@@ -48,6 +52,21 @@ function retained(name: string, previous: ColabAccount | undefined, at: number):
   };
 }
 
+function recordRate(previous: ColabStatus | undefined, accounts: Map<string, ColabAccount>, sample: ColabRateSample) {
+  const history = previous?.rateHistory ?? [];
+  const last = history.at(-1);
+  const elapsed = last ? sample.at - last.at : Infinity;
+  if (!previous || !last || elapsed < 0 || elapsed > HISTORY_MAX_GAP_MS ||
+      previous.accounts.length !== accounts.size || !previous.accounts.every(({ name }) => accounts.has(name))) {
+    return [sample];
+  }
+  // Keep the latest actual reading in each minute, even on repeated manual refreshes.
+  if (Math.floor(sample.at / HISTORY_BUCKET_MS) === Math.floor(last.at / HISTORY_BUCKET_MS)) {
+    return [...history.slice(0, -1), sample];
+  }
+  return [...history.slice(-(HISTORY_LIMIT - 1)), sample];
+}
+
 // Consume only the published JSON fields. Raw errors, endpoints and lease records
 // may contain account-local paths or credentials and stay off the wire.
 export function parseStatus(text: string, at: number, previous?: ColabStatus): ColabStatus {
@@ -55,12 +74,14 @@ export function parseStatus(text: string, at: number, previous?: ColabStatus): C
   try { rows = JSON.parse(text); } catch { throw new StatusError("invalid"); }
   if (!Array.isArray(rows) || !rows.length) throw new StatusError("invalid");
   const accounts = new Map<string, ColabAccount>();
+  let totalRate: number | null = 0;
   for (const row of rows) {
     if (!isRow(row) || typeof row.account !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(row.account)
       || accounts.has(row.account)) throw new StatusError("invalid");
     const account = retained(row.account, previous?.accounts.find(item => item.name === row.account), at);
     const { balance, rate_per_hour: rate } = row;
     const hasUsage = finite(balance) && finite(rate);
+    totalRate = totalRate !== null && hasUsage && rate >= 0 ? totalRate + rate : null;
     if (hasUsage) {
       account.balance = balance;
       account.rate = rate;
@@ -77,7 +98,8 @@ export function parseStatus(text: string, at: number, previous?: ColabStatus): C
     }
     accounts.set(account.name, account);
   }
-  return { checkedAt: at, issue: null, accounts: [...accounts.values()] };
+  const rateHistory = finite(totalRate) ? recordRate(previous, accounts, { at, rate: totalRate }) : [];
+  return { checkedAt: at, issue: null, accounts: [...accounts.values()], rateHistory };
 }
 
 export function createColabSampler(read: (signal: AbortSignal) => Promise<string> = readColabCommand, now = Date.now) {
@@ -94,6 +116,7 @@ export function createColabSampler(read: (signal: AbortSignal) => Promise<string
       cached = {
         checkedAt, issue: error instanceof StatusError ? error.issue : "unavailable",
         accounts: cached?.accounts.map(account => retained(account.name, account, checkedAt)) ?? [],
+        rateHistory: [],
       };
     }
     return cached;
@@ -102,7 +125,8 @@ export function createColabSampler(read: (signal: AbortSignal) => Promise<string
   return {
     read(refresh = false): Promise<ColabStatus> {
       if (pending) return pending;
-      if (cached && now() - cached.checkedAt < (refresh ? MANUAL_CACHE_MS : CACHE_MS)) return Promise.resolve(cached);
+      const age = cached ? now() - cached.checkedAt : Infinity;
+      if (cached && age >= 0 && age < (refresh ? MANUAL_CACHE_MS : CACHE_MS)) return Promise.resolve(cached);
       pending = collect().finally(() => { pending = undefined; });
       return pending;
     },

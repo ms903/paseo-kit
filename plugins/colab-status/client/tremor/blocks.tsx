@@ -3,6 +3,7 @@
 // https://github.com/tremorlabs/tremor-blocks/blob/b319e8d3d3678a4f60f4802f7e85bc1abc52d598/src/content/components/kpi-cards/kpi-card-01.tsx
 // https://github.com/tremorlabs/tremor-blocks/blob/b319e8d3d3678a4f60f4802f7e85bc1abc52d598/src/content/components/grid-lists/grid-list-06.tsx
 import type { PluginTheme } from "@getpaseo/plugin";
+import type { ReactNode } from "react";
 import { Text, View } from "react-native";
 
 export function StatusBadge({ label, tone, theme }: {
@@ -19,13 +20,16 @@ export function StatusBadge({ label, tone, theme }: {
   </View>;
 }
 
-export function Kpi({ theme, label, value, unit }: { theme: PluginTheme; label: string; value: string; unit: string }) {
-  return <View style={{ flexGrow: 1, flexShrink: 1, gap: 3 }}>
+export function Kpi({ theme, label, value, unit, valueLabel, valueId, children }: {
+  theme: PluginTheme; label: string; value: string; unit: string;
+  valueLabel?: string; valueId?: string; children?: ReactNode;
+}) {
+  return <View style={{ flexBasis: "44%", flexGrow: 1, minWidth: 105, gap: 3 }}>
     <Text style={{ fontSize: 12, fontWeight: "500", color: theme.colors.foregroundMuted }}>{label}</Text>
-    <View style={{ flexDirection: "row", alignItems: "baseline", flexWrap: "wrap", columnGap: 4 }}>
-      <Text style={{ fontSize: 22, lineHeight: 27, fontWeight: "600", letterSpacing: -0.7,
-        fontVariant: ["tabular-nums"], color: theme.colors.foreground }}>{value}</Text>
-      <Text style={{ fontSize: 12, fontWeight: "500", color: theme.colors.foregroundMuted }}>{unit}</Text>
-    </View>
+    <Text testID={valueId} accessibilityLabel={valueLabel} style={{ fontSize: 22, lineHeight: 27, fontWeight: "600",
+      letterSpacing: -0.7, fontVariant: ["tabular-nums"], color: theme.colors.foreground }}>
+      {value}<Text style={{ fontSize: 12, letterSpacing: 0, fontWeight: "500", color: theme.colors.foregroundMuted }}> {unit}</Text>
+    </Text>
+    {children}
   </View>;
 }

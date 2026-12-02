@@ -22,7 +22,7 @@ The license accompanies ccusage-stats in server/licenses/agent-speed-MIT.txt.
 The Token Usage session interface adapts Tremor Blocks' KPI cards, Grid List and
 Tabs to React Native. Copyright (c) 2025 Tremor Labs, Inc., licensed under MIT.
 Its license text accompanies ccusage-stats in client/tremor/LICENSE.
-Colab Status adapts KPI Card 01 and Grid List 06 from the same project.
+Colab Status adapts KPI Cards 01 and 21, CategoryBar, and Grid List 06 from the same project.
 Its copy of the MIT license is in plugins/colab-status/client/tremor/LICENSE.
 
 The workspace, recovery, artifact and download lists adapt Primer React ActionList

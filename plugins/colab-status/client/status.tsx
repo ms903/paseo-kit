@@ -3,10 +3,13 @@ import { useRpc, useSettings, type PluginPopoverProps, type PluginSidebarItemPro
 import { Icon } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pressable, Text, View, type PressableStateCallbackType, type TextStyle } from "react-native";
+import { useMemo } from "react";
 import { defaults, settingsDefinition } from "../shared/settings";
 import { colabStatusRpc, type ColabAccount, type ColabMachine } from "../shared/status";
 import { useLabels, type Labels } from "./messages";
 import { formatReading, summarize } from "./summary";
+import { AccountSwatch, BalanceBar, balanceShares, RateSparkline, type BalanceShare } from "./charts";
+import { useKpiReading } from "./motion";
 import { Kpi, StatusBadge } from "./tremor/blocks";
 
 type Hover = PressableStateCallbackType & { hovered?: boolean };
@@ -88,15 +91,36 @@ function MachineRow({ machine, observedAt, theme, copy }: {
   </View>;
 }
 
-function AccountGroup({ account, checkedAt, theme, copy, transportError }: {
-  account: ColabAccount; checkedAt: number; theme: PluginTheme; copy: Labels; transportError: boolean;
+function BalanceKpi({ theme, copy, amount, partial, reliable, scope, shares }: {
+  theme: PluginTheme; copy: Labels; amount: number | null; partial: boolean;
+  reliable: boolean; scope: string; shares: BalanceShare[];
+}) {
+  const { t, locale } = copy;
+  const shown = useKpiReading(amount, { reliable, scope });
+  const format = useMemo(() => new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }), [locale]);
+  const splitLabel = t("balanceSplit");
+  return <Kpi theme={theme} label={t(partial ? "knownBalance" : "remaining")} unit="CU" valueId="colab-balance-value"
+    valueLabel={t("balance", { n: amount === null ? "—" : format.format(amount) })} value={shown === null ? "—" : format.format(shown)}>
+    {shares.length > 0 && <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 22 }}>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10 }}>{splitLabel}</Text>
+      <View style={{ flex: 1 }}>
+        <BalanceBar theme={theme} shares={shares} label={splitLabel + " · " + shares.map(s =>
+          s.name + " " + Math.round(s.share * 100) + "%").join(", ")} />
+      </View>
+    </View>}
+  </Kpi>;
+}
+
+function AccountGroup({ account, checkedAt, theme, copy, transportError, shares }: {
+  account: ColabAccount; checkedAt: number; theme: PluginTheme; copy: Labels; transportError: boolean; shares: BalanceShare[];
 }) {
   const { t, locale } = copy;
   const staleUsage = account.usageAt !== null && (transportError || account.usageAt !== checkedAt);
   const staleMachines = account.machinesAt !== null && (transportError || account.machinesAt !== checkedAt);
   const caption: TextStyle = { color: theme.colors.foregroundMuted, fontSize: 11 };
   return <View style={{ borderTopWidth: 1, borderColor: theme.colors.border, paddingTop: 8, gap: 7 }}>
-    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: 6, rowGap: 2 }}>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 6, rowGap: 2 }}>
+      <AccountSwatch theme={theme} shares={shares} name={account.name} />
       <Text style={{ flexGrow: 1, flexShrink: 1, fontSize: 13, color: theme.colors.foreground, fontWeight: "600" }}>{account.name}</Text>
       <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
         {t("balance", { n: formatReading(account.balance, locale) })}
@@ -120,16 +144,25 @@ export function ColabStatusPanel({ host, theme, layout }: PluginPopoverProps) {
   const { t, locale } = copy;
   const { data } = query;
   const total = summarize(data);
+  const accounts = data?.accounts ?? [];
+  const freshUsage = !!data && !query.isError && !data.issue && accounts.length > 0
+    && accounts.every(a => a.usageAt === data.checkedAt);
+  const scope = JSON.stringify([host.id, ...accounts.map(a => a.name).sort()]);
+  const shares = query.isError ? [] : balanceShares(data);
+  const rates = freshUsage && !total.partialRate ? data?.rateHistory ?? [] : [];
+  const span = rates.length >= 3 ? Math.round((rates[rates.length - 1].at - rates[0].at) / 60_000) : 0;
   const error = query.isError ? t("disconnected") : data?.issue ? t(data.issue) : null;
   const warning = total.stale || query.isRefetchError;
   const caption = { color: theme.colors.foregroundMuted, fontSize: 12 };
   return <View testID="colab-status-panel" style={{ width: layout.compact ? undefined : 328, maxWidth: "100%", padding: layout.compact ? 4 : 0, gap: 10 }}>
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-      <View style={{ padding: 5, borderRadius: 7, backgroundColor: "#F59E0B17" }}>
-        <Icon name="Link2" size={16} color={theme.colors.statusWarning} />
-      </View>
-      <Text accessibilityRole="header" style={{ flex: 1, fontSize: 16, fontWeight: "600", color: theme.colors.foreground }}>{t("title")}</Text>
-      {data && <Text style={{ ...caption, fontSize: 11 }}>{t("checked", { time: timeLabel(data.checkedAt, locale) })}</Text>}
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 7 }}>
+      {!layout.compact && <>
+        <View style={{ padding: 5, borderRadius: 7, backgroundColor: "#F59E0B17" }}>
+          <Icon name="Link2" size={16} color={theme.colors.statusWarning} />
+        </View>
+        <Text accessibilityRole="header" style={{ flex: 1, fontSize: 16, fontWeight: "600", color: theme.colors.foreground }}>{t("title")}</Text>
+      </>}
+      {data && <Text style={{ ...caption, flexGrow: layout.compact ? 1 : 0, fontSize: 11 }}>{t("checked", { time: timeLabel(data.checkedAt, locale) })}</Text>}
       <Pressable testID="colab-status-refresh" accessibilityRole="button" accessibilityLabel={t("refresh")}
         accessibilityState={{ disabled: query.isFetching, busy: query.isFetching }} disabled={query.isFetching} onPress={refresh}
         style={({ hovered, pressed }: Hover) => ({ minWidth: layout.compact ? 44 : 30, minHeight: layout.compact ? 44 : 30, borderRadius: 6,
@@ -141,8 +174,16 @@ export function ColabStatusPanel({ host, theme, layout }: PluginPopoverProps) {
     {!!data?.accounts.length && <>
       <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 16, rowGap: 8, padding: 12, borderWidth: 1,
         borderColor: theme.colors.border, backgroundColor: theme.colors.surface0, borderRadius: 9 }}>
-        <Kpi theme={theme} label={t(total.partialBalance ? "knownBalance" : "remaining")} value={formatReading(total.balance, locale)} unit="CU" />
-        <Kpi theme={theme} label={t(total.partialRate ? "knownRate" : "burn")} value={formatReading(total.rate, locale)} unit="CU/h" />
+        <BalanceKpi theme={theme} copy={copy} amount={total.balance} partial={total.partialBalance}
+          reliable={freshUsage && !total.partialBalance} scope={scope} shares={shares} />
+        <Kpi theme={theme} label={t(total.partialRate ? "knownRate" : "burn")} value={formatReading(total.rate, locale)} unit="CU/h">
+          {span > 0 && <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 5 }}>
+            <RateSparkline theme={theme} points={rates} label={t("rateTrend", {
+              span, from: formatReading(rates[0].rate, locale), to: formatReading(rates[rates.length - 1].rate, locale),
+            })} />
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10 }}>{t("trendSpan", { n: span })}</Text>
+          </View>}
+        </Kpi>
       </View>
       <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
         <Text accessibilityRole="header" style={{ flexGrow: 1, fontSize: 13, fontWeight: "600", color: theme.colors.foreground }}>{t("available")}</Text>
@@ -153,6 +194,6 @@ export function ColabStatusPanel({ host, theme, layout }: PluginPopoverProps) {
     {error && <Text accessibilityLiveRegion="polite" style={{ ...caption, color: theme.colors.statusWarning }}>{error}</Text>}
     {data && !data.accounts.length && !error && <Text style={caption}>{t("noAccounts")}</Text>}
     {data?.accounts.map(account => <AccountGroup key={account.name} account={account} checkedAt={data.checkedAt}
-      transportError={query.isError} theme={theme} copy={copy} />)}
+      shares={shares} transportError={query.isError} theme={theme} copy={copy} />)}
   </View>;
 }
