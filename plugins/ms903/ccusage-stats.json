@@ -11,21 +11,21 @@
   },
   "repository": {
     "url": "https://github.com/ms903/paseo-kit",
-    "commit": "1c5d886c2026414bacaba5a8b3ee50c947ed75e8"
+    "commit": "982c27d745c5d83b81d94d8fb46261f971c08194"
   },
   "artifact": {
     "kind": "git",
     "remote": "https://github.com/ms903/paseo-kit.git",
-    "commit": "1c5d886c2026414bacaba5a8b3ee50c947ed75e8",
+    "commit": "982c27d745c5d83b81d94d8fb46261f971c08194",
     "pluginPath": "plugins/ccusage-stats"
   },
   "media": [
-    "https://raw.githubusercontent.com/ms903/paseo-kit/1c5d886c2026414bacaba5a8b3ee50c947ed75e8/plugins/ccusage-stats/assets/screenshot.png",
-    "https://raw.githubusercontent.com/ms903/paseo-kit/1c5d886c2026414bacaba5a8b3ee50c947ed75e8/plugins/ccusage-stats/assets/details.png"
+    "https://raw.githubusercontent.com/ms903/paseo-kit/982c27d745c5d83b81d94d8fb46261f971c08194/plugins/ccusage-stats/assets/screenshot.png",
+    "https://raw.githubusercontent.com/ms903/paseo-kit/982c27d745c5d83b81d94d8fb46261f971c08194/plugins/ccusage-stats/assets/details.png"
   ],
-  "submittedAt": "2026-12-01T17:21:24Z",
-  "reviewedAt": "2026-12-01T17:21:24Z",
-  "updatedAt": "2026-12-01T17:21:24Z",
-  "publishedAt": "2026-12-01T17:21:24Z",
-  "readme": "Agent token usage, cost, live activity and session performance on your Paseo daemon\n\nVersion 0.4.2. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/1c5d886c2026414bacaba5a8b3ee50c947ed75e8/plugins/ccusage-stats)"
+  "submittedAt": "2026-12-02T17:57:07Z",
+  "reviewedAt": "2026-12-02T17:57:07Z",
+  "updatedAt": "2026-12-02T17:57:07Z",
+  "publishedAt": "2026-12-02T17:57:07Z",
+  "readme": "Agent token usage, cost, live activity and session performance on your Paseo daemon\n\nVersion 0.5.0. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/982c27d745c5d83b81d94d8fb46261f971c08194/plugins/ccusage-stats)"
 }
