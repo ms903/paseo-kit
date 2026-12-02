@@ -99,7 +99,7 @@ function RecordRow({
         : t("preparing")
       : record.status === "failed"
         ? [t("failed"), record.error].filter(Boolean).join(" · ")
-        : record.status === "canceled" ? t("canceled") : [t("done"), formatBytes(record.total), record.completedAt !== null && formatAgo(record.completedAt, Date.now(), locale)].filter(Boolean).join(" · ");
+        : record.status === "canceled" ? t("canceled") : [t("done"), formatBytes(record.total), record.completedAt != null && formatAgo(record.completedAt, Date.now(), locale)].filter(Boolean).join(" · ");
   return (
     <View
       style={{ flexDirection: "row", alignItems: "center", gap: compact ? 3 : 8, minHeight: 56, paddingHorizontal: compact ? 4 : 10, paddingVertical: 7 }}

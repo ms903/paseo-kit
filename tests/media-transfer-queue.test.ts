@@ -22,7 +22,7 @@ test("a long transfer stays visible after six newer completions and recoverable 
   assert.deepEqual(finished.map(row => row.id), ["12", "11", "10", "9", "8", "7", "6", "1"]);
 });
 
-test("resuming binds the saved progress before hashing and coalesces stale pending rows throughout the transfer", async () => {
+test("resuming binds the saved progress before hashing and coalesces stale pending rows throughout the transfer", { timeout: 5000 }, async () => {
   const { build } = await import("esbuild");
   const { runInNewContext } = await import("node:vm");
   const { resolve } = await import("node:path");
@@ -45,11 +45,12 @@ test("resuming binds the saved progress before hashing and coalesces stale pendi
   const pending = { uploadId: "upload-1", name: file.name, dir: "/render", size: 1, receivedBytes: 1,
     lastModified: file.lastModified, updatedAt: new Date().toISOString() };
   const staleList = [pending];
-  let begins = 0, releaseBegin!: () => void;
+  let begins = 0, releaseBegin!: () => void, firstBegin!: () => void;
+  const firstRequest = new Promise<void>(resolve => { firstBegin = resolve; });
   api.setPluginClient({ rpc: async ({ name }: { name: string }) => {
     if (name === "upload.begin") {
       begins++;
-      if (begins === 1) await new Promise<void>(resolve => { releaseBegin = resolve; });
+      if (begins === 1) await new Promise<void>(resolve => { releaseBegin = resolve; firstBegin(); });
       if (begins === 2) throw new Error("EACCES");
       return { uploadId: pending.uploadId, receivedBytes: 1, received: [[0, 1]] };
     }
@@ -69,7 +70,7 @@ test("resuming binds the saved progress before hashing and coalesces stale pendi
   observed("running");
   assert.equal((await api.resumePending(pending, file)).length, 0);
   assert.equal(await api.discardPending(pending), false);
-  while (!releaseBegin) await new Promise(resolve => setImmediate(resolve));
+  await firstRequest;
   observed("running").pause!();
   releaseBegin();
   await first;
