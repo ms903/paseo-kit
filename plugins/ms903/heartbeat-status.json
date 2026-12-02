@@ -17,20 +17,20 @@
   },
   "repository": {
     "url": "https://github.com/ms903/paseo-kit",
-    "commit": "982c27d745c5d83b81d94d8fb46261f971c08194"
+    "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59"
   },
   "artifact": {
     "kind": "git",
     "remote": "https://github.com/ms903/paseo-kit.git",
-    "commit": "982c27d745c5d83b81d94d8fb46261f971c08194",
+    "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59",
     "pluginPath": "plugins/heartbeat-status"
   },
   "media": [
-    "https://raw.githubusercontent.com/ms903/paseo-kit/982c27d745c5d83b81d94d8fb46261f971c08194/plugins/heartbeat-status/preview.png"
+    "https://raw.githubusercontent.com/ms903/paseo-kit/aa194d45a89f81f5e4130c9864c0ddfe13007b59/plugins/heartbeat-status/preview.png"
   ],
-  "submittedAt": "2026-12-02T17:57:10Z",
-  "reviewedAt": "2026-12-02T17:57:10Z",
-  "updatedAt": "2026-12-02T17:57:10Z",
-  "publishedAt": "2026-12-02T17:57:10Z",
-  "readme": "Customize workspace lists, track subagents and heartbeats, and reopen closed sessions.\n\nVersion 0.4.0. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/982c27d745c5d83b81d94d8fb46261f971c08194/plugins/heartbeat-status)"
+  "submittedAt": "2026-12-01T16:49:23Z",
+  "reviewedAt": "2026-12-01T16:49:23Z",
+  "updatedAt": "2026-12-01T16:49:23Z",
+  "publishedAt": "2026-12-01T16:49:23Z",
+  "readme": "Customize workspace lists, track subagents and heartbeats, and reopen closed sessions.\n\nVersion 0.3.2. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/aa194d45a89f81f5e4130c9864c0ddfe13007b59/plugins/heartbeat-status)"
 }

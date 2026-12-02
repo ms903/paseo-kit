@@ -11,18 +11,18 @@
   },
   "repository": {
     "url": "https://github.com/ms903/paseo-kit",
-    "commit": "982c27d745c5d83b81d94d8fb46261f971c08194"
+    "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59"
   },
   "artifact": {
     "kind": "git",
     "remote": "https://github.com/ms903/paseo-kit.git",
-    "commit": "982c27d745c5d83b81d94d8fb46261f971c08194",
+    "commit": "aa194d45a89f81f5e4130c9864c0ddfe13007b59",
     "pluginPath": "plugins/tab-recovery"
   },
   "media": [],
-  "submittedAt": "2026-12-02T17:57:12Z",
-  "reviewedAt": "2026-12-02T17:57:12Z",
-  "updatedAt": "2026-12-02T17:57:12Z",
-  "publishedAt": "2026-12-02T17:57:12Z",
-  "readme": "Reopen agent tabs that were closed, and so archived, by accident\n\nVersion 0.2.0. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/982c27d745c5d83b81d94d8fb46261f971c08194/plugins/tab-recovery)"
+  "submittedAt": "2026-12-01T16:50:25Z",
+  "reviewedAt": "2026-12-01T16:50:25Z",
+  "updatedAt": "2026-12-01T16:50:25Z",
+  "publishedAt": "2026-12-01T16:50:25Z",
+  "readme": "Reopen agent tabs that were closed, and so archived, by accident\n\nVersion 0.1.2. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/aa194d45a89f81f5e4130c9864c0ddfe13007b59/plugins/tab-recovery)"
 }
