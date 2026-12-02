@@ -2,6 +2,7 @@ import { defineTranslations, useTranslation } from "@getpaseo/plugin/client";
 
 const en = {
   title: "Colab status", remaining: "Remaining balance", burn: "Current usage rate",
+  balanceSplit: "By account", trendSpan: "{{n}} min", rateTrend: "Rate over {{span}} min, from {{from}} to {{to}} CU/h",
   machines_one: "{{count}} runtime", machines_other: "{{count}} runtimes", unknownCount: "— runtimes",
   knownBalance: "Known balance", knownRate: "Known usage rate", known: "Known {{value}}",
   available: "Runtimes", empty: "No active runtimes", managed: "Managed", external: "Unmanaged",
@@ -22,6 +23,7 @@ const en = {
 } as const;
 const zh: Record<keyof typeof en, string> = {
   title: "Colab 状态", remaining: "剩余额度", burn: "消耗速度",
+  balanceSplit: "账号占比", trendSpan: "近 {{n}} 分钟", rateTrend: "近 {{span}} 分钟消耗速率从 {{from}} 到 {{to}} CU/h",
   machines_one: "{{count}} 台运行中", machines_other: "{{count}} 台运行中", unknownCount: "— 台",
   knownBalance: "已知剩余额度", knownRate: "已知消耗速度", known: "已知 {{value}}",
   available: "运行实例", empty: "暂无运行实例", managed: "受管", external: "非受管",

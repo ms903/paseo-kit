@@ -19,14 +19,18 @@ const account = z.object({
   issue: z.enum(["auth", "unavailable"]).nullable(),
 });
 
+const rateSample = z.object({ at: z.number(), rate: z.number() });
+
 const status = z.object({
   checkedAt: z.number(),
   issue: z.enum(["missing", "timeout", "unavailable", "invalid"]).nullable(),
   accounts: z.array(account),
+  rateHistory: z.array(rateSample).optional(),
 });
 
 export type ColabMachine = z.infer<typeof machine>;
 export type ColabAccount = z.infer<typeof account>;
+export type ColabRateSample = z.infer<typeof rateSample>;
 export type ColabStatus = z.infer<typeof status>;
 
 export const colabStatusRpc = defineRpc({
