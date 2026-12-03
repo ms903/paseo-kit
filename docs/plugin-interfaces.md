@@ -7,7 +7,7 @@
 | [Colab 状态](../plugins/colab-status) | 0.2.0 | 左下角显示剩余 CU 和活动机器数。详情中可对照账号色标看余额分布，并查看近期 CU/h 变化。 |
 | 主机监控 | 0.2.0 | 上传与下载按同一刻度上下对照，显示可比的实际速率。修复较慢刷新间隔导致速率或 CPU 用量误报为零的问题。 [截图](images/network-traffic.png) |
 | 会话管理 | 0.4.0 | 可在已关闭会话中按标题、模型和服务商搜索；多个关键词可组合匹配，保留最近关闭的顺序。 [截图](images/closed-session-filter.png) |
-| 文件下载 | 0.2.0 | 将进行中的下载置顶，单独列出历史记录。清理历史时仍可查看和取消活动下载。 [截图](images/download-queue.png) |
+| 文件下载 | 0.2.1 | 将进行中的下载置顶，单独列出历史记录。清理历史时仍可查看和取消活动下载。 [截图](images/download-queue.png) |
 | 媒体工作室 | 0.2.0 | 传输队列可展开查看完整列表，正在进行和可续传的任务都有入口。 [截图](images/media-transfers.png) |
 | LaTeX Companion | 1.1.3 | 在设置页的表格单元格内实时预览字号和公式开关。 [截图](images/formula-settings.png) |
 | Antigravity Artifacts | 0.2.2 | 独立版和工作台内置版使用同一文件列表布局。文件名优先，目录、来源 Agent 与大小分列，窄屏从预览返回列表。 |
