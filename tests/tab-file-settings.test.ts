@@ -175,11 +175,25 @@ test("the file command remains usable with the shortcut off and an enabled short
   dispose();
   assert.equal(typeof keydown, "undefined");
 
-  modules["react-native"] = { Platform: { OS: "ios" } };
-  const native = { ...context, module: { exports: {} as any } };
-  runInNewContext(bundle.outputFiles[0].text, native);
-  const nativeCommands: string[] = [];
-  const disposeNative = native.module.exports.default({ ...host, addCommandCenterItem(command: any) { nativeCommands.push(command.id); } });
-  assert.deepEqual(nativeCommands, ["open-downloads"]);
-  disposeNative?.();
+  for (const os of ["android", "ios"]) {
+    modules["react-native"] = { Platform: { OS: os } };
+    const native = { module: { exports: {} as any }, require: context.require, Blob };
+    runInNewContext(bundle.outputFiles[0].text, native);
+    const commands: string[] = [];
+    const panels: string[] = [];
+    const settings: string[] = [];
+    const disposeNative = native.module.exports.default({
+      ...host,
+      rpc() { assert.fail("Native activation must not read the browser shortcut preference"); },
+      paseo: { observeEvents() { assert.fail("Native activation must not watch the browser shortcut"); } },
+      addCommandCenterItem(command: { id: string }) { commands.push(command.id); },
+      addWorkspacePanel(panel: { id: string }) { panels.push(panel.id); },
+      addSettingsScreen(screen: { id: string }) { settings.push(screen.id); },
+    });
+    assert.equal(typeof disposeNative, "function", `Paseo requires a cleanup function on ${os}`);
+    assert.deepEqual(commands, ["open-downloads"]);
+    assert.deepEqual(panels, ["downloads"]);
+    assert.deepEqual(settings, ["downloads"]);
+    await disposeNative();
+  }
 });

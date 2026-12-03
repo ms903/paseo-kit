@@ -4,13 +4,44 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 const output = process.argv[2];
-if (!output) throw new Error("Usage: node scripts/build-plugin-registry.mjs <output-directory> < releases.jsonl");
+if (!output) throw new Error("Usage: node scripts/build-plugin-registry.mjs <output-directory> [--github] (otherwise reads release JSONL from stdin)");
 
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }
 
 const publishedTag = /^([a-z0-9]+(?:-[a-z0-9]+)*)-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+async function* releaseRecords() {
+  if (process.argv[3] !== "--github") {
+    for await (const line of createInterface({ input: process.stdin })) {
+      if (line.trim()) yield JSON.parse(line);
+    }
+    return;
+  }
+
+  const repository = process.env.GITHUB_REPOSITORY;
+  if (!repository) throw new Error("--github requires GITHUB_REPOSITORY");
+  const headers = { Accept: "application/vnd.github+json" };
+  if (process.env.GH_TOKEN) headers.Authorization = `Bearer ${process.env.GH_TOKEN}`;
+  // The releases collection can lag behind a published tag. Check each plugin's
+  // newest tags directly, including on delayed publish and unpublish events.
+  const resolved = new Set();
+  for (const tag of git("tag", "--list", "--sort=-version:refname").trim().split("\n")) {
+    const match = publishedTag.exec(tag);
+    if (!match || resolved.has(match[1])) continue;
+    const response = await fetch(`https://api.github.com/repos/${repository}/releases/tags/${tag}`, { headers });
+    if (response.status === 404) continue;
+    if (!response.ok) throw new Error(`Cannot resolve release ${tag}: HTTP ${response.status}`);
+    const release = await response.json();
+    if (release.tag_name !== tag || typeof release.draft !== "boolean" || typeof release.prerelease !== "boolean") {
+      throw new Error(`Invalid release metadata for ${tag}`);
+    }
+    if (release.draft || release.prerelease) continue;
+    resolved.add(match[1]);
+    yield { tagName: tag, publishedAt: release.published_at };
+  }
+}
+
 function compareVersion(left, right) {
   const index = left.findIndex((part, index) => part !== right[index]);
   if (index < 0) return 0;
@@ -18,9 +49,7 @@ function compareVersion(left, right) {
 }
 
 const latest = new Map();
-for await (const line of createInterface({ input: process.stdin })) {
-  if (!line.trim()) continue;
-  const release = JSON.parse(line);
+for await (const release of releaseRecords()) {
   const match = publishedTag.exec(release.tagName);
   if (!match || release.isDraft || release.isPrerelease) continue;
   if (typeof release.publishedAt !== "string" || !Number.isFinite(Date.parse(release.publishedAt))) {

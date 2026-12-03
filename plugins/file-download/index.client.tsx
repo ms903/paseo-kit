@@ -1,3 +1,4 @@
+import type { PluginCleanup } from "@getpaseo/plugin";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { createHostCheck, downloadFile, downloadFocusedFile, NOT_A_FILE } from "./client/downloads";
 import { message } from "./client/messages";
@@ -7,7 +8,7 @@ import { watchSaveShortcut } from "./client/shortcut-settings";
 import { NoticeHost } from "./client/notice-host";
 import { isWeb, listenForSaveShortcut, readFocusedTab } from "./client/web";
 
-export default function contribute(client: PluginClientContext) {
+export default function contribute(client: PluginClientContext): PluginCleanup {
   client.addSettingsScreen({ id: "downloads", title: message("downloads"), icon: "Download", Component: DownloadSettingsScreen });
 
   if (isWeb) client.addCommandCenterItem({
@@ -44,7 +45,8 @@ export default function contribute(client: PluginClientContext) {
   });
   client.addSidebarFooterItem({ id: "notices", title: message("notices"), Component: NoticeHost });
 
-  if (!isWeb) return;
+  // Paseo removes registered UI on unload. Only web has a shortcut listener to release.
+  if (!isWeb) return () => {};
   const ownsServer = createHostCheck(client.rpc);
   return watchSaveShortcut(client, () => listenForSaveShortcut((event) => {
     if (downloadFocusedFile(client.rpc, ownsServer)) event.preventDefault();

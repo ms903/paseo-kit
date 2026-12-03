@@ -28,11 +28,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '.[] | {tagName: .tag_name, publishedAt: .published_at, isDraft: .draft, isPrerelease: .prerelease}' \
-            > "$RUNNER_TEMP/plugin-releases.jsonl"
           git fetch --tags origin
-          node scripts/build-plugin-registry.mjs "$RUNNER_TEMP/kit-registry" < "$RUNNER_TEMP/plugin-releases.jsonl"
+          node scripts/build-plugin-registry.mjs "$RUNNER_TEMP/kit-registry" --github
       - name: Publish the registry branch
         run: |
           registry_tree="$RUNNER_TEMP/plugin-registry-tree"

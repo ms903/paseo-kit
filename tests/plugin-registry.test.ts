@@ -70,6 +70,40 @@ test("registry advances one published plugin while preserving the other plugin's
   const index = JSON.parse(await readFile(join(after, "index.json"), "utf8"));
   assert.deepEqual(index.plugins.map(({ id }: { id: string }) => id), ["ms903/tabs", "ms903/usage"]);
 
+  await t.test("publishing uses exact release tags when the collection is stale", async () => {
+    git("tag", "usage-v0.1.11"); // A bare Git tag without a release.
+    const api = join(fixture, "github.cjs");
+    await writeFile(api, `
+      const records = JSON.parse(process.env.FIXTURE_RELEASES);
+      const collection = "https://api.github.com/repos/ms903/kit/releases";
+      globalThis.fetch = async (url) => {
+        if (url === collection) return Response.json([records["usage-v0.1.9"], records["tabs-v0.5.0"]]);
+        if (!url.startsWith(collection + "/tags/")) throw Error("Unexpected GitHub endpoint");
+        const record = records[url.slice((collection + "/tags/").length)];
+        return typeof record === "object" ? Response.json(record) : new Response(null, {status: record ?? 404});
+      };
+    `);
+    const records = Object.fromEntries([oldUsage, usage, tabs, draft, prerelease].map((entry) => [
+      entry.tagName, { tag_name: entry.tagName, published_at: entry.publishedAt, draft: entry.isDraft, prerelease: entry.isPrerelease },
+    ]));
+    const buildFromTags = (name: string, overrides: Record<string, number> = {}) => {
+      const directory = join(fixture, name);
+      execFileSync(process.execPath, ["--require", api, script, directory, "--github"], {
+        cwd: repo, encoding: "utf8", stdio: "pipe",
+        env: { ...process.env, GITHUB_REPOSITORY: "ms903/kit", GH_TOKEN: "fixture", FIXTURE_RELEASES: JSON.stringify({ ...records, ...overrides }) },
+      });
+      return directory;
+    };
+    const discovered = buildFromTags("tag-discovery");
+    assert.equal(await detail(discovered, "usage"), await detail(after, "usage"));
+    assert.equal(await detail(discovered, "tabs"), await detail(before, "tabs"));
+    const withdrawn = buildFromTags("withdrawn", { [usage.tagName]: 404 });
+    assert.equal(await detail(withdrawn, "usage"), await detail(before, "usage"));
+    for (const status of [403, 503]) {
+      assert.throws(() => buildFromTags("unavailable", { [usage.tagName]: status }), new RegExp("HTTP " + status));
+    }
+  });
+
   await plugin("heartbeat-status", "0.2.0");
   await plugin("tab-recovery", "0.1.1");
   await plugin("antigravity-accounts", "0.5.2");
