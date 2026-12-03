@@ -11,20 +11,20 @@
   },
   "repository": {
     "url": "https://github.com/ms903/paseo-kit",
-    "commit": "94644ec7870c26a04cb6e42250c2e4ed78eb41ee"
+    "commit": "982c27d745c5d83b81d94d8fb46261f971c08194"
   },
   "artifact": {
     "kind": "git",
     "remote": "https://github.com/ms903/paseo-kit.git",
-    "commit": "94644ec7870c26a04cb6e42250c2e4ed78eb41ee",
+    "commit": "982c27d745c5d83b81d94d8fb46261f971c08194",
     "pluginPath": "plugins/host-monitor"
   },
   "media": [
-    "https://raw.githubusercontent.com/ms903/paseo-kit/94644ec7870c26a04cb6e42250c2e4ed78eb41ee/plugins/host-monitor/assets/screenshot.png"
+    "https://raw.githubusercontent.com/ms903/paseo-kit/982c27d745c5d83b81d94d8fb46261f971c08194/plugins/host-monitor/assets/screenshot.png"
   ],
-  "submittedAt": "2026-12-01T17:02:04Z",
-  "reviewedAt": "2026-12-01T17:02:04Z",
-  "updatedAt": "2026-12-01T17:02:04Z",
-  "publishedAt": "2026-12-01T17:02:04Z",
-  "readme": "CPU, memory, GPU, disk and network usage of the daemon host in the sidebar footer\n\nVersion 0.1.2. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/94644ec7870c26a04cb6e42250c2e4ed78eb41ee/plugins/host-monitor)"
+  "submittedAt": "2026-12-02T17:57:09Z",
+  "reviewedAt": "2026-12-02T17:57:09Z",
+  "updatedAt": "2026-12-02T17:57:09Z",
+  "publishedAt": "2026-12-02T17:57:09Z",
+  "readme": "CPU, memory, GPU, disk and network usage of the daemon host in the sidebar footer\n\nVersion 0.2.0. [Plugin documentation](https://github.com/ms903/paseo-kit/tree/982c27d745c5d83b81d94d8fb46261f971c08194/plugins/host-monitor)"
 }
