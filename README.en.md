@@ -19,9 +19,16 @@ Workspace Sessions retains the `heartbeat-status` install ID. Workbench retains 
 
 ## Install and update
 
-Use the Kit registry for independent App update notices. To move an existing Git installation, back up that plugin's daemon settings before switching sources. [Registry setup and migration (Chinese)](docs/plugin-registry.md)
+If several plugins show the same old and new commit, run this migration once on each Ubuntu daemon. It compares installed plugin contents with their individual release pins and preserves settings, accounts and disabled plugins. The command restarts the selected daemon. CLI-managed daemons use the current terminal's startup environment; user systemd services retain their service environment. [Registry setup and migration (Chinese)](docs/plugin-registry.md#迁移已安装的插件)
 
-Enable plugins in **Settings → Plugins** on the target daemon. Choose a plugin ID from the table and substitute it for `heartbeat-status` in these commands.
+```sh
+curl -fsSL https://raw.githubusercontent.com/ms903/paseo-kit/main/scripts/migrate-kit-updates.mjs -o /tmp/paseo-kit-updates.mjs
+node /tmp/paseo-kit-updates.mjs --apply --restart
+```
+
+For a custom daemon directory, append `--home /path/to/daemon`. Omit `--apply --restart` to preview. For a system-wide service, stop it first, run with `--apply`, then start it normally.
+
+Enable plugins in **Settings → Plugins** on the target daemon. Choose a plugin ID from the table and substitute it for `heartbeat-status` in these commands. Run the migration above after a direct Git install to enable independent updates.
 
 ```sh
 paseo plugin install git:ms903/paseo-kit:plugins/heartbeat-status
