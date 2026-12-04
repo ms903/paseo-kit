@@ -21,9 +21,9 @@
 
 ## 安装和更新
 
-需要 App 只提示有新版本的插件时，从 Kit 注册表安装。已有 Git 安装可逐个迁移，先备份对应的 daemon 设置。[注册表安装和迁移](docs/plugin-registry.md)
+如果 App 中多个插件都显示相同的提交更新，请在每台 Ubuntu daemon 上运行一次来源迁移工具。它会保留设置、账号与停用状态，并让现有安装按插件检查更新。[一次性迁移](docs/plugin-registry.md#迁移已安装的插件)
 
-在目标 daemon 的 **Settings → Plugins** 启用插件。按需运行对应行即可安装。
+在目标 daemon 的 **Settings → Plugins** 启用插件。以下 Git 来源可用于安装，安装后运行上述迁移即可使用独立更新。
 
 ```sh
 paseo plugin install git:ms903/paseo-kit:plugins/heartbeat-status

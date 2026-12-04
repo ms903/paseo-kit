@@ -4,7 +4,7 @@
 
 ## 在 Ubuntu daemon 上使用
 
-以下用法在 Paseo 0.18.1 上验证。Kit 注册表地址为 `https://raw.githubusercontent.com/ms903/paseo-kit/plugin-registry`。
+注册表安装在 Paseo 0.18.1 上验证，旧 Git 安装的来源迁移在 Paseo 0.19.1 上验证。Kit 注册表地址为 `https://raw.githubusercontent.com/ms903/paseo-kit/plugin-registry`。
 
 在空闲时，通过 `paseo daemon run` 启动目标 daemon，并设置 `PASEO_PLUGIN_REGISTRY`。使用 systemd 时，把变量加到运行 `paseo daemon run` 的服务环境。对于默认实例，可以先停止旧进程，再临时启动一次。
 
@@ -24,31 +24,24 @@ paseo plugin update ccusage-stats --check
 
 ## 迁移已安装的插件
 
-Paseo 0.18.1 要求先移除同 ID 的旧来源才能换来源，`plugin remove` 也会删除该插件的 daemon 设置。建议每次迁移一个插件，并先备份 `$PASEO_HOME/plugin-settings/<id>`。默认数据目录是 `~/.paseo`。用 `paseo plugin ls --json` 记下该插件的来源和 `installation.currentRevision`，以便按原提交回退。
+若多个插件都显示相同的「旧提交 → 新提交」，它们仍从 Git 的默认分支检查更新。独立发布 Release 后，需要在每台 Ubuntu daemon 上迁移一次已安装的来源。
 
-确认已启用上面的 Kit 注册表后，可用下面的方式迁移 Token Usage。`kit_daemon_dir` 应指向实际在用的 daemon 数据目录。
+下面的工具逐个比较已安装插件目录和它的正式发布版本。内容相同的安装对齐发布提交；内容发生变化的插件继续在 App 显示独立更新。设置、账号数据和停用状态都保存在原位置，来源记录会先备份到 daemon 目录的 `kit-update-backups/`。
 
 ```sh
-(
-  set -e
-  kit_plugin=ccusage-stats
-  kit_daemon_dir="${PASEO_HOME:-$HOME/.paseo}"
-  kit_backup="$(mktemp -d)"
-  if [ -d "$kit_daemon_dir/plugin-settings/$kit_plugin" ]; then
-    cp -a "$kit_daemon_dir/plugin-settings/$kit_plugin" "$kit_backup/"
-  fi
-  printf '插件设置备份目录 %s\n' "$kit_backup"
-  paseo plugin remove "$kit_plugin" --home "$kit_daemon_dir"
-  if [ -d "$kit_backup/$kit_plugin" ]; then
-    mkdir -p "$kit_daemon_dir/plugin-settings"
-    cp -a "$kit_backup/$kit_plugin" "$kit_daemon_dir/plugin-settings/"
-  fi
-  paseo plugin add "ms903/$kit_plugin" --home "$kit_daemon_dir"
-  paseo plugin update "$kit_plugin" --check --home "$kit_daemon_dir"
-)
+curl -fsSL https://raw.githubusercontent.com/ms903/paseo-kit/main/scripts/migrate-kit-updates.mjs -o /tmp/paseo-kit-updates.mjs
+node /tmp/paseo-kit-updates.mjs --apply --restart
 ```
 
-新安装默认启用。原来停用的插件可用 `paseo plugin disable <id>` 恢复停用状态。如果安装失败，可用 `paseo plugin install git:ms903/paseo-kit:plugins/<id> --ref <旧提交>` 回到原 Git 安装。通过 `paseo plugin ls --json` 确认 `installation.identity.registry` 指向 Kit 后，日常在 App 的插件页更新即可。
+`--restart` 会重启这个 daemon，使 Paseo 重新加载安装来源。CLI 管理的实例和用户级 systemd 服务可由工具重启。普通 CLI 实例使用当前终端的启动环境；平时带有额外环境变量启动时，也在相同环境下运行迁移。系统级服务需要先由服务管理器停止，再运行 `--apply`，随后按常规方式启动。自定义 daemon 目录时，在第二条命令后加 `--home /实际/daemon/目录`。只想预览时，去掉 `--apply --restart`。
+
+迁移后，App 重连并刷新插件页，就会按各插件的发布版本检查更新。也可在终端确认。
+
+```sh
+paseo plugin update --all --check
+```
+
+工具会保留其他仓库的插件。需要对齐提交但存在本地修改的安装会列出具体原因，需先处理该安装后再迁移。迁移可重复运行。
 
 ## 两个合并插件的交接
 
