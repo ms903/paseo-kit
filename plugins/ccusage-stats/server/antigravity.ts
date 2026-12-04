@@ -12,6 +12,7 @@ import { ANTIGRAVITY_READER } from "./antigravity-reader";
 import {
   BUILTIN_CONTEXT_BOUNDS,
   generationCost,
+  hasGenerationPrice,
   modelName,
 } from "./antigravity-prices";
 import { EMPTY_CATALOG, type PriceCatalog } from "./price-catalog";
@@ -211,13 +212,13 @@ export function createAntigravityReport(store?: UsageStore, readBatch = readConv
         for (const bucket of cached.get(file)?.totals.buckets ?? []) {
           if (bucket.hour === undefined || bucket.first === undefined || bucket.last === undefined) continue;
           const model = modelName(bucket.modelId, bucket.label, catalog);
-          samples.push({ conversation, file, model, sourceModel: bucket.modelId.trim() || bucket.label.trim(), hour: bucket.hour, day: bucket.day, first: bucket.first, last: bucket.last,
+          samples.push({ conversation, file, model, sourceModel: model, hour: bucket.hour, day: bucket.day, first: bucket.first, last: bucket.last,
             input: bucket.inputTokens, cached: bucket.cacheReadTokens, output: bucket.outputTokens,
             requests: bucket.requests ?? 0, decodeSeconds: bucket.decodeSeconds ?? 0, decodedTokens: bucket.decodedTokens ?? 0, decodeSamples: bucket.decodeSamples,
             thinkingTokens: bucket.thinkingTokens, thinkingMs: bucket.thinkingMs, thinkingSamples: bucket.thinkingSamples,
             tier: bucket.tier, tierAt: bucket.tierAt, firstSeconds: bucket.firstSeconds ?? 0, firstSamples: bucket.firstSamples ?? 0,
-            cost: generationCost(model, bucket.inputTokens, bucket.outputTokens, bucket.cacheReadTokens,
-              bucket.contextSize, bucket.priceDay, catalog, overrides[model]),
+            cost: hasGenerationPrice(model, catalog, overrides[model]) ? generationCost(model, bucket.inputTokens, bucket.outputTokens, bucket.cacheReadTokens,
+              bucket.contextSize, bucket.priceDay, catalog, overrides[model]) : null,
           });
         }
       }
@@ -263,7 +264,7 @@ function pricingBounds(catalog: PriceCatalog, overrides: AgyRates) {
 }
 
 function cachePrefix(timezone: string, bounds: readonly number[]) {
-  return "agy4:" + timezone + ":" + bounds.join(",") + ":";
+  return "agy5:" + timezone + ":" + bounds.join(",") + ":";
 }
 
 function sessionRow(
@@ -277,6 +278,7 @@ function sessionRow(
     const name = modelName(bucket.modelId, bucket.label, catalog);
     const model: RawModel = {
       modelName: name,
+      ...(!hasGenerationPrice(name, catalog, overrides[name]) ? { costPending: true as const } : {}),
       inputTokens: bucket.inputTokens,
       outputTokens: bucket.outputTokens,
       cacheCreationTokens: 0,

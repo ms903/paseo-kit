@@ -43,6 +43,55 @@ function* fields(buf, wanted) {
 function field(buf, wanted) { return fields(buf, wanted).next().value ?? null; }
 function count(buf, n) { const v = field(buf, n); return typeof v === 'number' ? v : 0; }
 function text(buf, n) { const v = field(buf, n); return v instanceof Uint8Array ? new TextDecoder('utf-8', { fatal: true }).decode(v).trim() : ''; }
+// Prompt bodies can exceed a megabyte. Read only the billing, timing, model and
+// step-link fields, skipping prompt payloads by their protobuf lengths.
+function skimGeneration(readPart, idx, length) {
+  let reads = 0;
+  function read(start, size) {
+    if (++reads > 4096 || size > 65536) throw Error('metadata limit');
+    const value = readPart.get(start + 1, size, idx)?.part;
+    if (!(value instanceof Uint8Array) || value.length !== size) throw Error('truncated');
+    return value;
+  }
+  function scan(start, end, accept) {
+    for (let offset = start; offset < end;) {
+      const begin = offset, head = read(offset, Math.min(20, end - offset));
+      const cursor = { offset: 0 }, tag = varint(head, cursor), number = Math.floor(tag / 8), wire = tag % 8;
+      if (!number) throw Error('invalid field');
+      let size = 0;
+      if (wire === 0) varint(head, cursor);
+      else if (wire === 2) size = varint(head, cursor);
+      else if (wire === 1 || wire === 5) size = wire === 1 ? 8 : 4;
+      else throw Error('invalid wire');
+      const payload = begin + cursor.offset;
+      offset = payload + size;
+      if (offset > end) throw Error('truncated');
+      accept(number, wire, begin, payload, offset);
+    }
+  }
+  function encodeVarint(number) {
+    const bytes = [];
+    do {
+      bytes.push((number % 128) | (number >= 128 ? 128 : 0));
+      number = Math.floor(number / 128);
+    } while (number);
+    return Buffer.from(bytes);
+  }
+  const pieces = [];
+  scan(0, length, (number, wire, begin, start, end) => {
+    if (number === 2) pieces.push(read(begin, end - begin));
+    if (number !== 1 || wire !== 2) return;
+    const chat = [];
+    scan(start, end, (number, wire, begin, start, end) => {
+      if (wire === 2 && [4, 9, 11, 12, 19, 21].includes(number) && end - begin <= 65536) {
+        chat.push(read(begin, end - begin));
+      }
+    });
+    const data = Buffer.concat(chat);
+    pieces.push(Buffer.from([10]), encodeVarint(data.length), data);
+  });
+  return Buffer.concat(pieces);
+}
 function timestamp(buf) { const v = count(buf, 1); return v > 0 && v < 4102444800 ? v : 0; }
 function* stepIndices(data) {
   for (const value of fields(data, 2)) {
@@ -60,16 +109,6 @@ function duration(buf) {
   return seconds > 0 && seconds < 24 * 3600 ? seconds : 0;
 }
 function stepTimestamp(metadata) { return timestamp(field(metadata, 8)) || timestamp(field(metadata, 1)); }
-function generationTimestamp(data, idx, event, step) {
-  const generatedAt = timestamp(field(field(event, 9), 4));
-  if (generatedAt || !step) return generatedAt;
-  // Newer generation records can link to steps with different indexes from gen_metadata.idx.
-  for (const index of stepIndices(data)) {
-    const seconds = stepTimestamp(step.get(index)?.metadata);
-    if (seconds) return seconds;
-  }
-  return stepTimestamp(step.get(idx)?.metadata);
-}
 // Planner metadata fields follow agent-speed's documented AGY SQLite format (MIT).
 function millis(metadata, n) {
   const stamp = field(metadata, n), seconds = timestamp(stamp);
@@ -125,20 +164,45 @@ for (const file of files) {
     const columns = hasSteps ? db.prepare("SELECT name FROM pragma_table_info('steps')").all().map(x => x.name) : [];
     const planner = columns.includes('step_type') && columns.includes('status') ?
       db.prepare('SELECT step_type,status,CASE WHEN length(metadata)<=1048576 THEN metadata END AS metadata FROM steps WHERE idx=?') : null;
-    const seenSteps = new Set();
-    const query = db.prepare('SELECT idx, CASE WHEN length(data)<=1048576 THEN data END AS data FROM gen_metadata WHERE data IS NOT NULL ORDER BY idx');
+    let stepLinks;
+    function linkedSteps(data, idx, event) {
+      const indices = [...stepIndices(data)];
+      if (indices.length || !hasSteps) return indices;
+      if (!stepLinks) {
+        stepLinks = { responses: new Map(), generations: new Map() };
+        const links = db.prepare('SELECT idx, CASE WHEN length(metadata)<=1048576 THEN metadata END AS metadata FROM steps ORDER BY idx');
+        for (const link of links.iterate()) {
+          const response = text(field(link.metadata, 9), 11);
+          if (response) stepLinks.responses.set(response, link.idx);
+          const generation = field(field(link.metadata, 20), 3);
+          if (typeof generation === 'number') stepLinks.generations.set(generation, link.idx);
+        }
+      }
+      const response = text(field(event, 4), 11);
+      const matched = (response ? stepLinks.responses.get(response) : undefined) ?? stepLinks.generations.get(idx);
+      return [matched ?? idx];
+    }
+    const seenSteps = new Set(), seenResponses = new Set();
+    const readPart = db.prepare('SELECT substr(data, ?, ?) AS part FROM gen_metadata WHERE idx=?');
+    const query = db.prepare('SELECT idx, length(data) AS size, CASE WHEN length(data)<=1048576 THEN data END AS data FROM gen_metadata WHERE data IS NOT NULL ORDER BY idx');
     const buckets = new Map();
     let lastActivity = 0;
     for (const row of query.iterate()) {
       try {
-        const event = field(row.data, 1), usage = field(event, 4);
+        const data = row.data ?? skimGeneration(readPart, row.idx, row.size);
+        const event = field(data, 1), usage = field(event, 4);
         if (!(usage instanceof Uint8Array)) continue;
         const modelId = text(event, 19), label = text(event, 21);
-        const inputTokens = count(usage, 1) + count(usage, 2);
+        // ModelUsageStats field 1 is the model enum, not an input token counter.
+        const inputTokens = count(usage, 2);
         const outputTokens = count(usage, 3), cacheReadTokens = count(usage, 5);
         if (!modelId && !label && !outputTokens && !cacheReadTokens && !count(usage, 2)) continue;
         if (!(inputTokens + outputTokens + cacheReadTokens)) continue;
-        const seconds = generationTimestamp(row.data, row.idx, event, step);
+        if (!Number.isSafeInteger(inputTokens + outputTokens + cacheReadTokens)) continue;
+        const indices = linkedSteps(data, row.idx, event);
+        const seconds = timestamp(field(field(event, 9), 4)) || indices.map(index => stepTimestamp(step?.get(index)?.metadata)).find(Boolean) || 0;
+        const response = text(usage, 11);
+        if (response && seenResponses.has(response)) continue;
         if (!seconds) continue;
         const day = formatter.format(new Date(seconds * 1000));
         const priceDay = new Date(seconds * 1000).toISOString().slice(0, 10);
@@ -158,7 +222,7 @@ for (const file of files) {
         bucket.last = Math.max(bucket.last, at);
         if (firstToken) { bucket.firstSamples++; bucket.firstSeconds += firstToken; }
         if (decode && outputTokens) { bucket.decodeSamples++; bucket.decodedTokens += outputTokens; bucket.decodeSeconds += decode; }
-        if (planner) for (const idx of stepIndices(row.data)) {
+        if (planner) for (const idx of indices) {
           if (seenSteps.has(idx)) continue;
           const stat = plannerStats(planner.get(idx));
           if (!stat) continue;
@@ -168,6 +232,7 @@ for (const file of files) {
           }
           if (stat.tier && stat.end >= bucket.tierAt) { bucket.tier = stat.tier; bucket.tierAt = stat.end; }
         }
+        if (response) seenResponses.add(response);
         buckets.set(key, bucket); lastActivity = Math.max(lastActivity, seconds * 1000);
       } catch {}
     }

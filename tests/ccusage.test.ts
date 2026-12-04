@@ -1,3 +1,4 @@
+import { gzipSync, gunzipSync } from "node:zlib";
 import assert from "node:assert/strict";
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -350,6 +351,15 @@ test("report and session RPCs return during a slow cold scan, then restore a dis
   assert.equal((await stat(compressed)).mtimeMs, savedAt);
   assert.deepEqual((await readdir(root)).sort(), ["history-daily.json.gz", "history-session.json.gz", "report.json.gz"]);
   assert.equal(await createUsageStore(next.timezone === "UTC" ? "Asia/Tokyo" : "UTC", root).readReport(), undefined);
+  const historyBeforeMigration = await store.readHistory("daily");
+  const legacy = JSON.parse(gunzipSync(await readFile(compressed)).toString("utf8"));
+  delete legacy.value.antigravityFormat;
+  await writeFile(compressed, gzipSync(JSON.stringify(legacy)));
+  const migrated = createUsageStore(next.timezone, root);
+  assert.equal(await migrated.readReport(), undefined);
+  assert.deepEqual(await migrated.readHistory("daily"), historyBeforeMigration);
+  await migrated.saveReport(next);
+  assert.equal((await migrated.readReport())?.generatedAt, next.generatedAt);
   await writeFile(compressed, "incomplete");
   assert.equal(await store.readReport(), undefined);
 });

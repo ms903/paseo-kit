@@ -9,7 +9,7 @@ export const agyFilters = z.object({
 });
 export type AgyFilters = z.infer<typeof agyFilters>;
 const metrics = z.object({
-  input: z.number(), cached: z.number(), output: z.number(), requests: z.number(), cost: z.number(),
+  input: z.number(), cached: z.number(), output: z.number(), requests: z.number(), cost: z.number().nullable(),
   decodeSeconds: z.number(), decodedTokens: z.number(), firstSeconds: z.number(), firstSamples: z.number(),
 });
 export type AgyMetrics = z.infer<typeof metrics>;

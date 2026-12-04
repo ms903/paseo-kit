@@ -9,6 +9,14 @@ Token usage and estimated cost of your coding agents, powered by ccusage.
 
 See [OVERVIEW.md](OVERVIEW.md) for what it shows, how it works and its limits.
 
+## Orchestrator 用量
+
+Antigravity 的统计按每次实际生成记录归属模型。一次会话使用 Neon Planner 和 Hydrogen Executor 时，两者分别出现在模型明细里；切换模型后的记录按各自的模型计算。用量包括输入、缓存读取和输出 token，输出包含思考 token。费用按对应模型的 API 价格估算，无法确定价格的记录显示横线。更新后自动重建旧汇总。
+
+在 **Token Usage → Antigravity** 按模型筛选，或在会话详情中查看模型明细。此实现核对了 Agent Speed 的 SQLite 记录结构、agy-hud 的 token 字段及 tokscale 的固定路由标识。[Agent Speed](https://github.com/zoefix/agent-speed/blob/main/spec/research/antigravity.md) · [agy-hud](https://github.com/franksde/agy-hud/blob/main/src/tokenMetrics.ts) · [模型标识](https://github.com/junhoyeo/tokscale/blob/main/crates/tokscale-core/src/pricing/aliases.rs)
+
+运行时更新到 ccusage 20.1.2，已在 Paseo 0.19.1 daemon 验证。2026-12-04 核对的 Antigravity CLI 稳定版为 1.5.24。[Paseo 0.19.1](https://github.com/getpaseo/paseo/releases/tag/v0.19.1) · [AGY 1.5.24](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.24)
+
 ## 会话性能
 
 在会话输入栏点 **Token Usage**（空闲时可显示为 **Usage**）。「概览」并排显示首 token 延迟和输出速度，下方的色条列出输入、输出和缓存用量。桌面弹窗将总量和费用排在回合明细前，展开明细可用两列比较耗时。进入插件设置的「输入栏速度口径」可让输入栏在运行期间持续显示首 token 延迟。打开「Agent 活动」可在当前会话和本机正在工作的 Agent 之间切换。「性能诊断」对比过去 14 天的同模型记录。有 AGY 原始记录时，点「AGY 请求」可查看请求级数据。
