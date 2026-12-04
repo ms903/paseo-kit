@@ -31,6 +31,9 @@ const historySchema = z.object({
 export type SavedHistory = z.infer<typeof historySchema>;
 const savedReportSchema = usageReportSchema.extend({ olderSessions: z.array(sessionSchema).optional() });
 type SavedReport = z.infer<typeof savedReportSchema>;
+// Reports from the old AGY parser include the model enum in input totals.
+// Rebuild the rendered report while retaining reusable history and file indexes.
+const currentReportSchema = savedReportSchema.extend({ antigravityFormat: z.literal(5) });
 
 export function createUsageStore(timezone: string, directory = path.join(paseoHome(), "cache", "ccusage-stats"), signal?: AbortSignal) {
   const sources = SOURCE_PATHS.map((name) => process.env[name]);
@@ -171,7 +174,9 @@ export function createUsageStore(timezone: string, directory = path.join(paseoHo
       };
     },
     async readReport() {
-      const report = await read("report.json.gz", REPORT_LIMIT, savedReportSchema);
+      const saved = await read("report.json.gz", REPORT_LIMIT, currentReportSchema);
+      if (!saved) return;
+      const { antigravityFormat, ...report } = saved;
       if (!report || report.timezone !== timezone || !report.daily.length) return;
       if (!report.historyPending && (!report.weekly.length || !report.monthly.length)) return;
       lastContent = contentOf(report);
@@ -183,12 +188,12 @@ export function createUsageStore(timezone: string, directory = path.join(paseoHo
     async saveReport(report: SavedReport) {
       let content = contentOf(report);
       if (content === lastContent) return saveRefreshTime(report.usageRefreshedAt);
-      let saved = await write("report.json.gz", report, REPORT_LIMIT);
+      let saved = await write("report.json.gz", { ...report, antigravityFormat: 5 }, REPORT_LIMIT);
       if (!saved && report.olderSessions && !signal?.aborted) {
         const { olderSessions, ...overview } = report;
         content = contentOf(overview);
         if (content === lastContent) return saveRefreshTime(report.usageRefreshedAt);
-        saved = await write("report.json.gz", overview, REPORT_LIMIT);
+        saved = await write("report.json.gz", { ...overview, antigravityFormat: 5 }, REPORT_LIMIT);
       }
       lastContent = saved ? content : "";
       savedRefreshAt = report.usageRefreshedAt;

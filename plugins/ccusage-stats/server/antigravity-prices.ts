@@ -58,6 +58,26 @@ export const ANTIGRAVITY_PRICES: Record<string, Price> = {
   "claude-mythos-5-2": { base: [8, 40, 0.2] },
 };
 
+// Fixed-route IDs emitted by AGY's per-generation response_model. A concrete
+// response ID takes precedence over the conversation's Orchestrator label.
+// Verified route identities: https://github.com/junhoyeo/tokscale/blob/main/crates/tokscale-core/src/pricing/aliases.rs
+const servedModels: Record<string, string> = {
+  "gemini-pro-orchestrator-neon": "gemini-4-neon",
+  "gemini-pro-orchestrator": "gemini-4-carbon",
+  "gemini-pro-orchestrator-g1-pro": "gemini-4-argon",
+  "gemini-pro-orchestrator-argon": "gemini-4-argon",
+  "gemini-flash-worker-agy": "gemini-4-hydrogen",
+  "model_placeholder_m537": "gemini-4-neon",
+  "model_placeholder_m667": "gemini-4-carbon",
+  "model_placeholder_m668": "gemini-4-argon",
+  "model_placeholder_m681": "gemini-4-argon",
+  "model_placeholder_m669": "gemini-4-hydrogen",
+};
+
+export function hasGenerationPrice(model: string, catalog: PriceCatalog, override?: AgyRates[string]): boolean {
+  return !!override || Object.hasOwn(ANTIGRAVITY_PRICES, model) || !!findModelPrice(catalog, model);
+}
+
 export function modelName(
   modelId: string,
   label: string,
@@ -81,9 +101,15 @@ export function modelName(
     : claude
       ? `claude-${claude[1]!.toLowerCase()}-${claude[2]!.replace(/\./g, "-")}`
       : "";
+  if (Object.hasOwn(servedModels, id)) return servedModels[id];
   if (Object.hasOwn(ANTIGRAVITY_PRICES, id) || findModelPrice(catalog, id))
     return id;
+  if (/^(?:gemini-\d|claude-(?:opus|sonnet|haiku|fable|mythos)-\d)/.test(id)) return id;
   if (named) return named;
+  const planner = /^Orchestrator\s*\((Neon|Carbon|Argon)\)$/i.exec(label.trim());
+  if (planner && (!id || /^(?:orchestrator|gemini-default|model_placeholder_)/.test(id))) {
+    return "gemini-4-" + planner[1].toLowerCase();
+  }
   return id || label || "unknown";
 }
 

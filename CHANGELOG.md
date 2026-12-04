@@ -1,5 +1,9 @@
 # 更新记录
 
+## Token Usage 0.6.0
+
+Antigravity Orchestrator 按每次生成的实际模型分别累计用量和估算费用。修复把模型枚举计入输入 token、跳过超过 1 MB 的有效记录及重复响应计数的问题，并补齐新版记录的步骤关联。旧汇总自动重建，未知价格显示横线。ccusage 运行时升级至 20.1.2，插件 SDK 和主机验证更新到 Paseo 0.19.1。
+
 ## 文件下载 0.2.1
 
 修复 iOS、Android 原生客户端启用文件下载时出现「contribution must return a cleanup function」、下载记录面板随之加载失败的问题。插件注册表改为按标签核对正式 Release，避免 GitHub 列表延迟时把更新入口指回旧版。

@@ -78,7 +78,7 @@ test("matches legacy and ACP Antigravity persistence to the composer pill's conv
 });
 
 function generation(
-  input = 200,
+  input = 300,
   output = 10,
   cache = 50,
   ts = seconds,
@@ -91,7 +91,7 @@ function generation(
       msg(
         4,
         Buffer.concat([
-          num(1, 100),
+          num(1, 1667), // Model enum, excluded from input_tokens.
           num(2, input),
           num(3, output),
           num(5, cache),
@@ -172,7 +172,7 @@ test("only refreshes the open Antigravity conversation and reuses unchanged SQLi
     assert.deepEqual(await report.readSession("session-one", "UTC", signal, f.root), initial);
     assert.deepEqual(reads, [[f.file]]);
 
-    f.insert(2, generation(200, 10, 50, seconds + 10));
+    f.insert(2, generation(300, 10, 50, seconds + 10));
     const refreshed = await report.readSession("session-one", "UTC", signal, f.root);
     assert.equal(refreshed?.totalTokens, 720);
     assert.equal(refreshed?.cacheReadTokens, 100);
@@ -274,11 +274,11 @@ test("a restored Antigravity index opens only databases whose contents or WAL ch
 test("decodes step timestamps, skips corrupt and oversized protobuf rows, prices context tiers per call", async () => {
   const f = await fixture();
   try {
-    f.insert(1, generation(200, 10, 50, 0));
+    f.insert(1, generation(300, 10, 50, 0));
     f.db
       .prepare("INSERT INTO steps VALUES(?,?)")
       .run(1, msg(1, num(1, seconds)));
-    f.insert(2, generation(200001, 10, 0));
+    f.insert(2, generation(200101, 10, 0));
     f.insert(3, Buffer.from([0x80]));
     f.insert(4, Buffer.alloc(1048577));
     f.insert(5, generation(1, 1, 0, 0));
@@ -310,7 +310,7 @@ test("prices Hydrogen for the base ID, Extra thinking, and the model label", asy
     for (const [index, { id, label }] of models.entries()) {
       f.insert(
         index + 1,
-        generation(99_900, 20_000, 50_000, seconds, id, label),
+        generation(100_000, 20_000, 50_000, seconds, id, label),
       );
     }
 
@@ -339,11 +339,11 @@ test("counts new Neon turns in an existing conversation on their own Hong Kong d
   const beforeMidnight = Date.parse("2026-11-19T15:45:00Z") / 1000;
   const afterMidnight = Date.parse("2026-11-19T16:15:00Z") / 1000;
   try {
-    f.insert(1, generation(99_900, 20_000, 50_000, beforeMidnight, "gemini-4-neon", ""));
+    f.insert(1, generation(100_000, 20_000, 50_000, beforeMidnight, "gemini-4-neon", ""));
     const before = await antigravityReport("Asia/Hong_Kong", undefined, f.root);
     assert.deepEqual(before.daily.map((row) => row.period), ["2026-11-19"]);
 
-    const call = generation(99_900, 20_000, 50_000, 0, "gemini-4-neon-xhigh", "Gemini 4 Neon (Extra)");
+    const call = generation(100_000, 20_000, 50_000, 0, "gemini-4-neon-xhigh", "Gemini 4 Neon (Extra)");
     f.insert(2, Buffer.concat([call, num(2, 41)]));
     f.insert(3, Buffer.concat([call, msg(2, Buffer.concat([vi(50), vi(52)]))]));
     const step = f.db.prepare("INSERT INTO steps VALUES(?,?)");
@@ -369,7 +369,7 @@ test("prices a new Antigravity model when the catalog publishes it", async () =>
   const f = await fixture();
   try {
     const id = "gemini-9-fixture";
-    f.insert(1, generation(99_900, 1_000, 30_000, seconds, id, ""));
+    f.insert(1, generation(100_000, 1_000, 30_000, seconds, id, ""));
     assert.equal((await antigravityReport("UTC", undefined, f.root)).daily[0].totalCost, 0);
     const catalog = parsePriceCatalog({
       google: { models: { [id]: { cost: {
@@ -496,4 +496,99 @@ test("reads a provider-private child's phase before its first billing record and
     f.db.prepare("INSERT INTO executor_metadata VALUES(1,?)").run(Buffer.concat([num(1, 1), num(3, 8)]));
     assert.equal((await read())?.phase, "idle");
   } finally { await f.cleanup(); }
+});
+
+test("Orchestrator charges each response to its served planner or worker and retains model changes", async (t) => {
+  const f = await fixture();
+  const original = process.env.GEMINI_DIR;
+  process.env.GEMINI_DIR = f.root;
+  t.after(async () => {
+    if (original === undefined) delete process.env.GEMINI_DIR;
+    else process.env.GEMINI_DIR = original;
+    await f.cleanup();
+  });
+  const variants = [
+    ["gemini-pro-orchestrator-neon", "Orchestrator (Neon)", "gemini-4-neon"],
+    ["gemini-flash-worker-agy", "Gemini 4 Hydrogen (Orchestrator)", "gemini-4-hydrogen"],
+    ["model_placeholder_m668", "Orchestrator (Argon)", "gemini-4-argon"],
+    ["claude-opus-4-6", "Orchestrator (Neon)", "claude-opus-4-6"],
+  ];
+  const at = Date.parse("2026-12-03T12:00:00Z") / 1000;
+  for (const [index, [id, label]] of variants.entries()) {
+    f.insert(index, generation(1000, 100, 200, at + index, id, label));
+  }
+  const source = createAntigravityReport();
+  const raw = await source("UTC", undefined, f.root);
+  const session = raw.session[0];
+  assert.equal(session.inputTokens, 4000); // Model enum 1667 never enters this sum.
+  assert.equal(session.totalTokens, 5200);
+  assert.deepEqual(session.modelBreakdowns.map(m => m.modelName), variants.map(v => v[2]));
+  assert.ok(Math.abs(session.totalCost - (0.00453 + 0.002265 + 0.00604 + 0.0076)) < 1e-10);
+  const samples = await source.observations("UTC", new AbortController().signal, new Map());
+  assert.deepEqual(samples.map(s => s.model), variants.map(v => v[2]));
+  assert.deepEqual(samples.map(s => s.sourceModel), variants.map(v => v[2]));
+
+  const cache = createReportCache(async () => [], path.join(f.root, "usage-cache"));
+  t.after(() => cache.stop());
+  const opened = await cache.refreshSession("session-one");
+  assert.equal(opened?.usage.totalTokens, 5200);
+  assert.deepEqual(new Set(opened?.models.map(m => m.model)), new Set(variants.map(v => v[2])));
+});
+
+test("large prompts preserve model and usage, and response IDs join nonmatching indexes exactly once", async () => {
+  const f = await fixture();
+  try {
+    const at = seconds + 60;
+    const chat = Buffer.concat([
+      msg(1, Buffer.alloc(2 * 1024 * 1024, 120)),
+      ...Array.from({ length: 600 }, () => msg(2, "(prior message omitted)")),
+      msg(4, Buffer.concat([num(1, 1669), num(2, 2000), num(3, 300), num(5, 700), msg(11, "worker-response")])),
+      msg(11, num(1, 2)), msg(12, num(1, 3)),
+      msg(19, "gemini-flash-worker-agy"), msg(21, "Gemini 4 Hydrogen (Orchestrator)"),
+    ]);
+    // Modern AGY omits chat_start_metadata. The generation index is not a step index.
+    const metadata = Buffer.concat([msg(1, num(1, at)), msg(9, msg(11, "worker-response"))]);
+    f.db.prepare("INSERT INTO steps VALUES(?,?)").run(42, metadata);
+    const data = msg(1, chat);
+    f.insert(7, data);
+    f.insert(8, data);
+    const source = createAntigravityReport();
+    const raw = await source("UTC", undefined, f.root);
+    assert.equal(raw.session[0].totalTokens, 3000);
+    assert.equal(raw.session[0].metadata?.lastActivity, new Date(at * 1000).toISOString());
+    assert.equal(raw.session[0].modelBreakdowns[0].modelName, "gemini-4-hydrogen");
+    const [read] = await readConversations([f.file], "UTC");
+    assert.equal(read.buckets[0].requests, 1);
+    assert.equal(read.buckets[0].firstSeconds, 2);
+    assert.equal(read.buckets[0].decodeSeconds, 3);
+
+    // A later generation can link by generation index instead of a response ID.
+    f.db.prepare("INSERT INTO steps VALUES(?,?)").run(70, Buffer.concat([
+      msg(1, num(1, at + 1)), msg(20, num(3, 9)),
+    ]));
+    f.insert(9, generation(1000, 100, 200, 0, "gemini-pro-orchestrator", "Orchestrator (Carbon)"));
+    const updated = await source("UTC", undefined, f.root);
+    assert.equal(updated.session[0].totalTokens, 4300);
+    assert.deepEqual(updated.session[0].modelBreakdowns.map(m => m.modelName), ["gemini-4-hydrogen", "gemini-4-carbon"]);
+  } finally { await f.cleanup(); }
+});
+
+test("unresolved routing records retain measured tokens with an unknown price", async (t) => {
+  const f = await fixture();
+  const original = process.env.GEMINI_DIR;
+  process.env.GEMINI_DIR = f.root;
+  t.after(async () => {
+    if (original === undefined) delete process.env.GEMINI_DIR;
+    else process.env.GEMINI_DIR = original;
+    await f.cleanup();
+  });
+  f.insert(0, generation(1234, 12, 34, seconds, "gemini-default", "Orchestrator"));
+  const cache = createReportCache(async () => [], path.join(f.root, "usage-cache"));
+  t.after(() => cache.stop());
+  const session = await cache.refreshSession("session-one");
+  assert.equal(session?.usage.totalTokens, 1280);
+  assert.equal(session?.usage.cost, null);
+  assert.equal(session?.models[0].usage.cost, null);
+  assert.equal(modelName("gemini-5-future", "Gemini 4 Neon"), "gemini-5-future");
+  assert.equal(modelName("", "Orchestrator (Carbon)"), "gemini-4-carbon");
 });

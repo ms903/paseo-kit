@@ -38,7 +38,10 @@ function emptyMetrics(): AgyMetrics {
 }
 
 function include(target: AgyMetrics, sample: AgyMetrics) {
-  for (const key of Object.keys(target) as Array<keyof AgyMetrics>) target[key] += sample[key];
+  for (const key of Object.keys(target) as Array<keyof AgyMetrics>) {
+    if (key === "cost") target.cost = target.cost === null || sample.cost === null ? null : target.cost + sample.cost;
+    else target[key] += sample[key];
+  }
 }
 
 function bucket(map: Map<string, AgyMetrics>, key: string) {
@@ -183,6 +186,6 @@ export async function summarizeAntigravity(
     models: [...models].map(([key, value]) => ({ key, ...value })),
     sessions: [...sessions].map(([id, value]) => ({ id, ...value, key: sessionModel.get(id) ?? "",
       agentId: agents.get(id)?.id ?? null, title: agents.get(id)?.title ?? null }))
-      .sort((a, b) => b.cost - a.cost || b.output - a.output).slice(0, 40),
+      .sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1) || b.output - a.output).slice(0, 40),
   };
 }
