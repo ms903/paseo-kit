@@ -33,7 +33,18 @@ curl -fsSL https://raw.githubusercontent.com/ms903/paseo-kit/main/scripts/migrat
 node /tmp/paseo-kit-updates.mjs --apply --restart
 ```
 
-`--restart` 会重启这个 daemon，使 Paseo 重新加载安装来源。CLI 管理的实例和用户级 systemd 服务可由工具重启。普通 CLI 实例使用当前终端的启动环境；平时带有额外环境变量启动时，也在相同环境下运行迁移。系统级服务需要先由服务管理器停止，再运行 `--apply`，随后按常规方式启动。自定义 daemon 目录时，在第二条命令后加 `--home /实际/daemon/目录`。只想预览时，去掉 `--apply --restart`。
+`--restart` 仅在核实原用户级 systemd 服务拥有该 daemon 后停止并恢复服务。可追加 `--service paseo.service` 指定服务名。工具保存恢复命令到 daemon 目录的 `kit-update-recovery.json`，停止报错、迁移失败或收到 Ctrl+C／终端挂断时都会尝试恢复原服务。结束前还会核对 daemon 可连接、标识及监听地址保持一致。
+
+无法核实服务、daemon 尚未就绪或配置使用临时端口时，工具会在停服前退出。CLI 启动和系统级服务需要先按原方式停止，使用 `--apply` 迁移，再按原方式启动；工具不再从当前终端重新构造启动环境。自定义 daemon 目录时，在命令后加 `--home /实际/daemon/目录`。只想预览时，去掉 `--apply --restart`。
+
+若运行旧脚本后 App 断连，先用 `paseo daemon status --json` 查看 daemon 状态。原来是用户级 `paseo.service` 且显示 stopped 时，恢复原服务即可；不要重复迁移或更换启动方式。
+
+```sh
+systemctl --user start paseo.service
+systemctl --user status paseo.service --no-pager
+```
+
+启动失败时，用 `journalctl --user -u paseo.service -n 60 --no-pager` 查看原因。其他服务名以实际配置为准。
 
 迁移后，App 重连并刷新插件页，就会按各插件的发布版本检查更新。也可在终端确认。
 
