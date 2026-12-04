@@ -19,14 +19,16 @@ Workspace Sessions retains the `heartbeat-status` install ID. Workbench retains 
 
 ## Install and update
 
-If several plugins show the same old and new commit, run this migration once on each Ubuntu daemon. It compares installed plugin contents with their individual release pins and preserves settings, accounts and disabled plugins. The command restarts the selected daemon. CLI-managed daemons use the current terminal's startup environment; user systemd services retain their service environment. [Registry setup and migration (Chinese)](docs/plugin-registry.md#迁移已安装的插件)
+If several plugins show the same old and new commit, run this migration once on each Ubuntu daemon. It compares installed plugin contents with their individual release pins and preserves settings, accounts and disabled plugins. Automatic restart requires a verified user systemd service and retains that service's startup environment. [Registry setup, recovery and migration (Chinese)](docs/plugin-registry.md#迁移已安装的插件)
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ms903/paseo-kit/main/scripts/migrate-kit-updates.mjs -o /tmp/paseo-kit-updates.mjs
 node /tmp/paseo-kit-updates.mjs --apply --restart
 ```
 
-For a custom daemon directory, append `--home /path/to/daemon`. Omit `--apply --restart` to preview. For a system-wide service, stop it first, run with `--apply`, then start it normally.
+Append `--service paseo.service` to select the original user service, or `--home /path/to/daemon` for a custom directory. Omit `--apply --restart` to preview. If the original service cannot be verified, the tool stops before taking the daemon down. For CLI launches or system-wide services, stop and start it using the original launch method, with `--apply` in between.
+
+If an older script left a user-managed `paseo.service` stopped, run `systemctl --user start paseo.service` to restore it. The updated tool records a recovery command, attempts recovery after stop errors or interruption, and verifies the daemon's connection, identity and listen address before reporting completion.
 
 Enable plugins in **Settings → Plugins** on the target daemon. Choose a plugin ID from the table and substitute it for `heartbeat-status` in these commands. Run the migration above after a direct Git install to enable independent updates.
 
