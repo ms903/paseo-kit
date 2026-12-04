@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { confirmRestored, serviceController, withDaemonRecovery } from "../scripts/migrate-kit-updates.mjs";
 
-const original = { pid: 42, serverId: "srv_recovery", listen: "192.168.1.108:6767", localDaemon: "running", connectedDaemon: "reachable" };
+const original = { pid: 42, serverId: "srv_recovery", listen: "192.0.2.108:6767", localDaemon: "running", connectedDaemon: "reachable" };
 async function fixture(t: { after(fn: () => Promise<unknown>): void }) {
   const home = await mkdtemp(path.join(os.tmpdir(), "kit-daemon-recovery-"));
   t.after(() => rm(home, { recursive: true, force: true }));
@@ -79,7 +79,7 @@ test("service discovery matches the daemon PID when proc is unavailable and neve
   const commands: string[][] = [];
   const run = async (command: string, args: string[]) => {
     commands.push([command, ...args]);
-    if (args.includes("list-units")) return "paseo.service loaded active running Paseo daemon\ntraining.service loaded active running training /home/hzf/.paseo\n";
+    if (args.includes("list-units")) return "paseo.service loaded active running Paseo daemon\ntraining.service loaded active running training /home/example/.paseo\n";
     if (args.includes("show")) return `LoadState=loaded\nActiveState=active\nMainPID=${args.includes("paseo.service") ? 42 : 999}\nControlGroup=/unrelated\n`;
     return "";
   };
