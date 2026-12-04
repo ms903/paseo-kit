@@ -238,12 +238,12 @@ export async function confirmRestored(readState, original, inspectService, { tim
     let current;
     try { current = await readState(); }
     catch (error) { last = error.message; }
-    if (current?.localDaemon === "running" && current.connectedDaemon === "reachable") {
+    if (service.ActiveState === "active" && current?.localDaemon === "running" && current.connectedDaemon === "reachable") {
       if (original.serverId && current.serverId !== original.serverId) throw new Error("恢复后的 daemon 标识发生变化");
       if (original.listen && current.listen !== original.listen) throw new Error(`恢复后的监听地址发生变化：${original.listen} → ${current.listen}`);
       return current;
     }
-    if (current) last = `daemon=${current.localDaemon}, connection=${current.connectedDaemon}`;
+    if (current) last = `service=${service.ActiveState}, daemon=${current.localDaemon}, connection=${current.connectedDaemon}`;
     await delay(Math.min(intervalMs, Math.max(0, deadline - Date.now())));
   } while (Date.now() < deadline);
   throw new Error(`未确认 daemon 恢复连接：${last}`);

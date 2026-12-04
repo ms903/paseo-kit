@@ -72,6 +72,9 @@ test("readiness refuses changed identities and listen addresses, inactive servic
   await assert.rejects(confirmRestored(async () => ({ ...original, serverId: "different" }), original, active), /标识发生变化/);
   await assert.rejects(confirmRestored(async () => ({ ...original, listen: "127.0.0.1:9999" }), original, active), /监听地址发生变化/);
   await assert.rejects(confirmRestored(async () => original, original, async () => ({ ActiveState: "inactive" })), /inactive/);
+  let serviceChecks = 0;
+  await assert.rejects(confirmRestored(async () => original, original,
+    async () => ({ ActiveState: serviceChecks++ === 0 ? "deactivating" : "inactive" }), { timeoutMs: 100, intervalMs: 1 }), /inactive/);
   await assert.rejects(confirmRestored(async () => ({ localDaemon: "not_ready" }), original, active, { timeoutMs: 25, intervalMs: 1 }), /未确认 daemon 恢复连接/);
 });
 
