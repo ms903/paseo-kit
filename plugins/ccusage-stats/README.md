@@ -39,6 +39,15 @@ Antigravity 的统计按每次实际生成记录归属模型。一次会话使�
 
 [Agent 活动截图](preview/session-agents.png) · [14 天对比截图](preview/session-diagnostics.png)
 
+侧栏色条和紧凑用量弹窗借鉴 [Tremor CategoryBar](https://github.com/tremorlabs/tremor-blocks/blob/b319e8d3d3678a4f60f4802f7e85bc1abc52d598/src/components/CategoryBar.tsx) 与上述 KPI 卡片。token 和费用并排显示，刷新位于标题旁。历史费用完整时，色条显示费用构成和日常参考线；价格未知、费用为零或历史仍在扫描时，继续显示各 Agent 的 token 构成。刚开始读取且只有总量时保留中性轨道。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="preview/sidebar-dark.png">
+  <img src="preview/sidebar-light.png" width="336" alt="Compact Token Usage popover with totals, a history chart and aligned agent rows">
+</picture>
+
+[手机面板](preview/sidebar-mobile.png) · [侧栏色条](preview/footer-light.png)
+
 ## Filter the report by agent
 
 Open the full **Token usage** report and use **All agents** next to the period controls. Pick a source such as Codex or OpenCode. The totals, estimated cost, history, model breakdown, and sessions follow that choice. The filter stays selected when you change the period or refresh usage. Use the clear button to return to the combined report.

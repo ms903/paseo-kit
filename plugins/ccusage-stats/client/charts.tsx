@@ -108,7 +108,7 @@ export interface ShareSegment {
   swatch: Swatch;
 }
 
-/** A horizontal 100% bar: each segment's width is its share. An empty bar shows only the track. */
+/** Tremor CategoryBar (MIT): rounded categories with a narrow gap, or an empty neutral track. */
 export function ShareBar({
   theme,
   segments,
@@ -118,7 +118,8 @@ export function ShareBar({
   segments: readonly ShareSegment[];
   height?: number;
 }) {
-  const visible = segments.filter((segment) => segment.value > 0);
+  const visible = segments.filter((segment) => Number.isFinite(segment.value) && segment.value > 0);
+  const total = visible.reduce((sum, segment) => sum + segment.value, 0);
   return (
     <View
       style={{
@@ -134,8 +135,9 @@ export function ShareBar({
         <View
           key={segment.key}
           style={{
-            flexGrow: segment.value,
+            flexGrow: segment.value / total,
             flexBasis: 0,
+            height: "100%",
             // Keep tiny shares visible as a sliver rather than vanishing.
             minWidth: 2,
             backgroundColor: segment.swatch.color,
@@ -152,7 +154,7 @@ export function ShareBar({
  * typical day. The track spans twice the typical day, so the tick sits mid-track until today
  * passes double; then the track stretches to today and the tick slides left. A default typical
  * day gets a muted tick, since it says nothing about this machine. Segments and typical share
- * one unit.
+ * one unit. Without a usable reference, show the categories as a full-width share bar.
  */
 export function PaceBar({
   theme,
@@ -163,43 +165,42 @@ export function PaceBar({
 }: {
   theme: PluginTheme;
   segments: readonly ShareSegment[];
-  typical: number;
+  typical?: number;
   estimated?: boolean;
   height?: number;
 }) {
-  const total = segments.reduce((sum, segment) => sum + Math.max(segment.value, 0), 0);
-  const scale = Math.max(total, typical * 2, 1);
+  const total = segments.reduce((sum, segment) => sum + (Number.isFinite(segment.value) ? Math.max(segment.value, 0) : 0), 0);
+  const reference = typical !== undefined && Number.isFinite(typical) && typical > 0 ? typical : null;
+  const scale = reference === null ? Math.max(total, 1) : Math.max(total, reference * 2, 1);
   const tickHeight = height + 4;
   return (
-    <View style={{ height: tickHeight, justifyContent: "center" }}>
+    <View testID="usage-sidebar-meter" style={{ width: "100%", height: tickHeight, justifyContent: "center" }}>
       <View
         style={{
           height,
           borderRadius: height / 2,
-          // Outlined like host-monitor's meters, so the empty part of the track reads as a track.
-          borderWidth: 1,
-          borderColor: theme.colors.border,
           overflow: "hidden",
           backgroundColor: theme.colors.surface2,
         }}
       >
         {total > 0 ? (
           <View style={{ width: `${(total / scale) * 100}%`, minWidth: 2 }}>
-            <ShareBar theme={theme} segments={segments} height={height - 2} />
+            <ShareBar theme={theme} segments={segments} height={height} />
           </View>
         ) : null}
       </View>
-      <View
+      {reference !== null ? <View
+        testID="usage-sidebar-reference"
         style={{
           position: "absolute",
-          left: `${(typical / scale) * 100}%`,
+          left: `${(reference / scale) * 100}%`,
           width: 2,
           height: tickHeight,
           marginLeft: -1,
           borderRadius: 1,
           backgroundColor: estimated ? theme.colors.foregroundMuted : theme.colors.foreground,
         }}
-      />
+      /> : null}
     </View>
   );
 }

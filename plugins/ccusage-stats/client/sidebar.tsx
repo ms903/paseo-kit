@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginPopoverProps, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/react-native";
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useState } from "react";
 import {
   Pressable,
   Text,
@@ -10,12 +10,10 @@ import {
   type PressableStateCallbackType,
 } from "react-native";
 import type { PeriodKind, UsageView } from "../shared/usage";
-import { agentSegments, Legend, PaceBar, PERIOD_OPTIONS, PeriodBars, Segmented } from "./charts";
+import { agentSegments, PaceBar, PERIOD_OPTIONS, PeriodBars, Segmented } from "./charts";
 import {
-  TYPICAL_DAYS,
-  typicalDay,
+  sidebarMeter,
   useUsageReport,
-  type TypicalDay,
   type UsageReport,
 } from "./data";
 import { formatAgo, formatCost, formatPercent, formatPeriodLong, formatTokens } from "./format";
@@ -62,7 +60,8 @@ export function UsageSidebarItem({ theme, host, openPopover }: PluginSidebarItem
   // Like the built-in usage summary: nothing until there is something to show.
   if (!data && !preview && !error) return null;
   const today = data ? todayOf(data) : undefined;
-  const typical = data && !data.historyPending ? typicalDay(data.daily) : null;
+  const meter = data ? sidebarMeter(data) : null;
+  const typical = meter?.typical;
   const tokens = formatTokens(today?.usage.totalTokens ?? preview?.totalTokens ?? 0);
   const cost = formatCost(today?.usage.cost ?? null);
   const labelWidth = ICON_SIZE + ICON_GAP + tokens.length * DIGIT_WIDTH;
@@ -105,13 +104,15 @@ export function UsageSidebarItem({ theme, host, openPopover }: PluginSidebarItem
                 {tokens}
               </Text>
             ) : null}
-            {width >= meterWidth && typical && today.usage.cost !== null ? (
-              <View style={{ flex: 1, minWidth: MIN_METER_WIDTH, marginLeft: TEXT_GAP }}>
+            {width >= meterWidth ? (
+              <View accessible accessibilityRole="image"
+                accessibilityLabel={meter?.measure === "cost" ? "Estimated cost by agent, with typical day reference" : "Token share by agent"}
+                style={{ flex: 1, minWidth: MIN_METER_WIDTH, marginLeft: TEXT_GAP }}>
                 <PaceBar
                   theme={theme}
-                  segments={agentSegments(theme, data.agents, today, "cost")}
-                  typical={typical.cost}
-                  estimated={typical.estimated}
+                  segments={agentSegments(theme, data.agents, today, meter?.measure ?? "totalTokens")}
+                  typical={typical?.cost}
+                  estimated={typical?.estimated}
                 />
               </View>
             ) : (
@@ -131,6 +132,16 @@ export function UsageSidebarItem({ theme, host, openPopover }: PluginSidebarItem
               </Text>
             ) : null}
           </>
+        ) : preview ? (
+          <>
+            <Text style={{ marginLeft: ICON_GAP, fontSize: FONT.body, color: theme.colors.foreground, fontVariant: ["tabular-nums"] }}>
+              {tokens}
+            </Text>
+            <View accessibilityLabel="Usage history loading" style={{ flex: 1, minWidth: MIN_METER_WIDTH, marginLeft: TEXT_GAP }}>
+              <PaceBar theme={theme} segments={[]} />
+            </View>
+            <Text style={{ marginLeft: TEXT_GAP, color: theme.colors.foregroundMuted, fontSize: FONT.body }}>…</Text>
+          </>
         ) : (
           <Text
             numberOfLines={1}
@@ -140,7 +151,7 @@ export function UsageSidebarItem({ theme, host, openPopover }: PluginSidebarItem
               color: theme.colors.foregroundMuted,
             }}
           >
-            {preview ? tokens : "Usage unavailable"}
+            Usage unavailable
           </Text>
         )}
       </View>
@@ -153,13 +164,14 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
   const [requestedKind, setKind] = useState<UsageView>("daily");
   const [pickedKey, setPickedKey] = useState<string | null>(null);
   const rootStyle = {
-    gap: 12,
-    padding: layout.compact ? 16 : 12,
-    width: layout.compact ? undefined : 320,
-    backgroundColor: theme.colors.surface1,
+    gap: 8,
+    padding: layout.compact ? 12 : 4,
+    paddingTop: 4,
+    width: layout.compact ? undefined : 336,
+    backgroundColor: layout.compact ? theme.colors.surface0 : theme.colors.surface1,
   };
 
-  const refresh = <RefreshUsageButton theme={theme} hostId={host.id} refreshing={!error && (isPending || !!data?.refreshing)} compact />;
+  const refresh = <RefreshUsageButton theme={theme} hostId={host.id} refreshing={!error && (isPending || !!data?.refreshing)} compact iconOnly={layout.compact} />;
   if (preview) return <View style={rootStyle}><TodayUsage theme={theme} preview={preview} />{refresh}</View>;
   if (!data) {
     return (
@@ -180,7 +192,7 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
   const kind = requestedKind === "total" || data[requestedKind].length > 0 ? requestedKind : "daily";
   const options = PERIOD_OPTIONS.filter(({ value }) => value === "total" || data[value].length > 0);
   const periods = kind === "total" ? (data.total ? [data.total] : []) : data[kind].slice(-POPOVER_PERIODS[kind]);
-  const typical = data.historyPending ? null : typicalDay(data.daily);
+  const typical = sidebarMeter(data).typical;
   const picked = periods.findIndex(({ period }) => period === pickedKey);
   const selected = picked < 0 ? periods.length - 1 : picked;
   const changeKind = (next: UsageView) => {
@@ -190,10 +202,13 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
 
   return (
     <View style={rootStyle}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+      {!layout.compact ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Text style={{ flex: 1, fontSize: FONT.title, color: theme.colors.foreground }}>
           Token usage
         </Text>
+        {refresh}
+      </View> : null}
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
         {options.length > 1 ? <Segmented
           theme={theme}
           options={options}
@@ -201,40 +216,31 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
           onChange={changeKind}
           accessibilityLabel="Period"
         /> : null}
+        {layout.compact ? refresh : null}
       </View>
       <Headline theme={theme} kind={kind} periods={periods} index={selected} today={data.today} />
-      {kind === "daily" && typical ? (
-        <View style={{ gap: 2 }}>
-          {typicalCaption(typical).map((line) => (
-            <Text key={line} style={{ fontSize: FONT.caption, color: theme.colors.foregroundMuted }}>
-              {line}
-            </Text>
-          ))}
-        </View>
-      ) : null}
       {kind !== "total" ? (
-        <>
-          <PeriodBars
-            theme={theme}
-            kind={kind}
-            periods={periods}
-            order={data.agents}
-            selected={selected}
-            onSelect={(index) => setPickedKey(index === periods.length - 1 ? null : periods[index]?.period ?? null)}
-            height={52}
-            labelEvery={kind === "daily" ? 7 : kind === "weekly" ? 4 : 3}
-            today={data.today}
-          />
-          <Legend theme={theme} order={data.agents} periods={periods} />
-        </>
+        <PeriodBars
+          theme={theme}
+          kind={kind}
+          periods={periods}
+          order={data.agents}
+          selected={selected}
+          onSelect={(index) => setPickedKey(index === periods.length - 1 ? null : periods[index]?.period ?? null)}
+          height={44}
+          labelEvery={kind === "daily" ? 7 : kind === "weekly" ? 4 : 3}
+          today={data.today}
+        />
       ) : null}
-      <View style={{ height: 1, backgroundColor: theme.colors.border }} />
-      {kind === "total" && !data.total ? (
-        <Text style={{ fontSize: FONT.body, color: theme.colors.foregroundMuted }}>
-          {data.refreshing ? "Collecting all-time usage…" : "All-time usage unavailable. Refresh usage to retry."}
-        </Text>
-      ) : <AgentList theme={theme} order={data.agents} period={periods[selected]} />}
-      <Footer theme={theme} report={data} refresh={refresh} onMore={() => {
+      <View style={{ gap: 4, paddingTop: 10, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
+        <Text style={{ fontSize: FONT.body, fontWeight: "600", color: theme.colors.foreground }}>By agent</Text>
+        {kind === "total" && !data.total ? (
+          <Text style={{ fontSize: FONT.body, color: theme.colors.foregroundMuted }}>
+            {data.refreshing ? "Collecting all-time usage…" : "All-time usage unavailable. Refresh usage to retry."}
+          </Text>
+        ) : <AgentList theme={theme} order={data.agents} period={periods[selected]} dense />}
+      </View>
+      <Footer theme={theme} report={data} reference={kind === "daily" ? typical?.cost : undefined} onMore={() => {
         close();
         openScreen({ screenId: "usage", params: pickedKey ? { kind, period: pickedKey } : { kind } });
       }} />
@@ -242,32 +248,18 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
   );
 }
 
-const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
-
-/** The meter's tick, then the long-run daily average it is not. Both at API prices, like the headline. */
-function typicalCaption(typical: TypicalDay): string[] {
-  const cost = formatCost(typical.cost);
-  if (!typical.average) {
-    return [`Typical day: ${cost} at API prices, a default until there is usage history`];
-  }
-  const { average } = typical;
-  return [
-    `Typical day ${cost} · median of ${plural(typical.activeDays, "active day")} in ${TYPICAL_DAYS}`,
-    `Average ${formatCost(average.cost)}/day over ${plural(average.days, "day")} · ~${formatCost(average.cost * 30)}/month`,
-  ];
-}
-
 function Footer({
   theme,
   report,
-  refresh,
+  reference,
   onMore,
 }: {
   theme: PluginTheme;
   report: UsageReport;
-  refresh: ReactNode;
+  reference?: number;
   onMore(): void;
 }) {
+  const updated = report.usageRefreshedAt === undefined ? "—" : formatAgo(report.usageRefreshedAt);
   return (
     <View style={{ gap: 6 }}>
       {report.refreshing ? <UsageRefreshStatus theme={theme} progress={report.progress} /> : null}
@@ -283,10 +275,9 @@ function Footer({
         </View>
       ) : null}
       <View style={{ flexDirection: "row", alignItems: "center" }}>
-        <Text style={{ flex: 1, fontSize: FONT.caption, color: theme.colors.foregroundMuted }}>
-          Usage refreshed {report.usageRefreshedAt === undefined ? "—" : formatAgo(report.usageRefreshedAt)}
+        <Text numberOfLines={2} style={{ flex: 1, fontSize: FONT.caption, color: theme.colors.foregroundMuted }}>
+          {reference === undefined ? `Updated ${updated}` : `Typical ${formatCost(reference)} · Updated ${updated}`}
         </Text>
-        {refresh}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Open usage details"
@@ -302,8 +293,8 @@ function Footer({
             backgroundColor: hovered ? theme.colors.surface2 : undefined,
           })}
         >
-          <Text style={{ fontSize: FONT.body, color: theme.colors.foreground }}>Details</Text>
-          <Icon name="ChevronRight" size={14} color={theme.colors.foregroundMuted} />
+          <Text style={{ fontSize: FONT.body, fontWeight: "500", color: theme.colors.accent }}>Details</Text>
+          <Icon name="ArrowUpRight" size={14} color={theme.colors.accent} />
         </Pressable>
       </View>
     </View>

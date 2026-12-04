@@ -9,6 +9,7 @@ import {
   type AgentUsage,
   type Usage,
   type UsagePeriod,
+  type UsageReport,
   type ReportResponse,
 } from "../shared/usage";
 
@@ -146,6 +147,20 @@ export function typicalDay(daily: readonly UsagePeriod[]): TypicalDay | null {
     estimated: false,
     average: { cost: total / days, days },
   };
+}
+
+/** Missing prices or unfinished history cannot remove the current token breakdown. */
+export function sidebarMeter(report: Pick<UsageReport, "daily" | "historyPending">): {
+  measure: "cost" | "totalTokens";
+  typical: TypicalDay | null;
+} {
+  const today = report.daily.at(-1);
+  const typical = report.historyPending ? null : typicalDay(report.daily);
+  const priced = today?.usage.cost !== null && today?.usage.cost !== undefined && today.usage.cost > 0 &&
+    today.agents.every(agent => agent.usage.cost !== null);
+  return priced && typical && !typical.estimated
+    ? { measure: "cost", typical }
+    : { measure: "totalTokens", typical: null };
 }
 
 // Muted blue, amber, teal and mauve, with the same series order in both themes.
