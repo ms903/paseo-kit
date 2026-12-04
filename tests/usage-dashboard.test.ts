@@ -4,6 +4,24 @@ import { activityWeeks, cardHistory, formatHistoryReading, metricValue, modelSha
 import { filterUsageReport } from "../plugins/ccusage-stats/client/report-filter";
 import { createSessionList } from "../plugins/ccusage-stats/server/session-list";
 import { EMPTY_USAGE, type SessionUsage, type UsageReport } from "../plugins/ccusage-stats/shared/usage";
+import { sidebarMeter } from "../plugins/ccusage-stats/client/data";
+
+test("sidebar keeps the token bar when historical or current prices are unavailable or still loading", () => {
+  const day = (period: string, cost: number | null) => ({ period,
+    usage: { ...EMPTY_USAGE, totalTokens: 162_000_000, cost },
+    agents: [{ agent: "antigravity", usage: { ...EMPTY_USAGE, totalTokens: 162_000_000, cost }, models: [] }],
+  });
+  const report = { daily: [day("2026-12-01", 12), day("2026-12-02", null), day("2026-12-03", 7.67)] };
+  assert.deepEqual(sidebarMeter(report), { measure: "totalTokens", typical: null });
+  const priced = { daily: report.daily.map(row => row.usage.cost === null ? day(row.period, 8) : row) };
+  assert.equal(sidebarMeter(priced).measure, "cost");
+  assert.equal(sidebarMeter(priced).typical?.cost, 10);
+  assert.deepEqual(sidebarMeter({ ...priced, historyPending: true }), { measure: "totalTokens", typical: null });
+  assert.deepEqual(sidebarMeter({ daily: [...priced.daily.slice(0, 2), day("2026-12-03", null)] }), { measure: "totalTokens", typical: null });
+  assert.deepEqual(sidebarMeter({ daily: [day("2026-12-03", 7.67)] }), { measure: "totalTokens", typical: null });
+  assert.deepEqual(sidebarMeter({ daily: [...priced.daily.slice(0, 2), day("2026-12-03", 0)] }), { measure: "totalTokens", typical: null });
+  assert.deepEqual(sidebarMeter({ daily: [] }), { measure: "totalTokens", typical: null });
+});
 
 test("activity follows the agent filter and distinguishes an idle date from the edge of the scan", () => {
   const report: UsageReport = {

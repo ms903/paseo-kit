@@ -18,6 +18,7 @@ import { filterUsageReport, reportAgentOptions } from "./report-filter";
 import { AgentList, Composition, FONT, TodayUsage } from "./summary";
 import { RefreshUsageButton, UsageRefreshStatus } from "./refresh";
 import { SessionList } from "./session-list";
+import { Tabs } from "./tremor/blocks";
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
 
@@ -347,14 +348,10 @@ function HostUsageScreen(props: PluginScreenProps) {
       contentContainerStyle={{ padding: layout.compact ? 12 : 24, alignItems: "center" }}
     >
       <View style={{ width: "100%", maxWidth: MAX_CONTENT_WIDTH, gap: 12 }}>
-        <View style={{ flexDirection: "row", gap: 6 }}>
-          {["Overview", "Antigravity"].map((label, index) => <Pressable key={label}
-            accessibilityRole="tab" accessibilityState={{ selected: details === Boolean(index) }}
-            onPress={() => setDetails(Boolean(index))}
-            style={{ borderWidth: 1, borderColor: details === Boolean(index) ? theme.colors.accent : theme.colors.border,
-              borderRadius: 7, minHeight: 34, justifyContent: "center", paddingHorizontal: 10 }}>
-            <Text style={{ color: theme.colors.foreground }}>{label}</Text>
-          </Pressable>)}
+        <View style={{ alignSelf: "flex-start", width: "100%", maxWidth: 320 }}>
+          <Tabs theme={theme} label="Usage views" solid dense
+            items={[{ key: "overview", text: "Overview", icon: "ChartNoAxesColumnIncreasing" }, { key: "antigravity", text: "Antigravity", icon: "Gauge" }]}
+            selected={details ? "antigravity" : "overview"} onSelect={value => setDetails(value === "antigravity")} />
         </View>
         {details ? <AntigravityAnalysis {...props} /> : data ? (
           <Body

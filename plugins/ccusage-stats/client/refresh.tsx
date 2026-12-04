@@ -25,11 +25,12 @@ export function UsageRefreshStatus({ theme, progress }: {
 }
 
 
-export function RefreshUsageButton({ theme, hostId, refreshing, compact = false }: {
+export function RefreshUsageButton({ theme, hostId, refreshing, compact = false, iconOnly = false }: {
   theme: PluginTheme;
   hostId: string;
   refreshing: boolean;
   compact?: boolean;
+  iconOnly?: boolean;
 }) {
   const read = useReadUsage(hostId);
   const client = useQueryClient();
@@ -66,9 +67,9 @@ export function RefreshUsageButton({ theme, hostId, refreshing, compact = false 
       })}
     >
       <Icon name="RefreshCw" size={compact ? 12 : 14} color={theme.colors.foregroundMuted} />
-      <Text style={{ fontSize: 12, color: theme.colors.foreground }}>
+      {!iconOnly ? <Text style={{ fontSize: 12, color: theme.colors.foreground }}>
         {busy ? "Refreshing…" : compact ? "Refresh" : "Refresh usage"}
-      </Text>
+      </Text> : null}
     </Pressable>
   );
 }

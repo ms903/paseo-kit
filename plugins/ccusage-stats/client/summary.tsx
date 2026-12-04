@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType, type TextStyle, type ViewStyle } from "react-native";
 import type { ModelUsage, TodayPreview, Usage, UsagePeriod, UsageView } from "../shared/usage";
 import { ShareBar, SwatchDot, type ShareSegment } from "./charts";
+import { KpiCard } from "./tremor/blocks";
 import { agentSeriesKey, agentSwatch, chartColors, isDarkSurface, foldAgents, OTHER_AGENTS_LABEL } from "./data";
 import {
   agentLabel,
@@ -66,14 +67,10 @@ export function Headline({
           {formatPeriodRange(kind, period.period, today)}
         </Text>
       ) : null}
-      <View style={{ flexDirection: "row", alignItems: "baseline", flexWrap: "wrap", columnGap: 8 }}>
-        <Text style={{ fontSize: 22, fontWeight: "600", color: theme.colors.foreground, fontVariant: ["tabular-nums"] }}>
-          {formatTokens(period.usage.totalTokens)}
-        </Text>
-        <Text style={{ fontSize: FONT.body, color: theme.colors.foregroundMuted }}>tokens</Text>
-        <Text style={{ fontSize: FONT.title, color: theme.colors.foreground, fontVariant: ["tabular-nums"] }}>
-          {formatCost(period.usage.cost)}
-        </Text>
+      {/* Tremor KPI cards: label, colored icon and compact tabular value. */}
+      <View style={{ flexDirection: "row", gap: 8, marginVertical: 4 }}>
+        <KpiCard theme={theme} label="Total tokens" value={formatTokens(period.usage.totalTokens)} icon="Layers" tone="blue" dense />
+        <KpiCard theme={theme} label="Estimated cost" value={formatCost(period.usage.cost)} icon="Coins" tone="green" dense />
       </View>
       <TokenChange theme={theme} kind={kind} current={period.usage.totalTokens} previous={periods[index - 1]} />
     </View>
@@ -185,9 +182,9 @@ interface UsageColumns {
   cost: number;
 }
 
-export function usageColumns(usages: readonly Usage[]): UsageColumns {
-  let tokens = 94;
-  let cost = 78;
+export function usageColumns(usages: readonly Usage[], minimum: UsageColumns = { tokens: 94, cost: 78 }): UsageColumns {
+  let tokens = minimum.tokens;
+  let cost = minimum.cost;
   for (const usage of usages) {
     tokens = Math.max(tokens, formatTokens(usage.totalTokens).length * 8);
     cost = Math.max(cost, formatCost(usage.cost).length * 8);
@@ -277,12 +274,14 @@ export function AgentList({
   period,
   expandable = false,
   compact = true,
+  dense = false,
 }: {
   theme: PluginTheme;
   order: readonly string[];
   period: UsagePeriod | undefined;
   expandable?: boolean;
   compact?: boolean;
+  dense?: boolean;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const agents = !period ? [] : expandable ? period.agents : foldAgents(period.agents, order);
@@ -293,7 +292,7 @@ export function AgentList({
       </Text>
     );
   }
-  const columns = compact ? undefined : usageColumns(
+  const columns = dense ? usageColumns(agents.map(agent => agent.usage), { tokens: 60, cost: 68 }) : compact ? undefined : usageColumns(
     agents.flatMap((agent) => [agent.usage, ...agent.models.map((model) => model.usage)]),
   );
   const total = Math.max(period.usage.totalTokens, 1);
@@ -306,10 +305,10 @@ export function AgentList({
         const name = agent.agent === null ? OTHER_AGENTS_LABEL : agentLabel(agent.agent);
         const share = formatPercent(agent.usage.totalTokens / total);
         const row = (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 38, paddingVertical: 6 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: dense ? 30 : 38, paddingVertical: dense ? 4 : 6 }}>
             <View style={{ flex: 1, minWidth: 0, flexDirection: "row", gap: 7, alignItems: "center" }}>
               <SwatchDot swatch={agentSwatch(theme, order, agent.agent)} />
-              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <View style={{ flex: 1, minWidth: 0, gap: dense ? 4 : 2, flexDirection: dense ? "row" : "column", alignItems: dense ? "baseline" : undefined, flexWrap: dense ? "wrap" : undefined }}>
                 <Text style={{ fontSize: FONT.body, color: theme.colors.foreground }}>{name}</Text>
                 <Text style={{ fontSize: FONT.caption, color: theme.colors.foregroundMuted }}>{share}</Text>
               </View>
