@@ -252,7 +252,7 @@ async function checkCompanionNativeEntrypoint(project) {
       require(id) {
         if (id === "react-native") return { Platform: { OS } };
         // Settings components import only host modules. They must not render on native.
-        assert.ok(["react", "react/jsx-runtime", "@getpaseo/plugin/client/ui"].includes(id), id);
+        assert.ok(["react", "react/jsx-runtime", "@getpaseo/plugin/client", "@getpaseo/plugin/client/ui"].includes(id), id);
         return {};
       },
       get document() { throw new Error(`The companion accessed a DOM global on ${OS}`); },
