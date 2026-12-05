@@ -9,6 +9,15 @@ import { agentLabel, formatPeriodLong, formatPeriodShort } from "./format";
 // Thin marks with a hairline of surface between neighbours, so segments read apart without outlines.
 const SEGMENT_GAP = 2;
 
+function finiteRatio(numerator: number, denominator: number): number {
+  if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || denominator <= 0) return 0;
+  return Math.max(0, Math.min(1, numerator / denominator));
+}
+
+function finiteDimension(value: number, fallback: number): number {
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
 
 export interface SegmentedOption<Value extends string> {
@@ -118,33 +127,36 @@ export function ShareBar({
   segments: readonly ShareSegment[];
   height?: number;
 }) {
+  const safeHeight = finiteDimension(height, 6);
   const visible = segments.filter((segment) => Number.isFinite(segment.value) && segment.value > 0);
   const total = visible.reduce((sum, segment) => sum + segment.value, 0);
+  const safeTotal = Number.isFinite(total) && total > 0 ? total : 0;
   return (
     <View
       style={{
+        width: "100%",
         flexDirection: "row",
-        height,
+        height: safeHeight,
         gap: visible.length > 1 ? SEGMENT_GAP : 0,
-        borderRadius: height / 2,
+        borderRadius: safeHeight / 2,
         overflow: "hidden",
-        backgroundColor: visible.length === 0 ? theme.colors.surface2 : undefined,
+        backgroundColor: safeTotal === 0 ? theme.colors.surface2 : undefined,
       }}
     >
-      {visible.map((segment) => (
+      {safeTotal > 0 ? visible.map((segment) => (
         <View
           key={segment.key}
           style={{
-            flexGrow: segment.value / total,
+            flexGrow: segment.value / safeTotal,
+            flexShrink: 1,
             flexBasis: 0,
+            minWidth: 0,
             height: "100%",
-            // Keep tiny shares visible as a sliver rather than vanishing.
-            minWidth: 2,
             backgroundColor: segment.swatch.color,
             opacity: segment.swatch.opacity,
           }}
         />
-      ))}
+      )) : null}
     </View>
   );
 }
@@ -169,23 +181,27 @@ export function PaceBar({
   estimated?: boolean;
   height?: number;
 }) {
-  const total = segments.reduce((sum, segment) => sum + (Number.isFinite(segment.value) ? Math.max(segment.value, 0) : 0), 0);
+  const safeHeight = finiteDimension(height, 6);
+  const rawTotal = segments.reduce((sum, segment) => sum + (Number.isFinite(segment.value) ? Math.max(segment.value, 0) : 0), 0);
+  const total = Number.isFinite(rawTotal) ? rawTotal : 0;
   const reference = typical !== undefined && Number.isFinite(typical) && typical > 0 ? typical : null;
   const scale = reference === null ? Math.max(total, 1) : Math.max(total, reference * 2, 1);
-  const tickHeight = height + 4;
+  const fillPercent = finiteRatio(total, scale) * 100;
+  const refPercent = reference !== null ? finiteRatio(reference, scale) * 100 : 0;
+  const tickHeight = safeHeight + 4;
   return (
     <View testID="usage-sidebar-meter" style={{ width: "100%", height: tickHeight, justifyContent: "center" }}>
       <View
         style={{
-          height,
-          borderRadius: height / 2,
+          height: safeHeight,
+          borderRadius: safeHeight / 2,
           overflow: "hidden",
           backgroundColor: theme.colors.surface2,
         }}
       >
         {total > 0 ? (
-          <View style={{ width: `${(total / scale) * 100}%`, minWidth: 2 }}>
-            <ShareBar theme={theme} segments={segments} height={height} />
+          <View style={{ width: `${fillPercent}%`, minWidth: 2 }}>
+            <ShareBar theme={theme} segments={segments} height={safeHeight} />
           </View>
         ) : null}
       </View>
@@ -193,7 +209,7 @@ export function PaceBar({
         testID="usage-sidebar-reference"
         style={{
           position: "absolute",
-          left: `${(reference / scale) * 100}%`,
+          left: `${refPercent}%`,
           width: 2,
           height: tickHeight,
           marginLeft: -1,
@@ -256,25 +272,33 @@ export function PeriodBars({
   const [hoveredPeriod, setHoveredPeriod] = useState<string | null>(null);
   const [focusedPeriod, setFocusedPeriod] = useState<string | null>(null);
   const [plotWidth, setPlotWidth] = useState(0);
-  const onPlotLayout = (event: LayoutChangeEvent) => setPlotWidth(event.nativeEvent.layout.width);
-  const values = periods.map(({ usage }) => metricValue(usage, metric));
-  const peak = Math.max(metric === "cost" ? 0.01 : 1, ...values.map((value) => value ?? 0));
-  const step = 10 ** Math.floor(Math.log10(peak / 2));
-  const max = showScale && metric !== "cache" ? Math.ceil(peak / (2 * step)) * 2 * step : peak;
+  const onPlotLayout = (event: LayoutChangeEvent) => {
+    const measured = event.nativeEvent.layout.width;
+    if (Number.isFinite(measured) && measured >= 0) setPlotWidth(measured);
+  };
+  const safeHeight = finiteDimension(height, 100);
+  const values = periods.map(({ usage }) => {
+    const raw = metricValue(usage, metric);
+    return raw !== null && Number.isFinite(raw) ? raw : null;
+  });
+  const peak = Math.max(metric === "cost" ? 0.01 : 1, ...values.map((value) => (value !== null && value > 0 ? value : 0)));
+  const step = 10 ** Math.floor(Math.log10(Math.max(peak / 2, Number.EPSILON)));
+  const rawMax = showScale && metric !== "cache" ? Math.ceil(peak / (2 * step)) * 2 * step : peak;
+  const max = Number.isFinite(rawMax) && rawMax > 0 ? rawMax : 1;
   const ticks = max > 1 || metric === "cache" ? [max, max / 2, 0] : [max, 0];
   const measure = metric === "cost" ? "cost" : metric === "output" ? "outputTokens" : "totalTokens";
   const barWidth = periods.length > 20 ? "70%" : "56%";
   const lastIndex = periods.length - 1;
   const labelWidth = kind === "monthly" ? 57 : 49;
-  const slotWidth = (plotWidth || 240) / Math.max(periods.length, 1);
-  const labelStep = Math.max(labelEvery, Math.ceil(labelWidth / slotWidth));
+  const slotWidth = finiteDimension(plotWidth, 240) / Math.max(periods.length, 1);
+  const labelStep = Math.max(labelEvery, Math.ceil(labelWidth / Math.max(slotWidth, 1)));
   const pointedPeriod = hoveredPeriod ?? focusedPeriod;
   const detail = (pointedPeriod ? periods.find(row => row.period === pointedPeriod) : undefined)
     ?? periods[selected] ?? periods.at(-1);
   const chart = (
     <View style={{ flexDirection: "row", gap: 10, paddingTop: showScale ? 5 : 0 }}>
       {showScale ? (
-        <View style={{ height: height + 12, marginTop: -6, alignItems: "flex-end", justifyContent: "space-between" }}>
+        <View style={{ height: safeHeight + 12, marginTop: -6, alignItems: "flex-end", justifyContent: "space-between" }}>
           {ticks.map((tick) => (
             <Text key={tick} style={{ fontSize: 10, lineHeight: 12, fontVariant: ["tabular-nums"], color: theme.colors.foregroundMuted }}>
               {formatMetric(tick, metric)}
@@ -283,20 +307,20 @@ export function PeriodBars({
         </View>
       ) : null}
       <View onLayout={onPlotLayout} style={{ flex: 1, minWidth: 0, gap: 8 }}>
-        <View style={{ height, flexDirection: "row" }}>
+        <View style={{ height: safeHeight, flexDirection: "row" }}>
           {(showScale ? ticks : [0]).map((tick) => (
             <View key={tick} pointerEvents="none" style={{
-              position: "absolute", top: `${(1 - tick / max) * 100}%`, left: 0, right: 0,
+              position: "absolute", top: `${(1 - finiteRatio(tick, max)) * 100}%`, left: 0, right: 0,
               height: 1, backgroundColor: theme.colors.border, opacity: tick === 0 ? 1 : 0.55,
             }} />
           ))}
           {periods.map((period, index) => {
             const isSelected = index === selected;
             const value = values[index];
-            const barHeight = ((value ?? 0) / max) * height;
-            const segments = !value ? [] : metric === "cache"
+            const barHeight = finiteRatio(value ?? 0, max) * safeHeight;
+            const segments = !value || value <= 0 ? [] : metric === "cache"
               ? [{ key: "cache", value, swatch: { color: theme.colors.accent, opacity: 1 } }]
-              : agentSegments(theme, order, period, measure, swatchOrder).filter((segment) => segment.value > 0);
+              : agentSegments(theme, order, period, measure, swatchOrder).filter((segment) => Number.isFinite(segment.value) && segment.value > 0);
             return (
               <Pressable
                 key={period.period}

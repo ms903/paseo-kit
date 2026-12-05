@@ -176,3 +176,17 @@ test("stock AGY roster follows local parent chains and drops stale or unrelated 
     assert.equal(members[2].parent,members[1].id);
   } finally {await roster.stop();}
 });
+
+test("stopping a roster while agent enumeration is pending prevents new connections", async () => {
+  let release!: () => void, connects = 0;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const roster = createAgentRoster(async () => { connects++; return undefined; });
+  const api = { agents: { ref: () => ({ address: { serverId: "host" } }), list: async () => {
+    await gate; return { entries: [], pageInfo: {} };
+  } } } as any;
+  const reading = roster.read(api, "root", "session");
+  await roster.stop(); release(); await reading;
+  assert.equal(connects, 0);
+  await roster.read(api, "root", "session");
+  assert.equal(connects, 0);
+});

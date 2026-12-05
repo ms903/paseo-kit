@@ -32,7 +32,7 @@ const entry = (await readFile(new URL("client/entry.ts", root), "utf8")).replace
 const factory = "function startWebCompanion(document) {\n" +
   "  const load = new Function(" + JSON.stringify(web.outputFiles[0].text + "\nreturn CompanionWeb.start;") + ");\n" +
   "  return load()(document);\n}\n";
-const output = entry.replace("declare function startWebCompanion(document: Document): Companion;", factory);
+const output = entry.replace("declare function startWebCompanion(document: Document): Companion;", () => factory);
 const target = new URL("index.client.ts", root);
 const client = await build({
   stdin: { contents: output, resolveDir: fileURLToPath(new URL("client/", root)), loader: "ts" },

@@ -1,7 +1,7 @@
 {
   "name": "file-download",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Download the file you are previewing with Cmd+S or Ctrl+S, including files outside the workspace",
   "license": "Apache-2.0",
   "repository": {
@@ -11,15 +11,13 @@
   },
   "files": [
     "paseo-plugin.json",
+    "README.md",
     "OVERVIEW.md",
-    "index.client.ts",
     "index.client.tsx",
     "index.server.ts",
-    "index.server.tsx",
     "client/",
     "server/",
-    "shared/",
-    "assets/"
+    "shared/"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit"

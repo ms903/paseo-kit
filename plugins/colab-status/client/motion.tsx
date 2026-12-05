@@ -26,7 +26,7 @@ function useMotionAllowed() {
 /** Visual value only. The accessible label uses the exact reading from the daemon. */
 export function useKpiReading(value: number | null, { scope, reliable }: { scope: string; reliable: boolean }) {
   const allowed = useMotionAllowed();
-  const [reading, setReading] = useState(value);
+  const [display, setDisplay] = useState(() => ({ value, scope, reliable }));
   const shown = useRef(value);
   const last = useRef({ value, scope, reliable });
 
@@ -36,7 +36,7 @@ export function useKpiReading(value: number | null, { scope, reliable }: { scope
     const start = shown.current;
     const show = (next: number | null) => {
       shown.current = next;
-      setReading(next);
+      setDisplay({ value: next, scope, reliable });
     };
     if (!allowed || !reliable || !previous.reliable || previous.scope !== scope ||
       start === null || previous.value === null || value === null || previous.value === value ||
@@ -62,5 +62,5 @@ export function useKpiReading(value: number | null, { scope, reliable }: { scope
     return () => cancelAnimationFrame(frame);
   }, [allowed, reliable, scope, value]);
 
-  return allowed && reliable && last.current.reliable && last.current.scope === scope ? reading : value;
+  return allowed && reliable && display.reliable && display.scope === scope ? display.value : value;
 }

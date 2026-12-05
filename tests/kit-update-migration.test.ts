@@ -117,3 +117,31 @@ test("keeps local edits, foreign registries and invalid published paths out of m
     return item;
   }), /不匹配/);
 });
+
+test("preview skips unavailable release objects without fetching or touching FETCH_HEAD", async t => {
+  const f = await fixture(t);
+  const checkout = f.checkouts.get("ccusage-stats")!;
+  const fetchHead = path.join(checkout, ".git", "FETCH_HEAD");
+  await writeFile(fetchHead, "preview sentinel\n");
+  const plan = await planMigration(f.home, async id => ({ ...await f.detail(id), artifact: {
+    ...(await f.detail(id)).artifact, commit: "a".repeat(40),
+  } }));
+  assert.equal(plan.entries.length, 0);
+  assert.equal(plan.skipped.length, ids.length);
+  assert.equal(await readFile(fetchHead, "utf8"), "preview sentinel\n");
+});
+
+test("concurrent stale-lock reclamation cannot delete the winning migration lock", async t => {
+  const f = await fixture(t), plan = await planMigration(f.home, f.detail);
+  const file = path.join(f.home, "plugins", ".kit-update-migration.lock");
+  await writeFile(file, JSON.stringify({ pid: 2147483647, nonce: "stale" }));
+  let release!: () => void, entered!: () => void;
+  const gate = new Promise<void>(r => { release = r; });
+  const started = new Promise<void>(r => { entered = r; });
+  const first = applyMigration(plan, async () => { entered(); await gate; });
+  await started;
+  const content = await readFile(file, "utf8");
+  await assert.rejects(applyMigration(plan, async () => {}));
+  assert.equal(await readFile(file, "utf8"), content);
+  release(); await first;
+});

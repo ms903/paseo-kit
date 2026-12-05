@@ -132,8 +132,8 @@ export function GpuSection({ theme, gpus }: { theme: PluginTheme; gpus?: readonl
           {gpus.map(gpu => <View key={gpu.id}
             style={{ flex: 1, height: 5, overflow: "hidden", borderRadius: 2, backgroundColor: theme.colors.surface2,
               ...(gpu.utilizationPercent === null ? { borderWidth: 1, borderStyle: "dashed", borderColor: theme.colors.foregroundMuted } : {}) }}>
-            {gpu.utilizationPercent !== null && gpu.utilizationPercent > 0 ? <View style={{ height: "100%", minWidth: 1,
-              width: `${gpu.utilizationPercent}%`, backgroundColor: theme.colors.accent }} /> : null}
+            {gpu.utilizationPercent !== null && Number.isFinite(gpu.utilizationPercent) && gpu.utilizationPercent > 0 ? <View style={{ height: "100%", minWidth: 1,
+              width: `${Math.min(100, Math.max(0, gpu.utilizationPercent))}%`, backgroundColor: theme.colors.accent }} /> : null}
           </View>)}
         </View>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}>

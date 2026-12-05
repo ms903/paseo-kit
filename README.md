@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [维护指南](docs/maintenance.md) · [更新记录](CHANGELOG.md)
 
-这里是 ms903 维护和发布 Paseo 插件的仓库。通用兼容基线为 **Paseo 0.18.1**。AGY 原生提问使用 **0.18.2** 的客户端和 daemon。通过 Kit 注册表安装即可按各插件的正式 Release 独立更新。[Paseo v0.18.1](https://github.com/getpaseo/paseo/releases/tag/v0.18.1)
+这里是 ms903 维护和发布 Paseo 插件的仓库。通用最低兼容基线为 **Paseo 0.18.1**，当前整套插件已在 **Paseo 0.19.1** 实测运行（AGY 原生提问需 0.18.2 及以上；可选宿主补丁 `scripts/agy-native-subagents.mjs` 仅适用于固定文件哈希的 Paseo **0.18.1 / 0.18.2**，见[安装说明](docs/agy-native-subagents.md)）。通过 Kit 注册表安装即可按各插件的正式 Release 独立更新。[Paseo v0.19.1](https://github.com/getpaseo/paseo/releases/tag/v0.19.1)
 
 | 插件 | 用途 | 使用条件 |
 | --- | --- | --- |
@@ -54,7 +54,7 @@ foreach ($id in $plugins) {
     $item = $installed | Where-Object { $_.id -eq $id }
     if (-not $item) {
         paseo plugin install "git:ms903/paseo-kit:plugins/$id"
-    } elseif ($item.installation.identity.remote -eq 'https://github.com/ms903/paseo-kit.git') {
+    } elseif ($item.installation.identity.remote -match '^https://github\.com/ms903/paseo-kit(?:\.git)?$') {
         paseo plugin update $id
     } else {
         Write-Host "$id 已从其他来源安装，请按原安装方式更新"

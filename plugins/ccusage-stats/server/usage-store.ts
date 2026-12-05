@@ -166,9 +166,8 @@ export function createUsageStore(timezone: string, directory = path.join(paseoHo
         },
         async flush() {
           for (const slot of dirty) {
-            dirty.delete(slot);
             const shard = await shards.get(slot)!;
-            await write(filename(slot), Array.from(shard.entries.values(), ({ item }) => item), INDEX_LIMIT);
+            if (await write(filename(slot), Array.from(shard.entries.values(), ({ item }) => item), INDEX_LIMIT)) dirty.delete(slot);
           }
         },
       };

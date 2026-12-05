@@ -2,7 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, useSettings, type PluginPopoverProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pressable, Text, View, type PressableStateCallbackType, type TextStyle } from "react-native";
+import { Pressable, ScrollView, Text, View, type PressableStateCallbackType, type TextStyle } from "react-native";
 import { useMemo } from "react";
 import { defaults, settingsDefinition } from "../shared/settings";
 import { colabStatusRpc, type ColabAccount, type ColabMachine } from "../shared/status";
@@ -154,7 +154,8 @@ export function ColabStatusPanel({ host, theme, layout }: PluginPopoverProps) {
   const error = query.isError ? t("disconnected") : data?.issue ? t(data.issue) : null;
   const warning = total.stale || query.isRefetchError;
   const caption = { color: theme.colors.foregroundMuted, fontSize: 12 };
-  return <View testID="colab-status-panel" style={{ width: layout.compact ? undefined : 328, maxWidth: "100%", padding: layout.compact ? 4 : 0, gap: 10 }}>
+  return <ScrollView testID="colab-status-panel" style={{ width: layout.compact ? undefined : 328, maxWidth: "100%" }}
+    contentContainerStyle={{ padding: layout.compact ? 4 : 0, gap: 10 }}>
     <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 7 }}>
       {!layout.compact && <>
         <View style={{ padding: 5, borderRadius: 7, backgroundColor: "#F59E0B17" }}>
@@ -195,5 +196,5 @@ export function ColabStatusPanel({ host, theme, layout }: PluginPopoverProps) {
     {data && !data.accounts.length && !error && <Text style={caption}>{t("noAccounts")}</Text>}
     {data?.accounts.map(account => <AccountGroup key={account.name} account={account} checkedAt={data.checkedAt}
       shares={shares} transportError={query.isError} theme={theme} copy={copy} />)}
-  </View>;
+  </ScrollView>;
 }

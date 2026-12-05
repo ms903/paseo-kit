@@ -15,18 +15,20 @@ const names: Record<Metric, string> = {
 };
 
 function value(row: AgyMetrics, metric: Metric): number | null {
+  let result: number | null;
   switch (metric) {
-    case "tokens": return row.input + row.cached + row.output;
-    case "cost": return row.cost;
-    case "requests": return row.requests;
-    case "cache": return row.cached + row.input ? row.cached / (row.cached + row.input) : null;
-    case "speed": return row.decodeSeconds ? row.decodedTokens / row.decodeSeconds : null;
-    case "first": return row.firstSamples ? row.firstSeconds / row.firstSamples : null;
+    case "tokens": result = row.input + row.cached + row.output; break;
+    case "cost": result = row.cost; break;
+    case "requests": result = row.requests; break;
+    case "cache": result = row.cached + row.input > 0 ? row.cached / (row.cached + row.input) : null; break;
+    case "speed": result = row.decodeSeconds > 0 ? row.decodedTokens / row.decodeSeconds : null; break;
+    case "first": result = row.firstSamples > 0 ? row.firstSeconds / row.firstSamples : null; break;
   }
+  return result !== null && Number.isFinite(result) ? result : null;
 }
 
 function reading(amount: number | null, metric: Metric) {
-  if (amount === null) return "—";
+  if (amount === null || !Number.isFinite(amount)) return "—";
   switch (metric) {
     case "cost": return formatCost(amount);
     case "cache": return formatPercent(amount);
@@ -50,7 +52,10 @@ export function AntigravityAnalysis({ theme, host, navigation }: PluginScreenPro
   const analysis = useQuery({ queryKey: ["agy-analysis", host.id, filters], queryFn: () => request(filters),
     staleTime: 2 * 60_000, placeholderData: (old) => old });
   const results = analysis.data;
-  const maximum = Math.max(1, ...results?.intervals.map((row) => value(row, metric) ?? 0) ?? []);
+  const finiteValues = (results?.intervals ?? [])
+    .map((row) => value(row, metric))
+    .filter((entry): entry is number => entry !== null && Number.isFinite(entry) && entry > 0);
+  const maximum = finiteValues.length > 0 ? Math.max(...finiteValues) : Number.EPSILON;
   const focused = results?.intervals.find((row) => row.key === selected) ?? results?.intervals.at(-1);
   const muted = { color: theme.colors.foregroundMuted, fontSize: 12 };
   const heading = { color: theme.colors.foreground, fontSize: 15, fontWeight: "600" as const };
@@ -88,11 +93,14 @@ export function AntigravityAnalysis({ theme, host, navigation }: PluginScreenPro
           <View style={{ height: 88, flexDirection: "row", gap: 2, alignItems: "flex-end" }}>
             {results.intervals.map((row) => {
               const amount = value(row, metric);
+              const ratio = amount !== null && Number.isFinite(amount) && amount > 0 && Number.isFinite(maximum) && maximum > 0
+                ? Math.min(1, amount / maximum)
+                : 0;
               return <Pressable key={row.key} accessibilityRole="button"
                 accessibilityLabel={row.key + " " + reading(amount, metric)} onPress={() => setSelected(row.key)}
                 onHoverIn={() => setSelected(row.key)}
                 style={{ flex: 1, minWidth: 2, borderTopLeftRadius: 3, borderTopRightRadius: 3,
-                  height: Math.max(2, (amount ?? 0) / maximum * 84),
+                  height: Math.max(2, ratio * 84),
                   backgroundColor: theme.colors.accent, opacity: focused === row ? 1 : 0.65 }} />;
             })}
           </View>
@@ -100,7 +108,10 @@ export function AntigravityAnalysis({ theme, host, navigation }: PluginScreenPro
         </View>
       </SettingsCard>}
       <SettingsCard>
-        <View style={{ gap: 9, padding: 12 }} onLayout={(event) => setWidth(event.nativeEvent.layout.width - 24)}>
+        <View style={{ gap: 9, padding: 12 }} onLayout={(event) => {
+          const nextWidth = event.nativeEvent.layout.width - 24;
+          if (Number.isFinite(nextWidth) && nextWidth > 0) setWidth(nextWidth);
+        }}>
           <Text style={heading}>Daily activity</Text>
           <ActivityCalendar theme={theme} report={{ activity: results.daily, daily: [] }} width={width} />
         </View>

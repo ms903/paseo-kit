@@ -48,8 +48,9 @@ test("the first provider open binds implicit AGY children, aliases and grandchil
   }; } } } };
   const hooks = new Map<string, (event: { request: Request }, ctx: typeof context) => Promise<Request | undefined>>();
   const events = new Map<string, (event: { agent: Agent }, ctx: typeof context) => Promise<void>>();
+  const handlers = new Map<string, Function>();
   const off = contribute({
-    registerSettings: () => ({}), registerUsageSource() {}, handle() {},
+    registerSettings: () => ({}), registerUsageSource() {}, handle(contract: { name: string }, handler: Function) { handlers.set(contract.name, handler); },
     addHook(name: string, handler: NonNullable<ReturnType<typeof hooks.get>>) { hooks.set(name, handler); return () => {}; },
     on(name: string, handler: NonNullable<ReturnType<typeof events.get>>) { events.set(name, handler); return () => {}; },
   } as unknown as Parameters<typeof contribute>[0]);
@@ -68,6 +69,8 @@ test("the first provider open binds implicit AGY children, aliases and grandchil
   const signin = profiles.home(second);
   const parent = await open("parent", undefined, second);
   assert.equal(parent.profile, signin);
+  await assert.rejects(handlers.get("accounts.sign-out")!({ accountId: second }, context), /Wait/);
+  await assert.rejects(handlers.get("accounts.edit")!({ action: "remove", accountId: second }, context), /Wait/);
   parent.agent.metadata[PENDING] = SYSTEM;
   const implicit = await open("child", parent.agent);
   assert.equal(implicit.profile, signin);

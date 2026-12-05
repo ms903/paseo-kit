@@ -12,7 +12,7 @@ import {
   type PendingUpload,
 } from "../shared/rpc";
 import { addTransfer, getPluginClient, hasUploadRecord, notifyUploaded, updateTransfer } from "./state";
-import { SaveCanceledError, fileFingerprint, base64ToBytes, bytesToBase64, openSaveSink, type WebFile } from "./web";
+import { isSaveCanceledError, fileFingerprint, base64ToBytes, bytesToBase64, openSaveSink, type WebFile } from "./web";
 
 /** Pieces in flight per upload; enough to fill a link with a 100 ms round trip. */
 const UPLOAD_PARALLEL = 4;
@@ -42,7 +42,16 @@ function backoff(attempt: number): number {
   return Math.min(MAX_BACKOFF_MS, 1000 * 2 ** Math.max(0, attempt - 1));
 }
 
-class Stopped extends Error {}
+interface StoppedError extends Error {
+  readonly stopped: true;
+}
+
+function createStoppedError(reason: string): StoppedError {
+  const error = new Error(reason) as StoppedError;
+  error.name = "Stopped";
+  (error as { stopped: true }).stopped = true;
+  return error;
+}
 
 interface UploadJob {
   transferId: string;
@@ -60,21 +69,24 @@ interface UploadJob {
   /** Whether the user paused it, so a reloaded copy keeps it paused. */
   paused: boolean;
   running: Promise<string | null> | null;
-  wake: (() => void) | null;
+  waiters: Set<() => void>;
+}
+
+function wakeJob(job: UploadJob): void {
+  for (const wake of [...job.waiters]) wake();
+  job.waiters.clear();
 }
 
 /** Waits `ms`, or less when the user pauses or cancels. */
 function wait(job: UploadJob, ms: number): Promise<void> {
   return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      job.wake = null;
-      resolve();
-    }, ms);
-    job.wake = () => {
+    const finish = () => {
       clearTimeout(timer);
-      job.wake = null;
+      job.waiters.delete(finish);
       resolve();
     };
+    const timer = setTimeout(finish, ms);
+    job.waiters.add(finish);
   });
 }
 
@@ -90,9 +102,10 @@ async function uploadPass(job: UploadJob, onProgress: () => void): Promise<strin
   const { rpc } = getPluginClient();
   const { file } = job;
   job.fingerprint ??= await fileFingerprint(file, () => job.stop !== null);
-  if (job.stop) throw new Stopped(job.stop);
+  if (job.stop) throw createStoppedError(job.stop);
   const begun = await rpc(uploadBeginRpc, { dir: job.dir, name: file.name, size: file.size, lastModified: file.lastModified ?? null, uploadId: job.uploadId, fingerprint: job.fingerprint });
   job.uploadId = begun.uploadId;
+  if (job.stop) throw createStoppedError(job.stop);
   if (job.resumedFrom === null) job.resumedFrom = begun.receivedBytes;
   updateTransfer(job.transferId, { uploadId: begun.uploadId, done: begun.receivedBytes, resumedFrom: job.resumedFrom });
   const missing: number[] = [];
@@ -108,7 +121,9 @@ async function uploadPass(job: UploadJob, onProgress: () => void): Promise<strin
       try {
         const end = Math.min(file.size, offset + UPLOAD_PIECE_BYTES);
         const bytes = new Uint8Array(await file.slice(offset, end).arrayBuffer());
+        if (job.stop) return;
         const result = await rpc(uploadWriteRpc, { uploadId: begun.uploadId, offset, base64: bytesToBase64(bytes) });
+        if (job.stop) return;
         updateTransfer(job.transferId, { done: result.received });
         onProgress();
       } catch (error) {
@@ -118,9 +133,10 @@ async function uploadPass(job: UploadJob, onProgress: () => void): Promise<strin
     }
   };
   await Promise.all(Array.from({ length: UPLOAD_PARALLEL }, worker));
-  if (job.stop) throw new Stopped(job.stop);
+  if (job.stop) throw createStoppedError(job.stop);
   if (failure !== null) throw failure;
   const { path } = await rpc(uploadFinishRpc, { uploadId: begun.uploadId });
+  if (job.stop) throw createStoppedError(job.stop);
   return path;
 }
 
@@ -180,14 +196,14 @@ function start(job: UploadJob): Promise<string | null> {
 function controls(job: UploadJob, state: "running" | "paused" | "failed" | "done") {
   const pause = () => {
     job.stop = "pause";
-    job.wake?.();
+    wakeJob(job);
   };
   const resume = () => {
     if (!job.running) void start(job);
   };
   const cancel = () => {
     job.stop = "cancel";
-    job.wake?.();
+    wakeJob(job);
     jobs.delete(job);
     updateTransfer(job.transferId, { status: "canceled", retryAt: null, cancel: null, pause: null, resume: null });
     const { rpc } = getPluginClient();
@@ -207,7 +223,7 @@ function controls(job: UploadJob, state: "running" | "paused" | "failed" | "done
 const jobs = new Set<UploadJob>();
 
 function createJob(file: WebFile, dir: string, uploadId: string | null, resumedFrom: number | null): UploadJob {
-  const job: UploadJob = { transferId: "", file, dir, uploadId, resumedFrom, stop: null, paused: false, running: null, wake: null };
+  const job: UploadJob = { transferId: "", file, dir, uploadId, resumedFrom, stop: null, paused: false, running: null, waiters: new Set() };
   job.transferId = addTransfer({ kind: "upload", name: file.name, target: dir, total: file.size, uploadId,
     done: resumedFrom ?? 0, resumedFrom: resumedFrom ?? 0 });
   jobs.add(job);
@@ -258,7 +274,7 @@ export function handOverUploads(): void {
   serverId = null;
   for (const job of jobs) {
     job.stop = "handover";
-    job.wake?.();
+    wakeJob(job);
   }
   jobs.clear();
 }
@@ -366,12 +382,16 @@ export async function downloadFile(path: string, size: number, cwd?: string | nu
   try {
     sink = await openSaveSink(name, size);
   } catch (error) {
-    if (error instanceof SaveCanceledError) return;
+    if (isSaveCanceledError(error)) return;
     throw error;
   }
   const { rpc } = getPluginClient();
   let canceled = false;
-  let wake: (() => void) | null = null;
+  const waiters = new Set<() => void>();
+  const wakeAll = () => {
+    for (const wake of [...waiters]) wake();
+    waiters.clear();
+  };
   let transferId: string | null = null;
   const id = addTransfer({
     kind: "download",
@@ -380,7 +400,7 @@ export async function downloadFile(path: string, size: number, cwd?: string | nu
     total: size,
     cancel: () => {
       canceled = true;
-      wake?.();
+      wakeAll();
       updateTransfer(id, { status: "canceled", cancel: null, retryAt: null });
     },
   });
@@ -392,31 +412,40 @@ export async function downloadFile(path: string, size: number, cwd?: string | nu
   /** One piece, retried with backoff; the stream stays in order because pieces are awaited in order. */
   const readPiece = async (offset: number) => {
     for (let attempt = 1; ; attempt += 1) {
+      if (canceled) throw createStoppedError("cancel");
       try {
         if (!transferId) await open();
+        if (canceled) throw createStoppedError("cancel");
         const piece = await rpc(downloadReadRpc, { transferId: transferId!, offset });
+        if (canceled) throw createStoppedError("cancel");
         updateTransfer(id, { status: "running", retryAt: null });
         return piece;
       } catch (error) {
-        if (canceled) throw new Stopped("cancel");
+        if (canceled) throw createStoppedError("cancel");
         const text = message(error);
         if (/changed while|not found|Not a file/i.test(text) || attempt >= MAX_ATTEMPTS) throw error;
         if (/expired/i.test(text)) transferId = null;
         const delay = backoff(attempt);
+        if (canceled) throw createStoppedError("cancel");
         updateTransfer(id, { status: "retrying", error: text, retryAt: Date.now() + delay });
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, delay);
-          wake = () => {
+          const finish = () => {
             clearTimeout(timer);
+            waiters.delete(finish);
             resolve();
           };
+          const timer = setTimeout(finish, delay);
+          waiters.add(finish);
         });
-        wake = null;
       }
     }
   };
   try {
     const transfer = await open();
+    if (canceled) {
+      await sink.abort();
+      return;
+    }
     updateTransfer(id, { total: transfer.size });
     // Two reads in flight hide the round trip; pieces are written in order.
     let next = 0;
@@ -433,10 +462,20 @@ export async function downloadFile(path: string, size: number, cwd?: string | nu
       }
       const bytes = base64ToBytes(piece.base64);
       await sink.write(bytes);
+      if (canceled) {
+        void following?.catch(() => undefined);
+        await sink.abort();
+        return;
+      }
       updateTransfer(id, { done: Math.min(transfer.size, offset + bytes.length) });
       pending = following;
     }
+    if (canceled) {
+      await sink.abort();
+      return;
+    }
     await sink.close();
+    if (canceled) return;
     updateTransfer(id, { status: "done", done: transfer.size, cancel: null, retryAt: null });
   } catch (error) {
     await sink.abort().catch(() => undefined);

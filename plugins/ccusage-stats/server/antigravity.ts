@@ -66,7 +66,10 @@ export async function conversationFiles(
       await inspect(path.join(dir, sessionId + ".db"), sessionId);
       continue;
     }
-    const handle = await fs.opendir(dir).catch(() => null);
+    const handle = await fs.opendir(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
     if (!handle) continue;
     try {
       for (;;) {

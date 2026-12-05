@@ -12,7 +12,7 @@
 
 ## 在 Ubuntu daemon 上安装
 
-适用于官方 npm 版 Paseo daemon **0.18.1 和 0.18.2**，需要 Node.js 和 curl。在每台需要此功能的 daemon 上，用安装 Paseo 的账号运行以下命令。
+可选宿主补丁 `scripts/agy-native-subagents.mjs` 仅适用于固定文件哈希的官方 npm 版 Paseo daemon **0.18.1 和 0.18.2**，需要 Node.js 和 curl。`paseo-kit` 的其余插件套件已在 **Paseo 0.19.1** 实测运行，但该补丁脚本在 0.19.x 上会因版本与文件哈希校验主动退出，不适用于 0.19.x。在每台运行 0.18.1 / 0.18.2 且需要此功能的 daemon 上，用安装 Paseo 的账号运行以下命令。
 
 ```bash
 curl -fL https://raw.githubusercontent.com/ms903/paseo-kit/native-agy-0.1.0/scripts/agy-native-subagents.mjs -o agy-native-subagents.mjs
@@ -26,7 +26,7 @@ node agy-native-subagents.mjs install
 
 ## 更新和卸载
 
-升级 Paseo daemon 后，先运行 `node agy-native-subagents.mjs status`。对支持的版本，显示 `official provider` 时可重新运行 `install`。要回退，在同一套安装上运行以下命令，再在空闲时重启对应的 daemon。
+升级 Paseo daemon 后，先运行 `node agy-native-subagents.mjs status`。若仍在支持的 **0.18.1 / 0.18.2** 且显示 `official provider`，可重新运行 `install`；若已升级至 **0.19.x** 及以上，脚本会提示版本不受支持，无需再打此补丁。要回退，在同一套安装上运行以下命令，再在空闲时重启对应的 daemon。
 
 ```bash
 node agy-native-subagents.mjs remove

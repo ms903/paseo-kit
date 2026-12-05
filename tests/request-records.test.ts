@@ -283,3 +283,91 @@ test("native discovery indexes all three providers, deduplicates Grok mirrors, a
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("same-time compactions clear every account's baseline before requests", () => {
+  const warm = record("codex", session, "warm", now - 1000, { account: "a", model: "m", input: 10000, cached: 90000, cacheWrite: 0 });
+  const clear = { ...warm, id: "a", at: now, input: 100000, cached: 0 };
+  const compact = { ...warm, id: "z", at: now, account: "b", kind: "compaction" as const };
+  assert.equal(annotateCacheAnomalies([warm, clear, compact]).size, 0);
+});
+
+test("Grok preserves zero bills and integer ticks beyond safe integer precision", async t => {
+  const root = await scratch(), file = join(root, "updates.jsonl");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(file, jsonl([0, "0", "9007199254740993"].map((costUsdTicks, i) => ({ params: {
+    _meta: { agentTimestampMs: now + i, eventId: String(i) }, update: { sessionUpdate: "turn_completed",
+      usage: { inputTokens: 100, outputTokens: 10, costUsdTicks } },
+  } }))));
+  const { rows } = await readGrokRequests(file, 0, signal());
+  assert.deepEqual(rows.map(row => row.recordedCost), [0, 0, 900719.9254740993]);
+});
+
+test("Codex leaf identity, fork baseline, direct mirrors, counter resets and null tier", async t => {
+  const root = await scratch(), file = join(root, `rollout-${session}.jsonl`);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const event = (total: number, offset: number) => ({ type: "event_msg", timestamp: now + offset,
+    payload: { type: "token_count", info: { total_token_usage: tokens(total, 0, total) } } });
+  await writeFile(file, jsonl([
+    { type: "session_meta", payload: { id: "ancestor", forked_from_id: "older" } },
+    event(1000, -100),
+    { type: "event_msg", payload: { type: "thread_settings_applied", thread_settings: { service_tier: "fast" } } },
+    { type: "token_usage_record", timestamp: now, payload: { response_id: "r", usage: tokens(100, 0, 100) } },
+    event(1100, 1),
+    { type: "event_msg", payload: { type: "thread_settings_applied", thread_settings: { service_tier: null } } },
+    event(10, 2), event(30, 3),
+  ]));
+  const { rows } = await readCodexRequests(file, 0, signal());
+  assert.deepEqual(rows.map(row => [row.session, row.input, row.output, row.tier]), [
+    [session, 100, 100, "fast"], [session, 10, 10, null], [session, 20, 20, null],
+  ]);
+});
+
+test("partial refresh keeps old rows and merged mirror anomaly and retries the fingerprint", async t => {
+  const root = await scratch(); t.after(() => rm(root, { recursive: true, force: true }));
+  const warm = record("codex", session, "warm", now - 1000, { model: "m", input: 10000, cached: 90000, cacheWrite: 0 });
+  const clear = { ...warm, id: "clear", at: now, input: 100000, cached: 0 };
+  const source = { file: "primary", provider: "codex" as const, signature: "one" };
+  let partial = false, reads = 0;
+  const index = createRequestIndex({ directory: root, now: () => now,
+    discover: async () => ({ sources: [source, { ...source, file: "mirror" }], skipped: 0 }),
+    read: async s => { reads++; return { rows: partial || s.file === "mirror" ? [clear] : [warm, clear], skipped: Number(partial) }; },
+  });
+  try {
+    await index.refresh(); partial = true; source.signature = "two";
+    await index.refresh();
+    const page = await index.query(requestFilters.parse({ range: "24h" }));
+    assert.equal(page.total, 2); assert.equal(page.rows.find(r => r.id === "clear")?.anomaly?.kind, "cleared");
+    const before = reads; await index.refresh(); assert.ok(reads > before);
+  } finally { await index.stop(); }
+});
+
+test("AGY linked steps keep millisecond timestamps when generation timestamps are absent", async t => {
+  const root = await scratch(), file = join(root, session + ".db");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,status INTEGER,metadata BLOB,step_payload BLOB)");
+    const seconds = Math.floor(now / 1000);
+    const metadata = msg(1, Buffer.concat([num(1, seconds), num(2, 123999999)]));
+    db.prepare("INSERT INTO steps VALUES(?,?,?,?,?)").run(0, 1, 3, metadata, Buffer.alloc(0));
+    db.prepare("INSERT INTO gen_metadata VALUES(?,?)").run(0, Buffer.concat([num(2, 0), msg(1, Buffer.concat([
+      msg(19, "gemini-4-carbon"), msg(4, Buffer.concat([num(2, 100), num(3, 10)])),
+    ]))]));
+    const result = await readAgyRequests(file, 0, signal());
+    assert.equal(result.rows[0].at, seconds * 1000 + 123);
+  } finally { db.close(); }
+});
+
+test("conversation directory errors count as skipped discovery rather than deletion", async t => {
+  const root = await scratch();
+  const previous = Object.fromEntries(["CODEX_HOME", "GROK_HOME", "GEMINI_DIR"].map(key => [key, process.env[key]]));
+  Object.assign(process.env, { CODEX_HOME: join(root, "codex"), GROK_HOME: join(root, "grok"), GEMINI_DIR: root });
+  t.after(async () => {
+    for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await rm(root, { recursive: true, force: true });
+  });
+  await mkdir(join(root, "antigravity-cli"));
+  await writeFile(join(root, "antigravity-cli", "conversations"), "not a directory");
+  const result = await discoverRequestSources(now, signal());
+  assert.equal(result.skipped, 1);
+});

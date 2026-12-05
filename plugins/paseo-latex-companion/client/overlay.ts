@@ -233,9 +233,9 @@ function drawSurface(surface: Element, typeset: Typeset, undos: Undo[], tables: 
       if (formula) appendMirror(block.matches(BLOCK) ? block.firstElementChild ?? block : block, formula, undos);
       continue;
     }
-    const frames = block.querySelectorAll(TABLE);
-    if (!tables && frames.length) continue;
-    for (const frame of frames) drawTable(frame, typeset, undos);
+    if (tables) {
+      for (const frame of block.querySelectorAll(TABLE)) drawTable(frame, typeset, undos);
+    }
     drawProse(block, source.raw, typeset, undos);
   }
 }
@@ -251,6 +251,7 @@ export function observeBetterPaseo(document: Document, typeset: Typeset, tables:
   const applied = new Map<Element, Undo[]>();
   const dirty = new Set<Element>();
   let frame: number | undefined;
+  let stopped = false;
   function collect(root: Element) {
     if (root.matches(SURFACE)) dirty.add(root);
     for (const surface of root.querySelectorAll(SURFACE)) dirty.add(surface);
@@ -260,6 +261,7 @@ export function observeBetterPaseo(document: Document, typeset: Typeset, tables:
     applied.delete(surface);
   }
   const observer = new view.MutationObserver(records => {
+    if (stopped) return;
     for (const mutation of records) {
       const target = mutation.target.nodeType === 1 ? mutation.target as Element : mutation.target.parentElement;
       const surface = target?.closest(SURFACE);
@@ -269,16 +271,21 @@ export function observeBetterPaseo(document: Document, typeset: Typeset, tables:
     }
     if (dirty.size || [...applied.keys()].some(surface => !surface.isConnected)) schedule();
   });
-  const watch = () => observer.observe(document.documentElement, {
-    subtree: true, childList: true, characterData: true, attributes: true,
-    attributeFilter: ["data-bctlstreaming", "data-bctlkind", "data-history-row-id"],
-  });
+  const watch = () => {
+    if (stopped) return;
+    observer.observe(document.documentElement, {
+      subtree: true, childList: true, characterData: true, attributes: true,
+      attributeFilter: ["data-bctlstreaming", "data-bctlkind", "data-history-row-id"],
+    });
+  };
   function flush() {
     frame = undefined;
+    if (stopped) return;
     observer.disconnect();
     try {
       for (const surface of applied.keys()) if (!surface.isConnected) restore(surface);
       for (const surface of dirty) {
+        if (stopped) break;
         restore(surface);
         if (!surface.isConnected) continue;
         const undos: Undo[] = [];
@@ -288,20 +295,38 @@ export function observeBetterPaseo(document: Document, typeset: Typeset, tables:
       }
     } finally {
       dirty.clear();
-      watch();
+      if (!stopped) watch();
     }
   }
-  function schedule() { frame ??= view!.requestAnimationFrame(flush); }
-  collect(document.documentElement);
-  flush();
+  function schedule() {
+    if (stopped) return;
+    frame ??= view!.requestAnimationFrame(flush);
+  }
+  function cleanup() {
+    if (stopped) return;
+    stopped = true;
+    observer.disconnect();
+    if (frame !== undefined) {
+      view!.cancelAnimationFrame(frame);
+      frame = undefined;
+    }
+    for (const surface of applied.keys()) restore(surface);
+    dirty.clear();
+    style.remove();
+  }
+  try {
+    collect(document.documentElement);
+    flush();
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
   return {
-    refresh() { collect(document.documentElement); schedule(); },
-    stop() {
-      observer.disconnect();
-      if (frame !== undefined) view.cancelAnimationFrame(frame);
-      for (const surface of applied.keys()) restore(surface);
-      dirty.clear();
-      style.remove();
+    refresh() {
+      if (stopped) return;
+      collect(document.documentElement);
+      schedule();
     },
+    stop: cleanup,
   };
 }

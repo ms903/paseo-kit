@@ -133,7 +133,8 @@ export async function waveform(location: Located, buckets: number): Promise<{ pe
           let inBlock = 0;
           let carry: Buffer | null = null;
           let stderr = "";
-          const timer = setTimeout(() => child.kill("SIGKILL"), 5 * 60_000);
+          let timedOut = false;
+          const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, 5 * 60_000);
           child.stdout.on("data", (chunk: Buffer) => {
             const data = carry ? Buffer.concat([carry, chunk]) : chunk;
             const usable = data.length - (data.length % 2);
@@ -156,8 +157,9 @@ export async function waveform(location: Located, buckets: number): Promise<{ pe
             clearTimeout(timer);
             reject(error);
           });
-          child.on("close", (code) => {
+          child.on("close", (code, signal) => {
             clearTimeout(timer);
+            if (code !== 0 || signal || timedOut) { reject(new Error(lastErrorLine(stderr) || "Audio sampling terminated")); return; }
             if (inBlock > 0) blocks.push(blockPeak);
             if (blocks.length === 0) {
               reject(new Error(code === 0 ? "No audio samples" : lastErrorLine(stderr)));

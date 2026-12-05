@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir as makeDirectory, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
@@ -12,6 +12,14 @@ import { pickAccount } from "../plugins/antigravity-accounts/server/routing";
 import { compactTool } from "../plugins/antigravity-accounts/shared/tools";
 import { account, ACCOUNT, LAUNCH_HOME, LEGACY_RUNTIME, PENDING, SYSTEM } from "../plugins/antigravity-accounts/shared/accounts";
 import { defaultRouting } from "../plugins/antigravity-accounts/shared/routing";
+
+async function mkdir(dir: string, options: { recursive?: boolean } = {}) {
+  await makeDirectory(dir, { ...options, mode: 0o700 });
+  for (let current = dir; current !== tmpdir() && current !== dirname(current); current = dirname(current)) {
+    await chmod(current, 0o700);
+    if (dirname(current) === tmpdir()) break;
+  }
+}
 
 test("imports saved accounts and quota dates and reports the daemon's system account", async () => {
   const root = await mkdtemp(join(tmpdir(), "paseo-kit-agy-"));
@@ -333,4 +341,20 @@ test("a slow AGY account keeps its dated quota while another updates, and a late
     await Promise.all([live.cancel(fast), live.cancel(slow)]);
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("isolated HOME forwards only an existing implicit host gitconfig", async t => {
+  const root = await mkdtemp(join(tmpdir(), "kit-gitconfig-"));
+  const previous = { HOME: process.env.HOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL };
+  t.after(async () => {
+    for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await rm(root, { recursive: true, force: true });
+  });
+  process.env.HOME = root; delete process.env.GIT_CONFIG_GLOBAL;
+  const profiles = new Profiles(join(root, "data"), join(root, "gemini"));
+  assert.equal(profiles.environment("a01234567").GIT_CONFIG_GLOBAL, undefined);
+  await writeFile(join(root, ".gitconfig"), "[user]\n name = fixture\n");
+  assert.equal(profiles.environment("a01234567").GIT_CONFIG_GLOBAL, join(root, ".gitconfig"));
+  process.env.GIT_CONFIG_GLOBAL = "/explicit";
+  assert.equal(profiles.environment("a01234567").GIT_CONFIG_GLOBAL, undefined);
 });

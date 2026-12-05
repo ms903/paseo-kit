@@ -9,7 +9,7 @@ See [OVERVIEW.md](OVERVIEW.md) for what it does and its limits.
 ## Install
 
 ```bash
-paseo plugin install github:ms903/paseo-kit:plugins/media-studio
+paseo plugin install git:ms903/paseo-kit:plugins/media-studio
 ```
 
 To update a GitHub installation on Paseo 0.18.1, run `paseo plugin update media-studio`. The command shows the available revision for review and keeps the existing plugin ID and settings.
@@ -21,7 +21,7 @@ cd plugins/media-studio && npm ci
 paseo plugin install "$PWD"
 ```
 
-Media Studio 0.1.1 targets the Paseo 0.18.1 SDK and retains the Paseo 0.15.3 minimum for the daemon and app. Enable plugins and install ffmpeg on the daemon host for media previews. On Windows, put the directory containing `ffmpeg.exe` and `ffprobe.exe` on the daemon’s PATH or enter their full paths in Media Studio settings.
+Media Studio targets the Paseo 0.18.1 SDK (verified on Paseo 0.19.1) and retains the Paseo 0.15.3 minimum for the daemon and app. Enable plugins and install ffmpeg on the daemon host for media previews. On Windows, put the directory containing `ffmpeg.exe` and `ffprobe.exe` on the daemon’s PATH or enter their full paths in Media Studio settings.
 
 ## Settings
 
@@ -51,7 +51,7 @@ The same screen shows tool discovery, tests configured SSH hosts, and reports st
 | Composer pill | `client/pill.tsx` and `server/project.ts`: a "Media N" pill for agents whose folder holds video or audio over 256 KB, or at least 20 images; it opens the media panel. Enable `composerPill` in settings to scan the agents’ folders. |
 | `.ts` and `.mts` | Also TypeScript. The file panel does not claim them; scans and folder lists keep one only when its first bytes are a transport stream (`dropSourceCode` in `server/files.ts`). |
 
-The plugin uses base64 and polling over JSON RPC to support Paseo 0.15.3 through 0.18.1.
+The plugin uses base64 and polling over JSON RPC to support Paseo 0.15.3 through 0.19.1.
 
 ## Develop
 

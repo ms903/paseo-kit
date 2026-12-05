@@ -357,7 +357,7 @@ function HostUsageScreen(props: PluginScreenProps) {
               { key: "requests", text: t("requests"), icon: "List" }]}
             selected={view} onSelect={setView} />
         </View>
-        {view === "requests" ? <RequestRecords {...props} /> : view === "antigravity" ? <AntigravityAnalysis {...props} /> : data ? (
+        {view === "requests" ? <RequestRecords key={`${host.id}:${params.provider ?? ""}:${params.session ?? ""}`} {...props} /> : view === "antigravity" ? <AntigravityAnalysis {...props} /> : data ? (
           <Body
             key={`${host.id}:${initialKind}:${params.period ?? ""}`}
             theme={theme}

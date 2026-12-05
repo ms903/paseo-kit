@@ -133,6 +133,15 @@ export interface UserWaitInterval {
   end: number;
 }
 
+export interface TextSample {
+  len: number;
+  head: string;
+  q1: string;
+  mid: string;
+  q3: string;
+  tail: string;
+}
+
 export interface MeterState {
   phase: TurnPhase;
   turnId: string | null;
@@ -156,8 +165,10 @@ export interface MeterState {
   prevStepEndAt: number | null;
   /** Per-message observed text length (snapshot vs delta normalised). */
   textLens: Readonly<Record<string, number>>;
-  /** Last text seen per key, to tell snapshots from deltas. */
+  /** Last text seen per key (short texts), to tell snapshots from deltas. */
   textTails: Readonly<Record<string, string>>;
+  /** O(1) head/interior/tail fingerprint for long texts to avoid O(N^2) startsWith scans. */
+  textSamples?: Readonly<Record<string, TextSample>>;
   /** Last usage seen, for display. */
   usageOut: number | null;
   usageIn: number | null;
@@ -267,6 +278,7 @@ export function initialMeterState(): MeterState {
     prevStepEndAt: null,
     textLens: {},
     textTails: {},
+    textSamples: {},
     usageOut: null,
     usageIn: null,
     usageCached: null,
@@ -304,22 +316,59 @@ function num(value: number | null | undefined): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+const EXACT_PREFIX_LIMIT = 256;
+const SAMPLE_LEN = 64;
+
+function sampleText(text: string): TextSample {
+  const len = text.length;
+  const half = SAMPLE_LEN >>> 1;
+  const q1 = (len >>> 2) - half;
+  const mid = (len >>> 1) - half;
+  const q3 = ((len * 3) >>> 2) - half;
+  return {
+    len,
+    head: text.slice(0, SAMPLE_LEN),
+    q1: text.slice(q1, q1 + SAMPLE_LEN),
+    mid: text.slice(mid, mid + SAMPLE_LEN),
+    q3: text.slice(q3, q3 + SAMPLE_LEN),
+    tail: text.slice(len - SAMPLE_LEN, len),
+  };
+}
+
+function matchesTextSample(text: string, sample: TextSample): boolean {
+  const len = sample.len;
+  if (text.length < len) return false;
+  if (text.slice(0, SAMPLE_LEN) !== sample.head) return false;
+  if (text.slice(len - SAMPLE_LEN, len) !== sample.tail) return false;
+  const half = SAMPLE_LEN >>> 1;
+  const mid = (len >>> 1) - half;
+  if (text.slice(mid, mid + SAMPLE_LEN) !== sample.mid) return false;
+  const q1 = (len >>> 2) - half;
+  if (text.slice(q1, q1 + SAMPLE_LEN) !== sample.q1) return false;
+  const q3 = ((len * 3) >>> 2) - half;
+  return text.slice(q3, q3 + SAMPLE_LEN) === sample.q3;
+}
+
 /** Count growth for one message key. Snapshot streams (full text each time)
  * and delta streams (fragments) both normalise to a growth amount. */
 function growText(
   state: MeterState,
   key: string,
   text: string,
-): { lens: Record<string, number>; tails: Record<string, string>; growth: number } {
+): { lens: Record<string, number>; tails: Record<string, string>; samples: Record<string, TextSample>; growth: number } {
   const prevLen = state.textLens[key] ?? 0;
+  const prevSample = state.textSamples?.[key];
   const prevText = state.textTails[key] ?? "";
   let growth: number;
   let nextLen: number;
-  if (prevText !== "" && text.startsWith(prevText)) {
+  const isSnapshot = prevSample !== undefined
+    ? matchesTextSample(text, prevSample)
+    : prevText !== "" && text.length >= prevText.length && text.startsWith(prevText);
+  if (isSnapshot) {
     // Snapshot: the item carries the whole accumulated text.
     growth = Math.max(0, text.length - prevLen);
     nextLen = text.length;
-  } else if (prevText === "") {
+  } else if (prevSample === undefined && prevText === "") {
     growth = text.length;
     nextLen = text.length;
   } else {
@@ -328,15 +377,24 @@ function growText(
     nextLen = prevLen + text.length;
   }
   const lens = { ...state.textLens, [key]: nextLen };
-  const tails = { ...state.textTails, [key]: text };
+  const tails = { ...state.textTails };
+  const samples = { ...(state.textSamples ?? {}) };
+  if (text.length > EXACT_PREFIX_LIMIT) {
+    samples[key] = sampleText(text);
+    tails[key] = text.slice(-SAMPLE_LEN);
+  } else {
+    delete samples[key];
+    tails[key] = text;
+  }
   // Bound the map: keys survive turn boundaries (late snapshots of older
   // messages must not re-count), so evict the oldest ones.
   const keys = Object.keys(lens);
   for (const stale of keys.slice(0, keys.length - MAX_TEXT_KEYS)) {
     delete lens[stale];
     delete tails[stale];
+    delete samples[stale];
   }
-  return { lens, tails, growth };
+  return { lens, tails, samples, growth };
 }
 
 function applyText(
@@ -347,12 +405,13 @@ function applyText(
   isReasoning: boolean,
 ): MeterState {
   if (state.phase !== "running" || text.length === 0) return state;
-  const { lens, tails, growth } = growText(state, key, text);
+  const { lens, tails, samples, growth } = growText(state, key, text);
   if (growth <= 0) return state;
   return {
     ...state,
     textLens: lens,
     textTails: tails,
+    textSamples: samples,
     firstTextAt: state.firstTextAt === null ? at : state.firstTextAt,
     stepFirstTextAt: state.stepFirstTextAt === null ? at : state.stepFirstTextAt,
     stepFirstVisibleAt:
@@ -671,6 +730,7 @@ export function reduceMeter(state: MeterState, action: MeterAction): MeterState 
         ctxUsed: state.ctxUsed,
         textLens: state.textLens,
         textTails: state.textTails,
+        textSamples: state.textSamples,
         prevUsageOut: state.prevUsageOut,
         prevUsageIn: state.prevUsageIn,
         prevUsageCached: state.prevUsageCached,
@@ -751,6 +811,7 @@ export function reduceMeter(state: MeterState, action: MeterAction): MeterState 
         ctxMax: state.ctxMax,
         textLens: state.textLens,
         textTails: state.textTails,
+        textSamples: state.textSamples,
         prevUsageOut: state.prevUsageOut,
         prevUsageIn: state.prevUsageIn,
         prevUsageCached: state.prevUsageCached,

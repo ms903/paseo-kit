@@ -8,6 +8,7 @@ import { MediaFilePanel } from "./client/file-panel";
 import { messages } from "./client/i18n";
 import { MediaPanel } from "./client/media-panel";
 import { contributeMediaPills } from "./client/pill";
+import { disposePlayback } from "./client/playback";
 import { SettingsScreen } from "./client/settings-screen";
 import { openInMediaPanel, setPluginClient } from "./client/state";
 import { adoptUploads, handOverUploads, uploadFiles } from "./client/transfers";
@@ -18,15 +19,16 @@ export default function contribute(client: PluginClientContext) {
   const lifetime = new AbortController();
   void adoptUploads(lifetime.signal);
 
-  client.addWorkspacePanel({
+  const cleanups: (() => void)[] = [];
+  cleanups.push(client.addWorkspacePanel({
     id: "media",
     title: messages.message("panel.title"),
     icon: "Clapperboard",
     locations: ["workspace", "explorer"],
     Component: MediaPanel,
-  });
+  }));
 
-  client.addFilePanel({
+  cleanups.push(client.addFilePanel({
     id: "player",
     title: messages.message("panel.filePanel"),
     icon: "Clapperboard",
@@ -36,10 +38,10 @@ export default function contribute(client: PluginClientContext) {
       extensions: [...VIDEO_EXTENSIONS.filter((ext) => !AMBIGUOUS_VIDEO_EXTENSIONS.includes(ext)), ...AUDIO_EXTENSIONS, ...PANEL_IMAGE_EXTENSIONS],
     },
     Component: MediaFilePanel,
-  });
+  }));
 
   // A preview_media tool call becomes a media card, already while the call runs.
-  client.addTimelineTransformer({
+  cleanups.push(client.addTimelineTransformer({
     id: "preview-media",
     query: { itemType: "tool_call" },
     transform({ item }) {
@@ -60,12 +62,12 @@ export default function contribute(client: PluginClientContext) {
       };
       return { items: [{ type: "plugin", kind: CARD_KIND, version: CARD_VERSION, data }] };
     },
-  });
-  client.addTimelineRenderer({ kind: CARD_KIND, version: CARD_VERSION, schema: cardSchema, Component: MediaCard });
+  }));
+  cleanups.push(client.addTimelineRenderer({ kind: CARD_KIND, version: CARD_VERSION, schema: cardSchema, Component: MediaCard }));
 
-  client.addSettingsScreen({ id: "settings", title: messages.message("settings.title"), icon: "Clapperboard", Component: SettingsScreen });
+  cleanups.push(client.addSettingsScreen({ id: "settings", title: messages.message("settings.title"), icon: "Clapperboard", Component: SettingsScreen }));
 
-  client.addCommandCenterItem({
+  cleanups.push(client.addCommandCenterItem({
     id: "open-media",
     title: messages.message("commands.open"),
     icon: "Clapperboard",
@@ -74,10 +76,10 @@ export default function contribute(client: PluginClientContext) {
     onSelect({ workspace }) {
       openInMediaPanel(workspace.id, null);
     },
-  });
+  }));
 
   if (isWeb) {
-    client.addCommandCenterItem({
+    cleanups.push(client.addCommandCenterItem({
       id: "upload-media",
       title: messages.message("commands.upload"),
       icon: "Upload",
@@ -94,10 +96,10 @@ export default function contribute(client: PluginClientContext) {
         openInMediaPanel(workspace.id, null);
         await uploadFiles(files, joinPath(workspace.directory, folder || "uploads"));
       },
-    });
+    }));
   }
 
-  client.addSlashCommand({
+  cleanups.push(client.addSlashCommand({
     name: "media",
     description: messages.message("commands.slash"),
     argumentHint: messages.message("commands.slashHint"),
@@ -112,7 +114,7 @@ export default function contribute(client: PluginClientContext) {
       const absolute = target.startsWith("/") || target.startsWith("~") || remote || isWindowsPath(target);
       openInMediaPanel(agent.workspaceId, absolute ? target : joinPath(agent.cwd, target));
     },
-  });
+  }));
 
   const stopPills = contributeMediaPills(client);
 
@@ -120,6 +122,8 @@ export default function contribute(client: PluginClientContext) {
     lifetime.abort();
     stopPills();
     handOverUploads();
+    disposePlayback();
+    for (const stop of cleanups) stop();
     setPluginClient(null);
   };
 }

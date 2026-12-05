@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test, before, after } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { describeCcusageFailure, locateCcusage, type RawRow } from "../plugins/ccusage-stats/server/ccusage";
 import { joinSessions, rollupDays } from "../plugins/ccusage-stats/server/usage-rows";
@@ -13,6 +13,14 @@ import { createReportCache, localToday, type ReportCache } from "../plugins/ccus
 import { createSessionList } from "../plugins/ccusage-stats/server/session-list";
 import { createSessionMatcher } from "../plugins/ccusage-stats/server/sessions";
 import { PARENT_AGENT_LABEL, SESSION_PAGE_SIZE, type SessionUsage } from "../plugins/ccusage-stats/shared/usage";
+
+let isolatedGemini: string;
+const originalGemini = process.env.GEMINI_DIR;
+before(async () => { isolatedGemini = await mkdtemp(path.join(os.tmpdir(), "ccusage-empty-gemini-")); process.env.GEMINI_DIR = isolatedGemini; });
+after(async () => {
+  if (originalGemini === undefined) delete process.env.GEMINI_DIR; else process.env.GEMINI_DIR = originalGemini;
+  await rm(isolatedGemini, { recursive: true, force: true });
+});
 
 test("identifies ccusage timeouts, termination signals, and quiet exit codes", () => {
   assert.equal(describeCcusageFailure({ killed: true, signal: "SIGTERM" }, "", "session"), "ccusage session scan timed out after 300 seconds");
@@ -780,4 +788,21 @@ test("moves completed days to the archive once and preserves resumed session tot
   assert.deepEqual(await restored.readDays("2026-11-22"), days);
   assert.equal((await restored.readSessions("2026-11-22")).rows[0].inputTokens, 70);
   assert.deepEqual(calls, [["daily", "2026-11-22", undefined], ["session", "2026-11-22", undefined]]);
+});
+
+test("a failed file-index write remains dirty and is retried on the next flush", async t => {
+  const { z } = await import("../plugins/ccusage-stats/node_modules/zod/index.js");
+  const { createHash } = await import("node:crypto");
+  const root = await mkdtemp(path.join(os.tmpdir(), "usage-dirty-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = "fixture", slot = parseInt(createHash("sha256").update(file).digest("hex").slice(0, 2), 16) % 8;
+  const target = path.join(root, `antigravity-${slot}.json.gz`);
+  await mkdir(target);
+  const index = createUsageStore("UTC", root).fileIndex("antigravity", z.number());
+  await index.set(file, "v1", 42);
+  await index.flush();
+  await rm(target, { recursive: true });
+  await index.flush();
+  const reopened = createUsageStore("UTC", root).fileIndex("antigravity", z.number());
+  assert.equal(await reopened.get(file, "v1"), 42);
 });

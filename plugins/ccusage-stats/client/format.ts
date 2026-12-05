@@ -103,10 +103,15 @@ export function formatPeriodLong(kind: UsageView, key: string, through?: string)
 }
 
 export function reportTimeFormatter(timeZone: string, seconds = false) {
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone, month: "short", day: "numeric", year: "numeric",
+  const options: Intl.DateTimeFormatOptions = {
+    month: "short", day: "numeric", year: "numeric",
     hour: "2-digit", minute: "2-digit", second: seconds ? "2-digit" : undefined, hourCycle: "h23",
-  });
+  };
+  try {
+    return new Intl.DateTimeFormat("en-US", { ...options, timeZone });
+  } catch {
+    return new Intl.DateTimeFormat("en-US", options);
+  }
 }
 
 export function formatAgo(timestamp: number, now = Date.now()): string {

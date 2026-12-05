@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, Select } from "@getpaseo/plugin/client/ui";
 import { canonicalRequestSession, requestsRpc, type RequestFilters, type RequestPage } from "../shared/requests";
-import { RequestTable } from "./request-table";
+import { REQUEST_TABLE_MIN_WIDTH, RequestTable } from "./request-table";
 import { useRequestText } from "./request-messages";
 import { Tabs } from "./tremor/blocks";
 import { agentLabel } from "./format";
@@ -14,25 +14,41 @@ export function RequestRecords({ theme, host, layout, navigation, params }: Plug
   const { t } = useRequestText(), rpc = useRpc(requestsRpc), force = useRef(false);
   const [width, setWidth] = useState(layout.compact ? 360 : 1080);
   const [text, setText] = useState("");
+  const initialSession = params.session ? canonicalRequestSession(params.provider ?? "", params.session) : undefined;
   const [filters, setFilters] = useState<RequestFilters>({
     provider: ["antigravity", "codex", "grok"].includes(params.provider) ? params.provider as RequestFilters["provider"] : undefined,
-    session: params.session ? canonicalRequestSession(params.provider ?? "", params.session) : undefined,
-    range: "7d", result: "all", order: "newest", offset: 0,
+    session: initialSession,
+    range: initialSession ? "90d" : "7d", result: "all", order: "newest", offset: 0,
   });
   const change = (patch: Partial<RequestFilters>) => setFilters(old => ({ ...old, ...patch, offset: 0 }));
   useEffect(() => {
-    const timer = setTimeout(() => setFilters(old => ({ ...old, search: text.trim() || undefined, offset: 0 })), 220);
+    const nextSearch = text.trim() || undefined;
+    const timer = setTimeout(() => setFilters(old => (
+      old.search === nextSearch ? old : { ...old, search: nextSearch, offset: 0 }
+    )), 220);
     return () => clearTimeout(timer);
   }, [text]);
   const query = useQuery({ queryKey: ["usage-requests", host.id, filters],
     queryFn: () => { const refresh = force.current; force.current = false; return rpc({ ...filters, refresh }); },
+    placeholderData: (prev) => prev,
     staleTime: 20_000, gcTime: 60_000, retry: false, refetchIntervalInBackground: false,
     refetchInterval: ({ state }) => state.data?.indexing ? 2_000 : 30_000,
   });
   const data = query.data, compact = layout.compact || width < 720;
   const refresh = () => { force.current = true; void query.refetch(); };
-  const options = (all: string, entries: { value: string; label: string; description?: string }[], value?: string) =>
-    [{ value: "", label: all }, ...(value && !entries.some(entry => entry.value === value) ? [{ value, label: value }] : []), ...entries];
+  const shortSession = (id: string) => (id.length > 14 ? id.slice(0, 6) + "…" + id.slice(-4) : id);
+  const options = (
+    all: string,
+    entries: { value: string; label: string; description?: string }[],
+    value?: string,
+    fallback?: { label: string; description?: string },
+  ) => [
+    { value: "", label: all },
+    ...(value && !entries.some(entry => entry.value === value)
+      ? [{ value, label: fallback?.label ?? value, ...(fallback?.description ? { description: fallback.description } : {}) }]
+      : []),
+    ...entries,
+  ];
   const controls = (result: RequestPage) => <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
     <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, marginRight: 5, fontVariant: ["tabular-nums"] }}>
       {result.total ? `${result.offset + 1}–${Math.min(result.offset + result.pageSize, result.total)} / ${result.total.toLocaleString()}` : "0"}
@@ -81,9 +97,21 @@ export function RequestRecords({ theme, host, layout, navigation, params }: Plug
         options={options(t("allAccounts"), data?.accounts.map(account => ({ value: account.id, label: account.label })) ?? [], filters.account)}
         onValueChange={({ value }) => change({ account: value || undefined })} />}
       <Select title={t("session")} icon="MessagesSquare" value={filters.session && filters.provider ? JSON.stringify([filters.provider, filters.session]) : filters.session ?? ""}
-        options={options(t("allSessions"), data?.sessions.map(session => ({ value: JSON.stringify([session.provider, session.id]),
-          label: agentLabel(session.provider) + " · " + (session.label === session.id ? session.id.slice(0, 6) + "…" + session.id.slice(-4) : session.label),
-          description: session.id })) ?? [], filters.session && filters.provider ? JSON.stringify([filters.provider, filters.session]) : filters.session)}
+        options={options(
+          t("allSessions"),
+          data?.sessions.map(session => ({
+            value: JSON.stringify([session.provider, session.id]),
+            label: agentLabel(session.provider) + " · " + (session.label === session.id ? shortSession(session.id) : session.label),
+            description: session.id,
+          })) ?? [],
+          filters.session && filters.provider ? JSON.stringify([filters.provider, filters.session]) : filters.session,
+          filters.session
+            ? {
+                label: filters.provider ? `${agentLabel(filters.provider)} · ${shortSession(filters.session)}` : shortSession(filters.session),
+                description: filters.session,
+              }
+            : undefined,
+        )}
         onValueChange={({ value }) => {
           if (!value) change({ session: undefined });
           else {
@@ -120,7 +148,7 @@ export function RequestRecords({ theme, host, layout, navigation, params }: Plug
       data?.rows.length ? compact ? <RequestTable key={host.id + ":" + JSON.stringify(filters)} theme={theme} rows={data.rows} compact
         openAgent={agentId => navigation?.openAgent({ agentId, serverId: host.id })} /> :
         <ScrollView horizontal contentContainerStyle={{ flexGrow: 1 }} style={{ maxWidth: "100%" }}>
-          <View style={{ flex: 1, minWidth: Math.max(width, 860) }}><RequestTable key={host.id + ":" + JSON.stringify(filters)} theme={theme} rows={data.rows}
+          <View style={{ flex: 1, minWidth: Math.max(width, REQUEST_TABLE_MIN_WIDTH) }}><RequestTable key={host.id + ":" + JSON.stringify(filters)} theme={theme} rows={data.rows}
             compact={false} openAgent={agentId => navigation?.openAgent({ agentId, serverId: host.id })} /></View>
         </ScrollView> : data && !data.indexing ? <View style={{ paddingVertical: 42, gap: 6, alignItems: "center" }}>
           <Icon name="ListFilter" size={22} color={theme.colors.foregroundMuted} />

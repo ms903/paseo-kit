@@ -158,3 +158,10 @@ test("shares paginated enumeration between workspaces and serializes duplicate r
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("closed agent pagination stops when the host repeats its cursor", async () => {
+  let calls = 0;
+  const api = { agents: { list: async () => { calls++; return { entries: [], pageInfo: { hasMore: true, nextCursor: "repeat" } }; } } } as any;
+  assert.deepEqual(await listClosedAgents(api, "work"), []);
+  assert.equal(calls, 2);
+});

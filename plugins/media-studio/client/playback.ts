@@ -95,6 +95,13 @@ export function forgetPlayback(path: string): void {
   flushSoon();
 }
 
+/** Flushes any scheduled persistence and removes page listeners on plugin unload. */
+export function disposePlayback(): void {
+  if (flushTimer) flush();
+  stopPageHide?.();
+  stopPageHide = null;
+}
+
 // The file that was playing when its full-size player went away, such as the Media panel when
 // its tab was hidden. Coming back to it continues playing; opening anything else in a full-size
 // player, or playing anything, clears it, so playback never starts by surprise.

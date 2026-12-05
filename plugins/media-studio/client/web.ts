@@ -182,111 +182,75 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export interface StreamPlayer {
+  destroy(): void;
+  bufferedRanges(): [number, number][];
+}
+
 /**
  * Plays a daemon file through Media Source Extensions. It keeps `lookahead` seconds buffered past
  * the playhead, reading from one daemon session at a time; a seek outside the buffer closes that
  * session and opens one at the new time. Sessions report where their first sample sits, which
  * becomes the SourceBuffer timestampOffset, so data from different sessions lines up.
+ *
+ * Implemented as a closure factory rather than an ES class so the Paseo client compiler never
+ * emits anonymous `class {` expressions rejected by Hermes on mobile.
  */
-export class StreamPlayer {
-  private readonly mediaSource: MediaSourceLike;
-  private readonly objectUrl: string;
-  private buffer: SourceBufferLike | null = null;
-  private mimeType: string | null = null;
-  private session: StreamSession | null = null;
+export function createStreamPlayer(
+  video: VideoLike,
+  source: StreamSource,
+  duration: number,
+  fps: number | null,
+  lookahead: number,
+  events: PlayerEvents,
+  initialTime = 0,
+): StreamPlayer {
+  const MediaSourceType = mediaSourceClass();
+  if (!MediaSourceType) throw new Error("This client cannot stream media");
+  const mediaSource = new MediaSourceType();
+  if (window.ManagedMediaSource) video.disableRemotePlayback = true;
+  const objectUrl = URL.createObjectURL(mediaSource as unknown as Blob);
+
+  let buffer: SourceBufferLike | null = null;
+  let mimeType: string | null = null;
+  let session: StreamSession | null = null;
   /** The time the current session was opened for; a copy session starts earlier, at a keyframe. */
-  private sessionTarget = 0;
-  private destroyed = false;
-  private wakeUp: (() => void) | null = null;
-  /** Set while a read is in flight; a seek calls it so the loop can move on without that read. */
-  private interruptRead: (() => void) | null = null;
-  private readonly delivered = new WeakSet<StreamSession>();
-  private stalledAt: number | null = null;
-  private failures = 0;
-  private waitingForSeek = false;
+  let sessionTarget = 0;
+  let destroyed = false;
+  let wakeUp: (() => void) | null = null;
+  /** Set while a read is in flight; a seek or destroy calls it so the loop can move on without that read. */
+  let interruptRead: (() => void) | null = null;
+  const delivered = new WeakSet<StreamSession>();
+  let stalledAt: number | null = null;
+  let failures = 0;
+  let waitingForSeek = false;
   /** Where playback should start; applied once the element knows the media. */
-  private initialTime: number | null;
+  let pendingInitialTime: number | null = initialTime > 0 ? initialTime : null;
 
-  constructor(
-    private readonly video: VideoLike,
-    private readonly source: StreamSource,
-    private readonly duration: number,
-    private readonly fps: number | null,
-    private readonly lookahead: number,
-    private readonly events: PlayerEvents,
-    initialTime = 0,
-  ) {
-    this.initialTime = initialTime > 0 ? initialTime : null;
-    const MediaSourceType = mediaSourceClass();
-    if (!MediaSourceType) throw new Error("This client cannot stream media");
-    this.mediaSource = new MediaSourceType();
-    if (window.ManagedMediaSource) video.disableRemotePlayback = true;
-    this.objectUrl = URL.createObjectURL(this.mediaSource as unknown as Blob);
-    this.mediaSource.addEventListener(
-      "sourceopen",
-      () => {
-        if (this.duration > 0) {
-          try {
-            this.mediaSource.duration = this.duration;
-          } catch {
-            // Some browsers refuse while a buffer exists; the media's own duration applies then.
-          }
-        }
-        void this.run();
-      },
-      { once: true },
-    );
-    video.src = this.objectUrl;
-    video.addEventListener("loadedmetadata", this.onMetadata);
-    video.addEventListener("seeking", this.onSeeking);
-    video.addEventListener("timeupdate", this.wake);
-    video.addEventListener("play", this.wake);
+  function bufferedRanges(): [number, number][] {
+    return rangesOf(buffer?.buffered);
   }
 
-  destroy(): void {
-    if (this.destroyed) return;
-    this.destroyed = true;
-    this.video.removeEventListener("loadedmetadata", this.onMetadata);
-    this.video.removeEventListener("seeking", this.onSeeking);
-    this.video.removeEventListener("timeupdate", this.wake);
-    this.video.removeEventListener("play", this.wake);
-    if (this.session) this.source.close(this.session.sessionId);
-    this.session = null;
-    this.wake();
-    try {
-      this.video.pause();
-      this.video.removeAttribute("src");
-      this.video.load();
-    } catch {
-      // The element may already be gone.
-    }
-    URL.revokeObjectURL(this.objectUrl);
-  }
-
-  bufferedRanges(): [number, number][] {
-    return rangesOf(this.buffer?.buffered);
-  }
-
-  private readonly wake = () => {
-    const resolve = this.wakeUp;
-    this.wakeUp = null;
+  const wake = () => {
+    const resolve = wakeUp;
+    wakeUp = null;
     resolve?.();
   };
 
-  private readonly onMetadata = () => {
-    if (this.initialTime === null) return;
-    const target = this.initialTime;
-    this.initialTime = null;
-    this.video.currentTime = target;
+  const onMetadata = () => {
+    if (pendingInitialTime === null) return;
+    const target = pendingInitialTime;
+    pendingInitialTime = null;
+    video.currentTime = target;
   };
 
-  private readonly onSeeking = () => {
-    this.stalledAt = null;
-    this.waitingForSeek = false;
-    this.failures = 0;
-    this.events.onError?.(null);
-    this.wake();
-    this.interruptRead?.();
+  const onSeeking = () => {
+    stalledAt = null;
+    waitingForSeek = false;
+    failures = 0;
+    events.onError?.(null);
+    wake();
+    interruptRead?.();
   };
 
   /**
@@ -294,28 +258,32 @@ export class StreamPlayer {
    * reach. A read waits on the host for data, up to a long poll; without this a seek would sit
    * behind the old session's read before opening a new one.
    */
-  private async readOrSeek(session: StreamSession): Promise<{ bytes: Uint8Array; done: boolean } | null> {
-    const read = this.source.read(session.sessionId);
+  async function readOrSeek(activeSession: StreamSession): Promise<{ bytes: Uint8Array; done: boolean } | null> {
+    const read = source.read(activeSession.sessionId);
     for (;;) {
       const interrupted = new Promise<null>((resolve) => {
-        this.interruptRead = () => resolve(null);
+        interruptRead = () => resolve(null);
       });
       const result = await Promise.race([read, interrupted]).finally(() => {
-        this.interruptRead = null;
+        interruptRead = null;
       });
       if (result) return result;
-      const from = this.plan();
-      if (from !== null && !this.keeps(session, from)) {
+      if (destroyed) {
+        read.catch(() => undefined);
+        return null;
+      }
+      const from = plan();
+      if (from !== null && !keeps(activeSession, from)) {
         read.catch(() => undefined);
         return null;
       }
     }
   }
 
-  private sleep(ms: number | null): Promise<void> {
+  function sleep(ms: number | null): Promise<void> {
     return new Promise((resolve) => {
-      const timer = ms === null ? null : setTimeout(() => this.wake(), ms);
-      this.wakeUp = () => {
+      const timer = ms === null ? null : setTimeout(() => wake(), ms);
+      wakeUp = () => {
         if (timer) clearTimeout(timer);
         resolve();
       };
@@ -323,21 +291,21 @@ export class StreamPlayer {
   }
 
   /** Where the buffer should grow from next, or null when it is far enough ahead. */
-  private plan(): number | null {
-    const current = this.initialTime ?? this.video.currentTime;
-    const end = this.duration > 0 ? this.duration : Number.POSITIVE_INFINITY;
+  function plan(): number | null {
+    const current = pendingInitialTime ?? video.currentTime;
+    const end = duration > 0 ? duration : Number.POSITIVE_INFINITY;
     if (current >= end - 0.05) return null;
-    const range = this.bufferedRanges().find(([start, stop]) => current >= start - 0.2 && current < stop - 0.05);
+    const range = bufferedRanges().find(([start, stop]) => current >= start - 0.2 && current < stop - 0.05);
     const from = range ? range[1] : current;
-    if (range && (range[1] >= end - 0.25 || range[1] - current >= this.lookahead)) return null;
-    if (this.stalledAt !== null && Math.abs(from - this.stalledAt) < 0.1) return null;
+    if (range && (range[1] >= end - 0.25 || range[1] - current >= lookahead)) return null;
+    if (stalledAt !== null && Math.abs(from - stalledAt) < 0.1) return null;
     return from;
   }
 
   /** End of the buffered stretch the current session is extending. */
-  private frontier(session: StreamSession): number {
-    const range = this.bufferedRanges().find(([start, stop]) => session.start >= start - 0.3 && session.start <= stop + 0.3);
-    return range ? range[1] : session.start;
+  function frontier(activeSession: StreamSession): number {
+    const range = bufferedRanges().find(([start, stop]) => activeSession.start >= start - 0.3 && activeSession.start <= stop + 0.3);
+    return range ? range[1] : activeSession.start;
   }
 
   /**
@@ -346,153 +314,199 @@ export class StreamPlayer {
    * opened for: a stream copy starts at the keyframe before that time, which in footage with long
    * GOPs can be ten seconds or more earlier, so the first reads land before the playhead.
    */
-  private keeps(session: StreamSession, from: number): boolean {
-    const frontier = this.frontier(session);
-    if (Math.abs(frontier - from) <= 0.35) return true;
-    const catchingUp = from >= session.start - 0.3 && frontier <= from + 0.35;
-    return catchingUp && (Math.abs(from - this.sessionTarget) <= 0.5 || from - frontier <= 3);
+  function keeps(activeSession: StreamSession, from: number): boolean {
+    const edge = frontier(activeSession);
+    if (Math.abs(edge - from) <= 0.35) return true;
+    const catchingUp = from >= activeSession.start - 0.3 && edge <= from + 0.35;
+    return catchingUp && (Math.abs(from - sessionTarget) <= 0.5 || from - edge <= 3);
   }
 
-  private idle(): Promise<void> {
-    const buffer = this.buffer;
-    if (!buffer || !buffer.updating) return Promise.resolve();
-    return new Promise((resolve) => buffer.addEventListener("updateend", () => resolve(), { once: true }));
+  function idle(): Promise<void> {
+    const current = buffer;
+    if (!current || !current.updating) return Promise.resolve();
+    return new Promise((resolve) => current.addEventListener("updateend", () => resolve(), { once: true }));
   }
 
-  private async update(action: (buffer: SourceBufferLike) => void): Promise<void> {
-    const buffer = this.buffer!;
-    await this.idle();
+  async function update(action: (sourceBuffer: SourceBufferLike) => void): Promise<void> {
+    const current = buffer!;
+    await idle();
     await new Promise<void>((resolve, reject) => {
       const done = () => {
-        buffer.removeEventListener("updateend", done);
-        buffer.removeEventListener("error", failed);
+        current.removeEventListener("updateend", done);
+        current.removeEventListener("error", failed);
         resolve();
       };
       const failed = () => {
-        buffer.removeEventListener("updateend", done);
-        buffer.removeEventListener("error", failed);
+        current.removeEventListener("updateend", done);
+        current.removeEventListener("error", failed);
         reject(new Error("The browser could not decode this media"));
       };
-      buffer.addEventListener("updateend", done);
-      buffer.addEventListener("error", failed);
+      current.addEventListener("updateend", done);
+      current.addEventListener("error", failed);
       try {
-        action(buffer);
+        action(current);
       } catch (error) {
-        buffer.removeEventListener("updateend", done);
-        buffer.removeEventListener("error", failed);
+        current.removeEventListener("updateend", done);
+        current.removeEventListener("error", failed);
         reject(error);
       }
     });
   }
 
-  private async evict(): Promise<void> {
-    const current = this.video.currentTime;
-    if (current > 25) await this.update((buffer) => buffer.remove(0, current - 20));
-    const far = current + this.lookahead + 20;
-    const last = this.bufferedRanges().at(-1);
-    if (last && last[1] > far) await this.update((buffer) => buffer.remove(far, Math.max(far + 1, last[1] + 1)));
+  async function evict(): Promise<void> {
+    const current = video.currentTime;
+    if (current > 25) await update((sourceBuffer) => sourceBuffer.remove(0, current - 20));
+    const far = current + lookahead + 20;
+    const last = bufferedRanges().at(-1);
+    if (last && last[1] > far) await update((sourceBuffer) => sourceBuffer.remove(far, Math.max(far + 1, last[1] + 1)));
   }
 
-  private async append(bytes: Uint8Array): Promise<void> {
+  async function append(bytes: Uint8Array): Promise<void> {
     try {
-      await this.update((buffer) => buffer.appendBuffer(bytes));
+      await update((sourceBuffer) => sourceBuffer.appendBuffer(bytes));
     } catch (error) {
       if ((error as { name?: string }).name !== "QuotaExceededError") throw error;
-      await this.evict();
-      await this.update((buffer) => buffer.appendBuffer(bytes));
+      await evict();
+      await update((sourceBuffer) => sourceBuffer.appendBuffer(bytes));
     }
   }
 
-  private async openAt(from: number): Promise<StreamSession> {
-    if (this.session) this.source.close(this.session.sessionId);
-    this.session = null;
+  async function openAt(from: number): Promise<StreamSession> {
+    if (session) source.close(session.sessionId);
+    session = null;
     const opened = performance.now();
-    const session = await this.source.open(snapToFrame(from, this.fps));
-    trace(`open ${from.toFixed(4)} → ${session.mode}${session.encoder ? `/${session.encoder}` : ""} start ${session.start.toFixed(3)} in ${Math.round(performance.now() - opened)} ms`);
-    if (this.destroyed) {
-      this.source.close(session.sessionId);
-      return session;
+    const nextSession = await source.open(snapToFrame(from, fps));
+    trace(`open ${from.toFixed(4)} → ${nextSession.mode}${nextSession.encoder ? `/${nextSession.encoder}` : ""} start ${nextSession.start.toFixed(3)} in ${Math.round(performance.now() - opened)} ms`);
+    if (destroyed) {
+      source.close(nextSession.sessionId);
+      return nextSession;
     }
-    if (!this.buffer) {
-      this.buffer = this.mediaSource.addSourceBuffer(session.mimeType);
-      this.buffer.mode = "segments";
+    if (!buffer) {
+      buffer = mediaSource.addSourceBuffer(nextSession.mimeType);
+      buffer.mode = "segments";
     } else {
-      await this.idle();
+      await idle();
       // Drops the half box the previous session may have left, so the new init segment parses.
-      if (this.mediaSource.readyState === "open") this.buffer.abort();
-      if (session.mimeType !== this.mimeType && this.buffer.changeType) this.buffer.changeType(session.mimeType);
+      if (mediaSource.readyState === "open") buffer.abort();
+      if (nextSession.mimeType !== mimeType && buffer.changeType) buffer.changeType(nextSession.mimeType);
     }
-    this.mimeType = session.mimeType;
-    this.buffer.timestampOffset = session.start;
-    this.session = session;
-    this.sessionTarget = from;
-    this.events.onSession?.(session);
-    return session;
+    mimeType = nextSession.mimeType;
+    buffer.timestampOffset = nextSession.start;
+    session = nextSession;
+    sessionTarget = from;
+    events.onSession?.(nextSession);
+    return nextSession;
   }
 
-  private finishIfComplete(): void {
-    const buffer = this.buffer;
-    if (!buffer || buffer.updating || this.mediaSource.readyState !== "open" || this.duration <= 0) return;
-    const current = this.video.currentTime;
-    const range = this.bufferedRanges().find(([start, stop]) => current >= start - 0.2 && current <= stop + 0.05);
-    if (range && range[1] >= this.duration - 0.3) {
+  function finishIfComplete(): void {
+    const current = buffer;
+    if (!current || current.updating || mediaSource.readyState !== "open" || duration <= 0) return;
+    const playhead = video.currentTime;
+    const range = bufferedRanges().find(([start, stop]) => playhead >= start - 0.2 && playhead <= stop + 0.05);
+    if (range && range[1] >= duration - 0.3) {
       try {
-        this.mediaSource.endOfStream();
+        mediaSource.endOfStream();
       } catch {
         // A later append reopens the source; nothing to do.
       }
     }
   }
 
-  private async run(): Promise<void> {
-    while (!this.destroyed) {
-      if (this.waitingForSeek) {
-        await this.sleep(null);
+  async function run(): Promise<void> {
+    while (!destroyed) {
+      if (waitingForSeek) {
+        await sleep(null);
         continue;
       }
       try {
-        const from = this.plan();
+        const from = plan();
         if (from === null) {
-          this.finishIfComplete();
-          await this.sleep(1000);
+          finishIfComplete();
+          await sleep(1000);
           continue;
         }
-        let session = this.session;
-        if (!session || !this.keeps(session, from)) session = await this.openAt(from);
-        if (this.destroyed) break;
-        const before = this.frontier(session);
+        let activeSession = session;
+        if (!activeSession || !keeps(activeSession, from)) activeSession = await openAt(from);
+        if (destroyed) break;
+        const before = frontier(activeSession);
         const reading = performance.now();
-        const piece = await this.readOrSeek(session);
-        if (!piece || this.destroyed || this.session !== session) continue;
+        const piece = await readOrSeek(activeSession);
+        if (!piece || destroyed || session !== activeSession) continue;
         const { bytes, done } = piece;
         if (bytes.length > 0) {
-          await this.append(bytes);
-          this.delivered.add(session);
+          await append(bytes);
+          delivered.add(activeSession);
         }
-        trace(`read ${bytes.length} B in ${Math.round(performance.now() - reading)} ms${done ? " (done)" : ""}, frontier ${this.frontier(session).toFixed(2)}`);
+        trace(`read ${bytes.length} B in ${Math.round(performance.now() - reading)} ms${done ? " (done)" : ""}, frontier ${frontier(activeSession).toFixed(2)}`);
         if (done) {
-          this.session = null;
+          session = null;
           // A session that ends after delivering media (a bridge stops at the next keyframe) is
           // followed by the next one; only one that ends with nothing at all marks a dead end.
-          if (!this.delivered.has(session) && this.frontier(session) <= before + 0.05) this.stalledAt = from;
+          if (!delivered.has(activeSession) && frontier(activeSession) <= before + 0.05) stalledAt = from;
         }
-        this.failures = 0;
-        this.events.onBuffered?.(this.bufferedRanges());
+        failures = 0;
+        events.onBuffered?.(bufferedRanges());
       } catch (error) {
-        if (this.destroyed) break;
+        if (destroyed) break;
         const message = errorMessage(error);
-        this.session = null;
+        session = null;
         if (/expired/i.test(message)) continue;
-        this.failures += 1;
-        if (this.failures >= 2) {
-          this.events.onError?.(message);
-          this.waitingForSeek = true;
+        failures += 1;
+        if (failures >= 2) {
+          events.onError?.(message);
+          waitingForSeek = true;
         } else {
-          await this.sleep(800);
+          await sleep(800);
         }
       }
     }
   }
+
+  const onSourceOpen = () => {
+    if (destroyed) return;
+    if (duration > 0) {
+      try {
+        mediaSource.duration = duration;
+      } catch {
+        // Some browsers refuse while a buffer exists; the media's own duration applies then.
+      }
+    }
+    void run();
+  };
+
+  mediaSource.addEventListener("sourceopen", onSourceOpen, { once: true });
+  video.src = objectUrl;
+  video.addEventListener("loadedmetadata", onMetadata);
+  video.addEventListener("seeking", onSeeking);
+  video.addEventListener("timeupdate", wake);
+  video.addEventListener("play", wake);
+
+  return {
+    destroy(): void {
+      if (destroyed) return;
+      destroyed = true;
+      mediaSource.removeEventListener("sourceopen", onSourceOpen);
+      video.removeEventListener("loadedmetadata", onMetadata);
+      video.removeEventListener("seeking", onSeeking);
+      video.removeEventListener("timeupdate", wake);
+      video.removeEventListener("play", wake);
+      if (session) source.close(session.sessionId);
+      session = null;
+      const stopRead = interruptRead;
+      interruptRead = null;
+      stopRead?.();
+      wake();
+      try {
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+      } catch {
+        // The element may already be gone.
+      }
+      URL.revokeObjectURL(objectUrl);
+    },
+    bufferedRanges,
+  };
 }
 
 /** Stream timings in the console when `globalThis.__mediaStudioDebug` is set. */
@@ -638,11 +652,19 @@ export interface SaveSink {
   abort(): Promise<void>;
 }
 
-export class SaveCanceledError extends Error {
-  constructor() {
-    super("Canceled");
-    this.name = "SaveCanceledError";
-  }
+export interface SaveCanceledError extends Error {
+  readonly saveCanceled: true;
+}
+
+export function createSaveCanceledError(): SaveCanceledError {
+  const error = new Error("Canceled") as SaveCanceledError;
+  error.name = "SaveCanceledError";
+  (error as { saveCanceled: true }).saveCanceled = true;
+  return error;
+}
+
+export function isSaveCanceledError(error: unknown): error is SaveCanceledError {
+  return error instanceof Error && (error as { saveCanceled?: unknown }).saveCanceled === true;
 }
 
 /**
@@ -663,7 +685,7 @@ export async function openSaveSink(name: string, size: number): Promise<SaveSink
         abort: () => writable.abort().catch(() => undefined),
       };
     } catch (error) {
-      if ((error as { name?: string }).name === "AbortError") throw new SaveCanceledError();
+      if ((error as { name?: string }).name === "AbortError") throw createSaveCanceledError();
       // No dialog available here (an embedded or headless browser); collect in memory instead.
     }
   }

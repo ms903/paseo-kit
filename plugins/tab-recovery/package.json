@@ -1,7 +1,7 @@
 {
   "name": "tab-recovery",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Reopen agent tabs that were closed by accident",
   "license": "Apache-2.0",
   "repository": {
@@ -11,15 +11,13 @@
   },
   "files": [
     "paseo-plugin.json",
+    "README.md",
     "OVERVIEW.md",
-    "index.client.ts",
     "index.client.tsx",
     "index.server.ts",
-    "index.server.tsx",
     "client/",
     "server/",
-    "shared/",
-    "assets/"
+    "shared/"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit"

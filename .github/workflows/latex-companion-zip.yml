@@ -35,7 +35,7 @@ jobs:
           stage="$RUNNER_TEMP/paseo-latex-companion"
           archive="$RUNNER_TEMP/Paseo-LaTeX-Companion-$version.zip"
           mkdir -p "$stage"
-          cp -R "$src/index.client.ts" "$src/paseo-plugin.json" "$src/README.md" "$src/preview.png" "$src/licenses" LICENSE "$stage/"
+          cp -R "$src/index.client.ts" "$src/paseo-plugin.json" "$src/package.json" "$src/README.md" "$src/preview.png" "$src/licenses" LICENSE NOTICE "$stage/"
           cp "$src/client/licenses/shadcn-MIT.txt" "$stage/licenses/"
           (cd "$RUNNER_TEMP" && zip -qr "$archive" paseo-latex-companion)
           unzip -tq "$archive"

@@ -281,6 +281,9 @@ export function contributeSessionPills(client: PluginClientContext): () => void 
     agents.clear();
   };
 
+  let unsubscribeAgents: (() => void) | undefined;
+  let agentSubscription: { release?: () => Promise<unknown> | void } | undefined;
+
   async function observeAgents() {
     const sort = [{ key: "created_at" as const, direction: "desc" as const }];
     let options = { includeBackground: true, signal: lifetime.signal, sort };
@@ -290,31 +293,34 @@ export function contributeSessionPills(client: PluginClientContext): () => void 
       options = { ...options, includeBackground: false };
       return client.paseo.agents.list({ subscribe: {}, signal: options.signal, sort });
     });
-    let paging: Set<string> | undefined;
-    if (!lifetime.signal.aborted) {
-      subscription.subscribe({
-        snapshot: ({ entries, pageInfo }) => {
-          const epoch = ++generation;
-          removeAll();
-          for (const { agent } of entries) register(agent);
-          const cursor = pageInfo?.nextCursor;
-          paging = cursor ? new Set() : undefined;
-          if (cursor && paging) void loadMore(cursor, epoch, paging);
-          else void refresh();
-        },
-        update: (message) => {
-          if (message.type !== "agent_update") return;
-          const update = message.payload;
-          paging?.add(update.kind === "upsert" ? update.agent.id : update.agentId);
-          if (update.kind === "upsert") {
-            if (update.agent.archivedAt) unregister(update.agent.id);
-            else if (register(update.agent)) scheduleRefresh(1_000);
-            return;
-          }
-          unregister(update.agentId);
-        },
-      });
+    if (lifetime.signal.aborted) {
+      void Promise.resolve(subscription.release?.()).catch(() => {});
+      return;
     }
+    agentSubscription = subscription;
+    let paging: Set<string> | undefined;
+    unsubscribeAgents = subscription.subscribe({
+      snapshot: ({ entries, pageInfo }) => {
+        const epoch = ++generation;
+        removeAll();
+        for (const { agent } of entries) register(agent);
+        const cursor = pageInfo?.nextCursor;
+        paging = cursor ? new Set() : undefined;
+        if (cursor && paging) void loadMore(cursor, epoch, paging);
+        else void refresh();
+      },
+      update: (message) => {
+        if (message.type !== "agent_update") return;
+        const update = message.payload;
+        paging?.add(update.kind === "upsert" ? update.agent.id : update.agentId);
+        if (update.kind === "upsert") {
+          if (update.agent.archivedAt) unregister(update.agent.id);
+          else if (register(update.agent)) scheduleRefresh(1_000);
+          return;
+        }
+        unregister(update.agentId);
+      },
+    });
 
     async function loadMore(cursor: string | null | undefined, epoch: number, changes: Set<string>) {
       const visited = new Set<string>();
@@ -345,8 +351,15 @@ export function contributeSessionPills(client: PluginClientContext): () => void 
 
   return () => {
     lifetime.abort();
+    if (typeof unsubscribeAgents === "function") unsubscribeAgents();
+    unsubscribeAgents = undefined;
+    void Promise.resolve(agentSubscription?.release?.()).catch(() => {});
+    agentSubscription = undefined;
     clearInterval(interval);
-    if (refreshTimer) clearTimeout(refreshTimer);
+    if (refreshTimer) {
+      clearTimeout(refreshTimer);
+      refreshTimer = null;
+    }
     removeAll();
     turnSpeed.dispose();
   };

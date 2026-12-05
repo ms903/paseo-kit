@@ -99,6 +99,7 @@ export function Meter({
   height: number;
   style?: ViewStyle;
 }) {
+  const clamped = Number.isFinite(percent) ? Math.min(Math.max(percent, 0), 100) : 0;
   return (
     <View
       style={[
@@ -117,9 +118,9 @@ export function Meter({
       <View
         style={{
           height: "100%",
-          width: `${Math.min(Math.max(percent, 0), 100)}%`,
-          minWidth: percent > 0 ? MIN_FILL_WIDTH : 0,
-          backgroundColor: severityColor(theme, severity ?? percentSeverity(percent)),
+          width: `${clamped}%`,
+          minWidth: clamped > 0 ? MIN_FILL_WIDTH : 0,
+          backgroundColor: severityColor(theme, severity ?? percentSeverity(clamped)),
         }}
       />
     </View>
@@ -152,7 +153,7 @@ export function Sparkline({ values, color, height }: SparklineProps) {
           key={index}
           style={{
             flex: 1,
-            height: Math.max(1, (Math.min(value, 100) / 100) * height),
+            height: Math.max(1, ((Number.isFinite(value) ? Math.min(Math.max(value, 0), 100) : 0) / 100) * height),
             backgroundColor: color,
             opacity: 0.72,
           }}

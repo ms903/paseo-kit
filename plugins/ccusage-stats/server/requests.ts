@@ -97,12 +97,11 @@ export function createRequestIndex(options: RequestIndexOptions = {}) {
       if (previous?.signature === signature) { skipped += Number(previous.skipped); scanned++; continue; }
       try {
         const result = await (options.read ?? readRequestSource)(source, since, signal, catalog);
-        if (previous && result.skipped && !result.rows.length) throw new Error("Incomplete request source");
         const rows = await attribute(source, result.rows, result.parent);
         const anomalies = annotateCacheAnomalies(rows);
         db.exec("BEGIN IMMEDIATE");
         try {
-          db.prepare("DELETE FROM request_sources WHERE source=?").run(id);
+          if (!result.skipped) db.prepare("DELETE FROM request_sources WHERE source=?").run(id);
           for (const candidate of rows) {
             const row = nativeRequest.parse(candidate);
             if (row.at < since || row.at > now() + 60_000) continue;
@@ -112,7 +111,15 @@ export function createRequestIndex(options: RequestIndexOptions = {}) {
             reference.run(id, row.id);
           }
           db.prepare("DELETE FROM requests WHERE source=? AND NOT EXISTS(SELECT 1 FROM request_sources WHERE request_sources.id=requests.id)").run(id);
-          db.prepare("INSERT OR REPLACE INTO sources VALUES(?,?,?)").run(id, signature, result.skipped);
+          if (!result.skipped) db.prepare("INSERT OR REPLACE INTO sources VALUES(?,?,?)").run(id, signature, 0);
+          const affected = new Map(rows.map(row => [bindingKey(row.provider, row.session), row]));
+          const updateAnomaly = db.prepare("UPDATE requests SET anomaly=? WHERE id=?");
+          for (const { provider, session } of affected.values()) {
+            const merged = db.prepare("SELECT data FROM requests WHERE provider=? AND session=?").all(provider, session)
+              .map(saved => nativeRequest.parse(JSON.parse(String(saved.data))));
+            const combined = annotateCacheAnomalies(merged);
+            for (const row of merged) updateAnomaly.run(combined.has(row.id) ? JSON.stringify(combined.get(row.id)) : null, row.id);
+          }
           db.exec("COMMIT");
         } catch (error) { db.exec("ROLLBACK"); throw error; }
         skipped += result.skipped;

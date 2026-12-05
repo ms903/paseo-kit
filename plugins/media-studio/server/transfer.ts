@@ -40,6 +40,7 @@ interface UploadRecord {
   fingerprint?: string;
   /** Part file path on the folder's host. */
   partPath: string;
+  identity?: { dev: number; ino: number };
   received: ByteRange[];
   completedPath?: string;
   publishingPath?: string;
@@ -58,6 +59,7 @@ interface ActiveUpload {
 interface Download {
   location: Located;
   size: number;
+  mtimeMs: number;
   lastUsed: number;
 }
 
@@ -223,7 +225,13 @@ export function createTransfers() {
           flushTimer: null,
         };
         await flushNow(upload);
-        await dir.host.createEmpty(partPath);
+        const identity = await dir.host.createEmpty(partPath);
+        if (!dir.host.remote) {
+          const stat = await fs.lstat(partPath);
+          if (!stat.isFile()) throw new Error("Upload part file changed");
+          upload.record.identity = identity || { dev: stat.dev, ino: stat.ino };
+          await checkPart(upload);
+        }
       }
       uploads.set(uploadId, upload);
       await flushNow(upload);
@@ -233,6 +241,14 @@ export function createTransfers() {
     return { uploadId, received, receivedBytes: coveredBytes(received), resumed };
   }
 
+  async function checkPart(upload: ActiveUpload): Promise<void> {
+    if (upload.host.remote) return;
+    const stat = await fs.lstat(upload.record.partPath);
+    const identity = upload.record.identity;
+    if (!stat.isFile() || !identity || stat.dev !== identity.dev || stat.ino !== identity.ino)
+      throw new Error("Upload part file changed");
+  }
+
   async function write(input: { uploadId: string; offset: number; base64: string }): Promise<{ received: number }> {
     const upload = await activate(input.uploadId);
     upload.lastUsed = Date.now();
@@ -240,7 +256,8 @@ export function createTransfers() {
     if (data.length > CHUNK_BYTES) throw new Error("Upload piece is too large");
     if (input.offset % UPLOAD_ALIGN_BYTES !== 0) throw new Error("Upload pieces must start at multiples of 256 KB");
     if (input.offset + data.length > upload.record.size) throw new Error("Upload piece goes past the end of the file");
-    await upload.host.writeAt(upload.record.partPath, input.offset, data);
+    await checkPart(upload);
+    await upload.host.writeAt(upload.record.partPath, input.offset, data, upload.record.identity);
     // Recorded only after the bytes are written, so a crash can lose progress but never claim it.
     upload.record.received = addRange(upload.record.received, input.offset, input.offset + data.length);
     upload.record.updatedAt = Date.now();
@@ -256,6 +273,7 @@ export function createTransfers() {
     if (!isComplete(record.received, record.size)) {
       throw new Error(`Upload is incomplete: ${coveredBytes(record.received)} of ${record.size} bytes arrived`);
     }
+    await checkPart(upload);
     const written = await upload.host.stat(record.partPath);
     if (!written || written.size !== record.size) throw new Error("The uploaded file has the wrong size");
     if (upload.flushTimer) clearTimeout(upload.flushTimer);
@@ -266,13 +284,14 @@ export function createTransfers() {
       await persist(input.uploadId, () => writeRecord(record));
     };
     let target: string;
+    await checkPart(upload);
     if (record.publishingPath && await upload.host.sameFile(record.partPath, record.publishingPath)) {
       target = record.publishingPath;
       await commit(target);
       await upload.host.remove(record.partPath);
     } else {
       target = await publishUnique(upload.host, record.partPath, upload.dirPath, record.name, {
-        before: async (candidate) => { record.publishingPath = candidate; await persist(input.uploadId, () => writeRecord(record)); },
+        before: async (candidate) => { record.publishingPath = candidate; await persist(input.uploadId, () => writeRecord(record)); await checkPart(upload); },
         commit,
       });
     }
@@ -363,7 +382,7 @@ export function createTransfers() {
     const stats = await statLocated(location);
     if (downloads.size >= 32) throw new Error("Too many downloads are open");
     const transferId = randomUUID();
-    downloads.set(transferId, { location, size: stats.size, lastUsed: Date.now() });
+    downloads.set(transferId, { location, size: stats.size, mtimeMs: stats.mtimeMs, lastUsed: Date.now() });
     return { transferId, path: location.ref, name: path.basename(location.path), size: stats.size };
   }
 
@@ -372,6 +391,9 @@ export function createTransfers() {
     if (!download) throw new Error("This download expired. Start it again.");
     download.lastUsed = Date.now();
     const length = Math.max(0, Math.min(CHUNK_BYTES, download.size - input.offset));
+    const stats = await download.location.host.stat(download.location.path);
+    if (!stats?.isFile || stats.size !== download.size || stats.mtimeMs !== download.mtimeMs)
+      throw new Error("The file changed while it was being downloaded.");
     const data = await download.location.host.readRange(download.location.path, input.offset, length);
     if (data.length < length) throw new Error("The file changed while it was being downloaded.");
     return { base64: data.toString("base64") };

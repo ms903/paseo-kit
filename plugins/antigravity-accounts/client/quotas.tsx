@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRpc, useTranslation, type PluginHostProps } from "@getpaseo/plugin/client";
@@ -21,14 +22,30 @@ export function useAccounts(hostId: string, enabled = true) {
 export function useQuotaPanel(hostId: string, entries: readonly Entry[] = []) {
   const rpc = useRpc(refreshQuotas);
   const client = useQueryClient();
+  const epochs = useRef(new Map<string, number>());
+  const sessionEpoch = useRef(0);
+  useEffect(() => {
+    const current = ++sessionEpoch.current;
+    return () => {
+      if (sessionEpoch.current === current) sessionEpoch.current += 1;
+      epochs.current.clear();
+    };
+  }, [hostId]);
   const queries = useQueries({ queries: entries.map(({ id }) => {
     const key = ["kit-agy-quotas", hostId, id];
     return {
       queryKey: key, staleTime: 60_000, retry: false,
       refetchInterval: (query: { state: { data?: boolean } }) => query.state.data ? 2_000 : 90_000,
       queryFn: async () => {
+        const runSession = sessionEpoch.current;
+        const epochKey = `${hostId}:${id}`;
+        const epoch = (epochs.current.get(epochKey) ?? 0) + 1;
+        epochs.current.set(epochKey, epoch);
         const followingProbe = client.getQueryData<boolean>(key) === true;
         const result = await rpc({ accountId: id, force: !followingProbe });
+        if (sessionEpoch.current !== runSession || epochs.current.get(epochKey) !== epoch) {
+          return client.getQueryData<boolean>(key) ?? false;
+        }
         const refreshed = result.entries.find(entry => entry.id === id);
         if (refreshed) client.setQueryData<RpcOutput<typeof list>>(queryKey(hostId), current => current && ({
           ...current, entries: current.entries.map(entry => entry.id === id
@@ -44,7 +61,7 @@ export function useQuotaPanel(hostId: string, entries: readonly Entry[] = []) {
     error: queries.find(query => query.error)?.error,
     checkingAccount: (id: string) => !!checking[entries.findIndex(entry => entry.id === id)],
     refresh: (id?: string) => queries.forEach((query, index) => {
-      if (!id || entries[index].id === id) void query.refetch({ cancelRefetch: false });
+      if (!id || entries[index]?.id === id) void query.refetch({ cancelRefetch: false });
     }),
   };
 }
@@ -126,8 +143,8 @@ export function Quotas({ entry, theme, checking = false, model }: {
           </View>
           <View style={{ flex: 2, height: 5, borderRadius: 3, overflow: "hidden",
             backgroundColor: bucket.remaining === null ? undefined : theme.colors.surface2 }}>
-            {bucket.remaining !== null && <View style={{ height: 5, borderRadius: 3,
-              backgroundColor: quotaColor(theme, bucket.remaining), width: `${bucket.remaining * 100}%` }} />}
+            {bucket.remaining !== null && Number.isFinite(bucket.remaining) && <View style={{ height: 5, borderRadius: 3,
+              backgroundColor: quotaColor(theme, bucket.remaining), width: `${Math.max(0, Math.min(1, bucket.remaining)) * 100}%` }} />}
           </View>
           <Text style={{ minWidth: 51, textAlign: "right", fontSize: 14,
             color: bucket.remaining !== null && bucket.remaining <= 0.2 ? quotaColor(theme, bucket.remaining) : theme.colors.foreground,

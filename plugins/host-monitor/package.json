@@ -1,7 +1,7 @@
 {
   "name": "host-monitor",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "CPU, memory, GPU, disk and network usage of the daemon host in the sidebar footer",
   "license": "Apache-2.0",
   "repository": {
@@ -11,11 +11,10 @@
   },
   "files": [
     "paseo-plugin.json",
+    "README.md",
     "OVERVIEW.md",
-    "index.client.ts",
     "index.client.tsx",
     "index.server.ts",
-    "index.server.tsx",
     "client/",
     "server/",
     "shared/",
