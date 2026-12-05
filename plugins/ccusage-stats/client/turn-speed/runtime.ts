@@ -98,15 +98,17 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
       if (entry.store.isRunning() || entry.trend !== undefined) return true;
     }
     if (supportsFocus) {
-      if (watchers.size > 1 || roots.size !== watchers.size) return true;
       for (const id of watchers.keys()) {
         if (book.get(id)?.status === "running") return true;
       }
     }
     return false;
   }
-  function updateClock() {
+  function updateClock(fromTick = false) {
     if (!needsClock()) {
+      // Allow an already-running focus poll to finish one final drain tick so a
+      // hidden tab whose turn just ended unsubscribes on the next tick, then stop.
+      if (!fromTick && clock !== undefined && supportsFocus && watchers.size > 1) return;
       if (clock !== undefined) {
         clearInterval(clock);
         clock = undefined;
@@ -121,7 +123,7 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
         if (focused.size !== roots.size || [...focused].some(id => !roots.has(id))) sync();
       }
       if (sampleTrends() || [...attachments.values()].some(entry => entry.store.isRunning())) notify();
-      updateClock();
+      updateClock(true);
     }, 500);
   }
   function sampleTrends() {
@@ -336,6 +338,7 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
     },
     version: () => revision,
     read(id: string, windowSeconds: number): LiveTurnSpeed | null {
+      if (supportsFocus && !attachments.has(id) && watchedRoots().has(id)) sync();
       const entry = attachments.get(id);
       if (!entry) return null;
       const { store } = entry;
@@ -360,7 +363,9 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
     dispose() {
       disposed = true;
       clearInterval(clock);
+      clock = undefined;
       clearTimeout(redraw);
+      redraw = undefined;
       for (const timer of retryTimers) clearTimeout(timer);
       for (const id of attachments.keys()) detach(id);
       watchers.clear(); book.clear(); parents.clear(); toolParents.clear(); retryTimers.clear(); unavailable.clear(); recent.clear();

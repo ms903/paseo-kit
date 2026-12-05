@@ -387,6 +387,7 @@ export async function downloadFile(path: string, size: number, cwd?: string | nu
   }
   const { rpc } = getPluginClient();
   let canceled = false;
+  let stopped = false;
   const waiters = new Set<() => void>();
   const wakeAll = () => {
     for (const wake of [...waiters]) wake();
@@ -400,6 +401,7 @@ export async function downloadFile(path: string, size: number, cwd?: string | nu
     total: size,
     cancel: () => {
       canceled = true;
+      stopped = true;
       wakeAll();
       updateTransfer(id, { status: "canceled", cancel: null, retryAt: null });
     },
@@ -412,21 +414,21 @@ export async function downloadFile(path: string, size: number, cwd?: string | nu
   /** One piece, retried with backoff; the stream stays in order because pieces are awaited in order. */
   const readPiece = async (offset: number) => {
     for (let attempt = 1; ; attempt += 1) {
-      if (canceled) throw createStoppedError("cancel");
+      if (canceled || stopped) throw createStoppedError("cancel");
       try {
         if (!transferId) await open();
-        if (canceled) throw createStoppedError("cancel");
+        if (canceled || stopped) throw createStoppedError("cancel");
         const piece = await rpc(downloadReadRpc, { transferId: transferId!, offset });
-        if (canceled) throw createStoppedError("cancel");
+        if (canceled || stopped) throw createStoppedError("cancel");
         updateTransfer(id, { status: "running", retryAt: null });
         return piece;
       } catch (error) {
-        if (canceled) throw createStoppedError("cancel");
+        if (canceled || stopped) throw createStoppedError("cancel");
         const text = message(error);
         if (/changed while|not found|Not a file/i.test(text) || attempt >= MAX_ATTEMPTS) throw error;
         if (/expired/i.test(text)) transferId = null;
         const delay = backoff(attempt);
-        if (canceled) throw createStoppedError("cancel");
+        if (canceled || stopped) throw createStoppedError("cancel");
         updateTransfer(id, { status: "retrying", error: text, retryAt: Date.now() + delay });
         await new Promise<void>((resolve) => {
           const finish = () => {
@@ -440,6 +442,13 @@ export async function downloadFile(path: string, size: number, cwd?: string | nu
       }
     }
   };
+  const startPiece = (offset: number) => {
+    const promise = readPiece(offset);
+    // Attach a silent catch branch immediately so an in-flight prefetch that rejects after
+    // another piece throws or cancels cannot emit an UnhandledPromiseRejection.
+    void promise.catch(() => undefined);
+    return promise;
+  };
   try {
     const transfer = await open();
     if (canceled) {
@@ -449,21 +458,19 @@ export async function downloadFile(path: string, size: number, cwd?: string | nu
     updateTransfer(id, { total: transfer.size });
     // Two reads in flight hide the round trip; pieces are written in order.
     let next = 0;
-    let pending = transfer.size > 0 ? readPiece(0) : null;
+    let pending = transfer.size > 0 ? startPiece(0) : null;
     while (pending) {
       const offset = next;
       next += CHUNK_BYTES;
-      const following = next < transfer.size ? readPiece(next) : null;
+      const following = next < transfer.size ? startPiece(next) : null;
       const piece = await pending;
       if (canceled) {
-        void following?.catch(() => undefined);
         await sink.abort();
         return;
       }
       const bytes = base64ToBytes(piece.base64);
       await sink.write(bytes);
       if (canceled) {
-        void following?.catch(() => undefined);
         await sink.abort();
         return;
       }
@@ -478,9 +485,13 @@ export async function downloadFile(path: string, size: number, cwd?: string | nu
     if (canceled) return;
     updateTransfer(id, { status: "done", done: transfer.size, cancel: null, retryAt: null });
   } catch (error) {
+    stopped = true;
+    wakeAll();
     await sink.abort().catch(() => undefined);
     if (!canceled) updateTransfer(id, { status: "failed", error: message(error), cancel: null, retryAt: null });
   } finally {
+    stopped = true;
+    wakeAll();
     if (transferId) void rpc(downloadCloseRpc, { transferId }).catch(() => undefined);
   }
 }
