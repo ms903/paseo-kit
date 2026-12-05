@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useComposers, useRpc, useTranslation, type PluginAgentPanelProps } from "@getpaseo/plugin/client";
-import { copyText, Icon, Markdown, SettingsSelect, useToast } from "@getpaseo/plugin/client/ui";
+import { copyText, Icon, Markdown, Select, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { ActivityIndicator, Image, Pressable, ScrollView, Text, TextInput, View, type PressableStateCallbackType } from "react-native";
@@ -167,9 +167,23 @@ function Panel({ theme, host, workspaceId, params }: PluginAgentPanelProps) {
                 <Icon name="RefreshCw" size={16} color={query.isFetching ? colors.foregroundMuted : colors.accent} />
               </Pressable>
             </View>
-            {owners.size > 1 && <SettingsSelect label={t("owner")} value={ownerFilter} options={[
-              { value: "", label: t("allOwners") }, ...[...owners].map(([value, label]) => ({ value, label })),
-            ]} onValueChange={(next) => { setOwner(next); select(null); }} />}
+            {owners.size > 1 ? (
+              <View style={{ alignSelf: "flex-start", maxWidth: "100%" }}>
+                <Select
+                  title={t("owner")}
+                  icon="Bot"
+                  value={ownerFilter}
+                  options={[
+                    { value: "", label: t("allOwners") },
+                    ...[...owners].map(([value, label]) => ({ value, label })),
+                  ]}
+                  onValueChange={({ value }) => {
+                    setOwner(value);
+                    select(null);
+                  }}
+                />
+              </View>
+            ) : null}
             {items.length > 1 ? (
               <TextInput accessibilityLabel={t("search")} placeholder={t("search")} placeholderTextColor={colors.foregroundMuted}
                 value={search} onChangeText={setSearch} autoCapitalize="none" autoCorrect={false} maxLength={160}

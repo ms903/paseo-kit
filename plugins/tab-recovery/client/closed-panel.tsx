@@ -4,8 +4,9 @@ import { FlatList, Icon, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, TextInput, View } from "react-native";
-import { historySettings } from "../shared/settings";
 import { closedAgentsRpc, restoreAgentRpc, type ClosedAgent } from "../shared/agents";
+import { historySettings } from "../shared/settings";
+import { useRecoveryText } from "./messages";
 
 const REFRESH_MS = 5_000;
 // How long to wait for a restored agent to show up as running before giving up on opening its tab.
@@ -18,6 +19,7 @@ export function ClosedAgentsPanel(props: PluginWorkspacePanelProps) {
 }
 
 function WorkspaceClosedAgents({ theme, host, layout, workspaceId, navigation }: PluginWorkspacePanelProps) {
+  const { t } = useRecoveryText();
   const settings = useSettings(historySettings);
   const listClosed = useRpc(closedAgentsRpc);
   const restore = useRpc(restoreAgentRpc);
@@ -57,32 +59,37 @@ function WorkspaceClosedAgents({ theme, host, layout, workspaceId, navigation }:
   const agents = closed.data?.agents.slice(0, limit) ?? [];
 
   const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const matches = words.length ? agents.filter(agent => {
-    const label = [agent.title ?? "Untitled agent", agent.provider, agent.model].join(" ").toLowerCase();
-    return words.every(word => label.includes(word));
+  const matches = words.length ? agents.filter((agent) => {
+    const label = [agent.title ?? t("untitled"), agent.provider, agent.model].join(" ").toLowerCase();
+    return words.every((word) => label.includes(word));
   }) : agents;
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: padding, paddingVertical: 12 }}>
-        <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontSize: 17, fontWeight: "600" }}>Closed agents</Text>
-        {!!agents.length && <Text accessibilityLiveRegion="polite" accessibilityLabel={words.length ? `${matches.length} of ${agents.length} agents` : undefined}
-          style={{ color: muted, fontSize: 12, fontVariant: ["tabular-nums"] }}>
-          {words.length ? `${matches.length} / ${agents.length}` : agents.length}
-        </Text>}
+        <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontSize: 17, fontWeight: "600" }}>{t("heading")}</Text>
+        {!!agents.length && (
+          <Text
+            accessibilityLiveRegion="polite"
+            accessibilityLabel={words.length ? t("matches", { n: matches.length, total: agents.length }) : undefined}
+            style={{ color: muted, fontSize: 12, fontVariant: ["tabular-nums"] }}
+          >
+            {words.length ? `${matches.length} / ${agents.length}` : agents.length}
+          </Text>
+        )}
       </View>
       {!closed.isError && agents.length > 0 && (agents.length > 1 || !!search) && (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginHorizontal: padding, marginBottom: 8,
           paddingLeft: 10, borderWidth: 1, borderRadius: 8, borderColor: searchFocused ? theme.colors.accent : theme.colors.border, backgroundColor: theme.colors.surface1 }}>
           <Icon name="Search" size={15} color={muted} />
-          <TextInput accessibilityLabel={"Search by title, provider or model"} placeholder={"Search by title, provider or model"}
+          <TextInput accessibilityLabel={t("search")} placeholder={t("search")}
             placeholderTextColor={muted} autoCapitalize="none" autoCorrect={false} returnKeyType="search"
             value={search} onChangeText={setSearch} onFocus={() => setSearchFocused(true)} onBlur={() => setSearchFocused(false)}
             style={[
               { flex: 1, minWidth: 0, minHeight: layout.compact ? 44 : 36, fontSize: 14, color: theme.colors.foreground },
               Platform?.OS === "web" ? ({ outlineWidth: 0, outlineStyle: "none" } as unknown as Record<string, never>) : undefined,
             ]} />
-          {!!search && <Pressable accessibilityRole="button" accessibilityLabel={"Clear search"}
+          {!!search && <Pressable accessibilityRole="button" accessibilityLabel={t("clear")}
             onPress={() => setSearch("")} style={{ width: layout.compact ? 44 : 36, alignSelf: "stretch",
               alignItems: "center", justifyContent: "center" }}>
             <Icon name="X" size={15} color={muted} />
@@ -92,11 +99,11 @@ function WorkspaceClosedAgents({ theme, host, layout, workspaceId, navigation }:
       {closed.isError ? (
         <Empty theme={theme} icon="TriangleAlert" text={String(closed.error)} />
       ) : !closed.data || settings.status === "loading" ? (
-        <Empty theme={theme} loading text="Loading" />
+        <Empty theme={theme} loading text={t("loading")} />
       ) : agents.length === 0 ? (
-        <Empty theme={theme} icon="ArchiveRestore" text="No closed agents in this workspace." />
+        <Empty theme={theme} icon="ArchiveRestore" text={t("empty")} />
       ) : matches.length === 0 ? (
-        <Empty theme={theme} icon="Search" text={"No matching agents."} />
+        <Empty theme={theme} icon="Search" text={t("noMatch")} />
       ) : (
         <FlatList
           data={matches}
@@ -124,7 +131,7 @@ function WorkspaceClosedAgents({ theme, host, layout, workspaceId, navigation }:
           onDone={(opened) => {
             busyRef.current = null;
             setOpening(null);
-            if (!opened) toast.show("Agent restored. Open it from the sidebar.", { variant: "success" });
+            if (!opened) toast.show(t("restored"), { variant: "success" });
           }}
         />
       ) : null}
@@ -188,12 +195,13 @@ function AgentRow({
   disabled: boolean;
   onReopen(): void;
 }) {
+  const { locale, t } = useRecoveryText();
   const muted = theme.colors.foregroundMuted;
   const model = agent.model ? `${agent.provider} · ${agent.model}` : agent.provider;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`Reopen ${agent.title ?? "untitled agent"}`}
+      accessibilityLabel={t("openAgent", { name: agent.title ?? t("untitled") })}
       accessibilityState={{ disabled: busy || disabled, busy }}
       disabled={busy || disabled}
       onPress={onReopen}
@@ -202,7 +210,9 @@ function AgentRow({
         alignItems: "center",
         gap: 10,
         paddingHorizontal: compact ? 12 : 16,
-        minHeight: 52, paddingVertical: 8, borderRadius: 8,
+        minHeight: 52,
+        paddingVertical: 8,
+        borderRadius: 8,
         opacity: disabled ? 0.5 : 1,
         backgroundColor:
           (state as { hovered?: boolean }).hovered || state.pressed ? theme.colors.surface1 : "transparent",
@@ -213,10 +223,10 @@ function AgentRow({
       </View>
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
         <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "500" }}>
-          {agent.title ?? "Untitled agent"}
+          {agent.title ?? t("untitled")}
         </Text>
         <Text numberOfLines={1} style={{ color: muted, fontSize: 11 }}>
-          Closed {formatAgo(Date.parse(agent.archivedAt))} · {model}
+          {t("closedAt", { time: formatAgo(Date.parse(agent.archivedAt), Date.now(), locale) })} · {model}
         </Text>
       </View>
       {busy ? (
@@ -233,7 +243,7 @@ function AgentRow({
           }}
         >
           <Icon name="RotateCcw" size={15} color={theme.colors.accent} />
-          {compact ? null : <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>Reopen</Text>}
+          {compact ? null : <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>{t("open")}</Text>}
         </View>
       )}
     </Pressable>
@@ -252,14 +262,15 @@ function Empty({ theme, text, icon, loading }: { theme: PluginTheme; text: strin
   );
 }
 
-function formatAgo(timeMs: number, now = Date.now()): string {
+function formatAgo(timeMs: number, now = Date.now(), locale = "en"): string {
   const seconds = Math.max(0, Math.round((now - timeMs) / 1000));
-  if (seconds < 60) return "just now";
+  const zh = locale.startsWith("zh");
+  if (seconds < 60) return zh ? "刚刚" : "just now";
   const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 60) return zh ? `${minutes} 分钟前` : `${minutes}m ago`;
   const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return zh ? `${hours} 小时前` : `${hours}h ago`;
   const days = Math.round(hours / 24);
-  if (days < 30) return `${days}d ago`;
-  return new Date(timeMs).toLocaleDateString();
+  if (days < 30) return zh ? `${days} 天前` : `${days}d ago`;
+  return new Date(timeMs).toLocaleDateString(locale);
 }

@@ -1,7 +1,7 @@
 import type { PluginCleanup } from "@getpaseo/plugin";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { createHostCheck, downloadFile, downloadFocusedFile, NOT_A_FILE } from "./client/downloads";
-import { message } from "./client/messages";
+import { createHostCheck, downloadFile, downloadFocusedFile } from "./client/downloads";
+import { message, translateClient } from "./client/messages";
 import { createHistoryPanel } from "./client/history-panel";
 import { DownloadSettingsScreen } from "./client/settings-screen";
 import { watchSaveShortcut } from "./client/shortcut-settings";
@@ -21,7 +21,9 @@ export default function contribute(client: PluginClientContext): PluginCleanup {
       const focused = readFocusedTab();
       // Paseo shows a thrown error as a toast.
       if (!focused?.filePath || focused.workspaceId !== workspace.id ||
-          (workspace.hostId && focused.serverId !== workspace.hostId)) throw new Error(NOT_A_FILE);
+          (workspace.hostId && focused.serverId !== workspace.hostId)) {
+        throw new Error(translateClient(client, "notAFile"));
+      }
       void downloadFile(rpc, workspace.id, focused.filePath);
     },
   });

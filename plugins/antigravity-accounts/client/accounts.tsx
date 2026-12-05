@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useComposer, useRpc, useSettings, useTranslation, type PluginHostProps, type PluginPopoverProps,
   type PluginScreenProps, type PluginSidebarItemProps, type PluginSurfaceProps,
   type PluginButtonContentProps } from "@getpaseo/plugin/client";
-import { copyText, Icon, ScrollView, Select, SettingsAction, SettingsCard, SettingsSelect,
+import { copyText, Icon, ScrollView, Select, SettingsAction, SettingsCard, SettingsSection, SettingsSelect,
   SettingsSwitch, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import { ACCOUNT, assigned, cancelLogin, display, edit, finishLogin, isAgy, login, migrate, quota, recover, resumeAccount,
@@ -79,7 +79,6 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
   const data = useAccounts(host.id);
   const quotaPanel = useQuotaPanel(host.id, data.data?.entries);
   const { width } = useWindowDimensions();
-  const settings = useSettings(display);
   const save = useRpc(edit);
   const loginRpc = useRpc(login);
   const start = useRpc(startLogin);
@@ -213,8 +212,7 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
                     setTransfer(undefined);
                   }} />
                 </View>
-            {pendingLogin?.accountId === account.id && <SettingsCard>
-              <View style={{ padding: 12, gap: 9 }}>
+            {pendingLogin?.accountId === account.id && <View style={{ padding: 12, gap: 9, borderRadius: 8, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1 }}>
                 <View style={actionRow}>
                   <Action theme={theme} text={t("openGoogle")} onPress={() => {
                     if (!isHttpsUrl(pendingLogin.url)) {
@@ -265,17 +263,14 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
                     setLoginCode("");
                   }} />
                 </View>
-              </View>
-            </SettingsCard>}
-            {command?.accountId === account.id && <SettingsCard>
-              <View style={{ padding: 12, gap: 9 }}>
+            </View>}
+            {command?.accountId === account.id && <View style={{ padding: 12, gap: 9, borderRadius: 8, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1 }}>
                 <Text style={caption}>{t("loginHint")}</Text>
                 <View style={actionRow}>
                   <Action theme={theme} text={t("copy")} onPress={() => copy(command.value)} />
                   <Action theme={theme} text={t("cancel")} onPress={() => setCommand(undefined)} />
                 </View>
-              </View>
-            </SettingsCard>}
+            </View>}
                 {edited === account.id && <EditEntry theme={theme} initial={account} busy={mutation.isPending}
                   onCancel={() => setEdited(null)} onSave={(label, note) => mutation.mutate({ action: "rename", accountId: account.id, label, note })} />}
                 {snapshotId === account.id && <View style={{ gap: 6 }}>
@@ -379,27 +374,132 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
           </View>;
         })}
       </View>
-      <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "600" }}>{t("settings")}</Text>
-      {state && <SettingsCard>
-        <SettingsSelect label={t("default")} value={state.defaultId} options={[{ label: t("auto"), value: "auto" }, ...options]}
-          onValueChange={(accountId) => mutation.mutate({ action: "default", accountId })} disabled={mutation.isPending} />
-        <SettingsSelect label={t("strategy")} value={state.routing.strategy}
-          options={(Object.keys(strategies) as Array<keyof typeof strategies>).map((value) => ({ value, label: t(strategies[value]) }))}
-          disabled={mutation.isPending} onValueChange={(strategy) => mutation.mutate({ action: "routing", options: { strategy } })} />
-        <SettingsSelect label={t("lowQuota")} value={String(state.routing.threshold)}
-          options={[0, 0.05, 0.10, 0.15, 0.20].map((value) => ({ value: String(value),
-            label: value ? t("atThreshold", { value: Math.round(value * 100) }) : t("off") }))}
-          disabled={mutation.isPending} onValueChange={(value) => mutation.mutate({ action: "routing", options: { threshold: Number(value) } })} />
-        <SettingsSwitch label={t("autoResume")} hint={t("autoResumeHint")} value={state.routing.enabled}
-          disabled={mutation.isPending} onValueChange={(enabled) => mutation.mutate({ action: "routing", options: { enabled } })} />
-        {state.routing.enabled && <SettingsSelect label={t("retryCount")} value={String(state.routing.retries)}
-          options={[0, 1, 2, 3].map((value) => ({ value: String(value), label: String(value) }))}
-          disabled={mutation.isPending} onValueChange={(value) => mutation.mutate({ action: "routing", options: { retries: Number(value) } })} />}
-        {settings.status === "ready" && <SettingsSwitch label={t("showShortcut")} value={settings.values.showQuotaShortcut}
-          disabled={settings.saving} onValueChange={(showQuotaShortcut) => void settings.save({ showQuotaShortcut }, settings.revision)} />}
-      </SettingsCard>}
     </View>
   </ScrollView>;
+}
+
+export function AccountsSettingsScreen(props: PluginSurfaceProps) {
+  return <HostAccountsSettings key={props.host.id} {...props} />;
+}
+
+function HostAccountsSettings({ theme, host }: PluginSurfaceProps) {
+  const { t } = useTranslation(messages);
+  const data = useAccounts(host.id);
+  const settings = useSettings(display);
+  const save = useRpc(edit);
+  const query = useQueryClient();
+  const toast = useToast();
+  const mutation = useMutation({
+    mutationFn: (input: RpcInput<typeof edit>) => save(input),
+    onSuccess: (result) => {
+      query.setQueryData(queryKey(host.id), result);
+    },
+    onError: (error) => toast.error(String(error.message)),
+  });
+
+  if (data.isPending && settings.status === "loading") {
+    return <Text style={{ color: theme.colors.foregroundMuted }}>{t("loading")}</Text>;
+  }
+
+  const state = data.data;
+  const options = state?.entries.filter(selectable).map((entry) => ({ label: entry.label, value: entry.id })) ?? [];
+
+  return (
+    <View style={{ gap: 20 }}>
+      {data.isError ? (
+        <SettingsCard>
+          <SettingsAction
+            label={data.error.message}
+            actionLabel={t("refresh")}
+            disabled={data.isFetching}
+            onPress={() => { void data.refetch(); }}
+          />
+        </SettingsCard>
+      ) : state ? (
+        <>
+          <SettingsSection title={t("routingSection")}>
+            <SettingsCard>
+              <SettingsSelect
+                label={t("default")}
+                value={state.defaultId}
+                options={[{ label: t("auto"), value: "auto" }, ...options]}
+                disabled={mutation.isPending}
+                onValueChange={(accountId) => mutation.mutate({ action: "default", accountId })}
+              />
+              <SettingsSelect
+                label={t("strategy")}
+                value={state.routing.strategy}
+                options={(Object.keys(strategies) as Array<keyof typeof strategies>).map((value) => ({
+                  value,
+                  label: t(strategies[value]),
+                }))}
+                disabled={mutation.isPending}
+                onValueChange={(strategy) => mutation.mutate({ action: "routing", options: { strategy } })}
+              />
+              <SettingsSelect
+                label={t("lowQuota")}
+                value={String(state.routing.threshold)}
+                options={[0, 0.05, 0.1, 0.15, 0.2].map((value) => ({
+                  value: String(value),
+                  label: value ? t("atThreshold", { value: Math.round(value * 100) }) : t("off"),
+                }))}
+                disabled={mutation.isPending}
+                onValueChange={(value) => mutation.mutate({ action: "routing", options: { threshold: Number(value) } })}
+              />
+            </SettingsCard>
+          </SettingsSection>
+          <SettingsSection title={t("recoverySection")}>
+            <SettingsCard>
+              <SettingsSwitch
+                label={t("autoResume")}
+                hint={t("autoResumeHint")}
+                value={state.routing.enabled}
+                disabled={mutation.isPending}
+                onValueChange={(enabled) => mutation.mutate({ action: "routing", options: { enabled } })}
+              />
+              {state.routing.enabled ? (
+                <SettingsSelect
+                  label={t("retryCount")}
+                  value={String(state.routing.retries)}
+                  options={[0, 1, 2, 3].map((value) => ({ value: String(value), label: String(value) }))}
+                  disabled={mutation.isPending}
+                  onValueChange={(value) => mutation.mutate({ action: "routing", options: { retries: Number(value) } })}
+                />
+              ) : null}
+            </SettingsCard>
+          </SettingsSection>
+        </>
+      ) : null}
+      {settings.status === "ready" ? (
+        <SettingsSection title={t("sidebarSection")}>
+          <SettingsCard>
+            <SettingsSwitch
+              label={t("showShortcut")}
+              value={settings.values.showQuotaShortcut}
+              error={settings.saveError}
+              disabled={settings.saving}
+              onValueChange={(showQuotaShortcut) => {
+                void settings.save({ showQuotaShortcut }, settings.revision);
+              }}
+            />
+          </SettingsCard>
+        </SettingsSection>
+      ) : settings.status !== "loading" ? (
+        <SettingsSection title={t("sidebarSection")}>
+          <SettingsCard>
+            <SettingsAction
+              label={settings.error}
+              actionLabel={t("refresh")}
+              disabled={settings.saving}
+              onPress={() => {
+                void (settings.status === "invalid" ? settings.reset() : settings.reload());
+              }}
+            />
+          </SettingsCard>
+        </SettingsSection>
+      ) : null}
+    </View>
+  );
 }
 
 export function DraftAccount({ host }: PluginHostProps) {

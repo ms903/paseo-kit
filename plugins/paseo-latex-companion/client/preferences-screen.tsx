@@ -2,14 +2,16 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { SettingsCard, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
+import { useFormulaLabels } from "./messages";
 import { scales, type Companion } from "./preferences";
 
-export function FormulaSettings({ companion, chinese, theme }: { companion: Companion; chinese: boolean; theme: PluginTheme }) {
+export function FormulaSettings({ companion, theme }: { companion: Companion; theme: PluginTheme }) {
+  const { t } = useFormulaLabels();
   const values = useSyncExternalStore(companion.subscribe, companion.read, companion.read);
   const sample = useRef<View>(null);
   const cell = useRef<HTMLTableCellElement>(null);
   const { colors } = theme;
-  const size = chinese ? "公式字号" : "Formula size";
+  const size = t("size");
   useEffect(() => {
     // The settings screen is registered on web. KaTeX owns only these two empty elements.
     const element = sample.current as unknown as Element | null;
@@ -18,18 +20,18 @@ export function FormulaSettings({ companion, chinese, theme }: { companion: Comp
   useEffect(() => {
     if (cell.current) companion.preview(cell.current, "table");
   }, [companion, values.scale, values.tables]);
-  return <SettingsSection title={chinese ? "公式显示" : "Formula display"}>
+  return <SettingsSection title={t("title")}>
     <SettingsCard>
       <View style={{ padding: 14, gap: 12 }}>
-        <View accessibilityLabel={chinese ? "公式预览" : "Formula preview"} style={{
+        <View accessibilityLabel={t("preview")} style={{
           justifyContent: "center", backgroundColor: colors.surface2, borderRadius: 8, paddingHorizontal: 10,
         }}>
           <View ref={sample} style={{ color: colors.foreground, minHeight: 72, justifyContent: "center" } as import("react-native").TextStyle} />
-          <table aria-label={chinese ? "表格公式预览" : "Table formula preview"} style={{ width: "100%", borderCollapse: "collapse",
+          <table aria-label={t("tablePreview")} style={{ width: "100%", borderCollapse: "collapse",
             color: colors.foreground, borderTop: "1px solid " + colors.border }}>
             <tbody><tr>
               <th scope="row" style={{ color: colors.foregroundMuted, textAlign: "left", fontSize: 12, fontWeight: 500, paddingBlock: 6 }}>
-                {chinese ? "表格单元格" : "Table cell"}
+                {t("tableCell")}
               </th>
               <td ref={cell} style={{ textAlign: "right", paddingBlock: 6, overflowWrap: "anywhere" }} />
             </tr></tbody>
@@ -47,7 +49,7 @@ export function FormulaSettings({ companion, chinese, theme }: { companion: Comp
           </Pressable>)}
         </View>
       </View>
-      <SettingsSwitch label={chinese ? "排版表格中的公式" : "Typeset formulas in tables"} value={values.tables}
+      <SettingsSwitch label={t("tables")} value={values.tables}
         onValueChange={tables => companion.update({ tables })} />
     </SettingsCard>
   </SettingsSection>;

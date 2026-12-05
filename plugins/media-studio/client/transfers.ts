@@ -11,7 +11,7 @@ import {
   type ByteRange,
   type PendingUpload,
 } from "../shared/rpc";
-import { addTransfer, getPluginClient, hasUploadRecord, notifyUploaded, updateTransfer } from "./state";
+import { addTransfer, getPluginClient, hasUploadRecord, notifyUploaded, translateClient, updateTransfer } from "./state";
 import { isSaveCanceledError, fileFingerprint, base64ToBytes, bytesToBase64, openSaveSink, type WebFile } from "./web";
 
 /** Pieces in flight per upload; enough to fill a link with a 100 ms round trip. */
@@ -352,7 +352,9 @@ const discarding = new Set<string>();
 
 /** Continues an unfinished upload with the file the user picked again; sends only what is missing. */
 export function resumePending(pending: PendingUpload, file: WebFile): Promise<string[]> {
-  if (!matchesPending(file, pending)) throw new Error(`Pick the same file: ${pending.name}`);
+  if (!matchesPending(file, pending)) {
+    throw new Error(translateClient("pending.sameFile", `Pick the same file: ${pending.name}`, { name: pending.name }));
+  }
   if (hasUploadJob(pending.uploadId) || discarding.has(pending.uploadId)) return Promise.resolve([]);
   const job = createJob(file, pending.dir, pending.uploadId, pending.receivedBytes);
   return start(job).then((path) => path ? [path] : []);

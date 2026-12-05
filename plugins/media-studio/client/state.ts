@@ -6,9 +6,18 @@ import { useSyncExternalStore } from "react";
 // module state never mixes hosts.
 
 let pluginClient: PluginClientContext | null = null;
+let clientTranslator: ((key: string, options?: Record<string, unknown>) => string) | null = null;
 
-export function setPluginClient(client: PluginClientContext | null): void {
+export function setPluginClient(
+  client: PluginClientContext | null,
+  translate?: (key: string, options?: Record<string, unknown>) => string,
+): void {
   pluginClient = client;
+  clientTranslator = client ? (translate ?? null) : null;
+}
+
+export function translateClient(key: string, fallback: string, options?: Record<string, unknown>): string {
+  return clientTranslator ? clientTranslator(key, options) : fallback;
 }
 
 export function getPluginClient(): PluginClientContext {

@@ -129,7 +129,7 @@
   "settings": {
     "restoreDefaults": "恢复默认设置",
     "reload": "重新加载设置",
-    "title": "Media studio",
+    "title": "媒体工作台",
     "toolsTitle": "ffmpeg",
     "thisHost": "daemon 主机",
     "noFfmpeg": "没有找到 ffmpeg。请安装，或在下方填写路径。",
@@ -183,6 +183,7 @@
     "discard": "丢弃这个上传和已传的部分",
     "progress": "{{done}} / {{total}} · {{dir}} · {{when}}",
     "wrongFile": "这不是 {{name}}（{{size}}），请选择同一个文件续传。",
+    "sameFile": "请选择同一个文件：{{name}}",
     "discarded": "已丢弃"
   },
   "shortcuts": {
@@ -207,6 +208,7 @@
     "title": "批注",
     "empty": "发给 agent 的批注会显示在这里和时间线上。",
     "stale": "旧版本",
+    "staleSuffix": "（旧版本）",
     "delete": "删除批注",
     "withFrame": "附带画面",
     "copyAll": "复制全部笔记（含时间码）",
@@ -222,6 +224,7 @@
     "duration": "时长",
     "video": "视频",
     "audio": "音频",
+    "channels": "{{count}} 声道",
     "bitrate": "码率",
     "size": "大小",
     "path": "路径",

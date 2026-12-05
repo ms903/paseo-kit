@@ -1,6 +1,6 @@
 import { contributeArtifacts } from "./client/artifacts/module";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { AccountPopover, AccountsScreen, DraftAccount, QuotaShortcut } from "./client/accounts";
+import { AccountPopover, AccountsScreen, AccountsSettingsScreen, DraftAccount, QuotaShortcut } from "./client/accounts";
 import { contributeTools, TaskPopover } from "./client/tools";
 import { messages } from "./client/messages";
 import { ACCOUNT, accountId, INITIAL_ROUTE, isAgy, list, refreshQuotas, sessionAccount, sessionSwitch } from "./shared/accounts";
@@ -99,7 +99,7 @@ export default function contribute(client: PluginClientContext) {
   const title = messages.message("title");
   const cleanup = [
     contributeTools(client),
-    client.addSettingsScreen({ id: "accounts", title, icon: "UserRound", Component: AccountsScreen }),
+    client.addSettingsScreen({ id: "accounts", title, icon: "UserRound", Component: AccountsSettingsScreen }),
     client.addScreen({ id: "accounts", title, Component: AccountsScreen }),
     contributeArtifacts(client),
     client.addComposerItem({ id: "account-draft", Component: DraftAccount }),
@@ -125,7 +125,7 @@ export default function contribute(client: PluginClientContext) {
           const index = /^\d+$/.test(name) ? Number(name) - 1 : -1;
           const matches = index >= 0 ? entries.slice(index, index + 1) :
             entries.filter((entry) => entry.label.toLocaleLowerCase(client.i18n.locale) === name);
-          if (matches.length !== 1) throw new Error("Select one Antigravity account by its full name or number.");
+          if (matches.length !== 1) throw new Error(client.i18n.t(messages, "slashAmbiguous"));
           await client.rpc(sessionSwitch, {
             agentId: agent.id, next: matches[0].id,
             when: current.busy ? "on-open" : "now",

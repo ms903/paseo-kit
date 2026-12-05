@@ -1,12 +1,13 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { HistorySettingsScreen } from "./client/settings-screen";
 import { ClosedAgentsPanel } from "./client/closed-panel";
+import { message } from "./client/messages";
+import { HistorySettingsScreen } from "./client/settings-screen";
 
 export default function contribute(client: PluginClientContext) {
-  client.addSettingsScreen({ id: "history", title: "History", icon: "History", Component: HistorySettingsScreen });
+  client.addSettingsScreen({ id: "history", title: message("heading"), icon: "History", Component: HistorySettingsScreen });
   client.addWorkspacePanel({
     id: "closed",
-    title: "Closed agents",
+    title: message("heading"),
     icon: "ArchiveRestore",
     context: "workspace",
     locations: ["workspace", "explorer"],
@@ -14,9 +15,9 @@ export default function contribute(client: PluginClientContext) {
   });
   client.addCommandCenterItem({
     id: "reopen-closed-agent",
-    title: "Reopen a closed agent",
+    title: message("reopen"),
     icon: "ArchiveRestore",
-    keywords: ["closed", "archived", "restore", "undo", "tab", "unarchive"],
+    keywords: ["closed", "archived", "restore", "undo", "tab", "unarchive", "找回", "恢复"],
     context: "workspace",
     onSelect({ openPanel }) {
       openPanel("closed");
