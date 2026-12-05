@@ -73,22 +73,24 @@
       },
       "repository": {
         "url": "https://github.com/ms903/paseo-kit",
-        "commit": "2ddd5e7a29f850663e6d0434dbddcf7654fe84ea"
+        "commit": "a6ec56e93b4c99c9d81e751c7f8107275eca7d2c"
       },
       "artifact": {
         "kind": "git",
         "remote": "https://github.com/ms903/paseo-kit.git",
-        "commit": "2ddd5e7a29f850663e6d0434dbddcf7654fe84ea",
+        "commit": "a6ec56e93b4c99c9d81e751c7f8107275eca7d2c",
         "pluginPath": "plugins/ccusage-stats"
       },
       "media": [
-        "https://raw.githubusercontent.com/ms903/paseo-kit/2ddd5e7a29f850663e6d0434dbddcf7654fe84ea/plugins/ccusage-stats/assets/screenshot.png",
-        "https://raw.githubusercontent.com/ms903/paseo-kit/2ddd5e7a29f850663e6d0434dbddcf7654fe84ea/plugins/ccusage-stats/assets/details.png"
+        "https://raw.githubusercontent.com/ms903/paseo-kit/a6ec56e93b4c99c9d81e751c7f8107275eca7d2c/plugins/ccusage-stats/assets/screenshot.png",
+        "https://raw.githubusercontent.com/ms903/paseo-kit/a6ec56e93b4c99c9d81e751c7f8107275eca7d2c/plugins/ccusage-stats/assets/details.png",
+        "https://raw.githubusercontent.com/ms903/paseo-kit/a6ec56e93b4c99c9d81e751c7f8107275eca7d2c/plugins/ccusage-stats/assets/requests.png",
+        "https://raw.githubusercontent.com/ms903/paseo-kit/a6ec56e93b4c99c9d81e751c7f8107275eca7d2c/plugins/ccusage-stats/assets/requests-phone.png"
       ],
-      "submittedAt": "2026-12-04T15:48:40Z",
-      "reviewedAt": "2026-12-04T15:48:40Z",
-      "updatedAt": "2026-12-04T15:48:40Z",
-      "publishedAt": "2026-12-04T15:48:40Z"
+      "submittedAt": "2026-12-05T16:26:40Z",
+      "reviewedAt": "2026-12-05T16:26:40Z",
+      "updatedAt": "2026-12-05T16:26:40Z",
+      "publishedAt": "2026-12-05T16:26:40Z"
     },
     {
       "id": "ms903/colab-status",
@@ -272,5 +274,5 @@
     }
   ],
   "featured": [],
-  "generatedAt": "2026-12-05T07:56:11.000Z"
+  "generatedAt": "2026-12-05T16:26:40.000Z"
 }
