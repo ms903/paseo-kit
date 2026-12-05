@@ -12,7 +12,7 @@ import {
 import { formatUsageCost } from "../plugins/ccusage-stats/client/format";
 import { filterUsageReport } from "../plugins/ccusage-stats/client/report-filter";
 import { createSessionList } from "../plugins/ccusage-stats/server/session-list";
-import { addUsage, EMPTY_USAGE, isCostPartial, type SessionUsage, type UsageReport } from "../plugins/ccusage-stats/shared/usage";
+import { addUsage, EMPTY_USAGE, usageReportSchema, isCostPartial, type SessionUsage, type UsageReport } from "../plugins/ccusage-stats/shared/usage";
 import { sidebarMeter } from "../plugins/ccusage-stats/client/data";
 
 test("sidebar keeps the token bar when prices are pending or all-unknown, but retains cost meter for partial days", () => {
@@ -178,4 +178,25 @@ test("model percentages and history readouts follow the chosen metric and suppor
   assert.equal(formatHistoryReading(0.00245, "cost"), "$0.00245");
   assert.equal(formatHistoryReading(0.0000001, "cost"), "<$0.000001");
   assert.equal(formatHistoryReading(0.14324, "cache"), "14.32%");
+});
+
+
+test("Chinese history token readings omit English tokens while English remains compatible", () => {
+  for (const locale of ["zh-CN", "zh", "ZH-TW"]) {
+    const reading = formatHistoryReading(3990000, "tokens", { locale });
+    assert.equal(reading, "3,990,000 Token");
+    assert.doesNotMatch(reading, /tokens/i);
+  }
+  assert.equal(formatHistoryReading(123456, "tokens"), "123,456 tokens");
+});
+
+test("usage report schema rejects twenty-one unpriced model names and accepts twenty", () => {
+  const models = Array.from({ length: 21 }, (_, i) => `unknown-${i}`);
+  const report = (count: number) => ({ generatedAt: 1, today: "2026-12-06", timezone: "UTC", agents: [],
+    daily: [{ period: "2026-12-06", agents: [], usage: { ...EMPTY_USAGE, totalTokens: 21, cost: null, unpricedTokens: 21, unpricedModels: models.slice(0, count) } }],
+    weekly: [], monthly: [], recentSessions: [], refreshError: null });
+  assert.equal(usageReportSchema.safeParse(report(21)).success, false);
+  assert.equal(usageReportSchema.safeParse(report(20)).success, true);
+  const merged = addUsage(report(20).daily[0].usage, { ...EMPTY_USAGE, totalTokens: 1, cost: null, unpricedTokens: 1, unpricedModels: [models[20]] });
+  assert.deepEqual(merged.unpricedModels, [...models].sort().slice(0, 20));
 });

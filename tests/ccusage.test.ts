@@ -807,18 +807,22 @@ test("a failed file-index write remains dirty and is retried on the next flush",
   assert.equal(await reopened.get(file, "v1"), 42);
 });
 
-test("partial usage forms a commutative monoid including free and unknown leaves", async () => {
+test("partial usage forms a commutative monoid including free, unknown and pending leaves", async () => {
   const { addUsage, EMPTY_USAGE, pricedTokensOf, isCostPartial } = await import("../plugins/ccusage-stats/shared/usage");
   const known = { ...EMPTY_USAGE, inputTokens: 100, totalTokens: 100, cost: 2251.42 };
   const unknown = { ...EMPTY_USAGE, inputTokens: 20, totalTokens: 20, cost: null, unpricedTokens: 20, unpricedModels: ["gemini-4-argon-trial"] };
   const free = { ...known, cost: 0 };
-  for (const a of [known, unknown, free, EMPTY_USAGE]) {
+  const pending = { ...known, cost: null, costPending: true as const };
+  const values = [EMPTY_USAGE, known, free, unknown, pending];
+  for (const a of values) {
     assert.deepEqual(addUsage(a, EMPTY_USAGE), a);
-    for (const b of [known, unknown, free, EMPTY_USAGE]) {
+    for (const b of values) {
       assert.deepEqual(addUsage(a,b), addUsage(b,a));
-      for (const c of [known, unknown, free, EMPTY_USAGE]) assert.deepEqual(addUsage(addUsage(a,b),c), addUsage(a,addUsage(b,c)));
+      for (const c of values) assert.deepEqual(addUsage(addUsage(a,b),c), addUsage(a,addUsage(b,c)));
     }
   }
+  assert.equal(addUsage(pending, EMPTY_USAGE).unpricedTokens, undefined);
+  assert.equal(pricedTokensOf(pending), 0);
   assert.equal(addUsage(known, unknown).cost, 2251.42);
   assert.equal(addUsage(free, unknown).cost, 0);
   assert.equal(addUsage(unknown, unknown).cost, null);

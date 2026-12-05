@@ -3,7 +3,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   addUsage,
-  EMPTY_USAGE,
+  EMPTY_USAGE, pricedTokensOf,
   sessionDetailRpc,
   usageReportRpc,
   type AgentUsage,
@@ -219,12 +219,9 @@ export function agentSeriesKey(agent: string | null): string {
 type OtherAgents = Omit<AgentUsage, "agent"> & { agent: null };
 
 function foldOtherUsage(a: Usage, b: Usage): Usage {
-  const merged = addUsage(
-    a.costPending ? { ...a, costPending: undefined } : a,
-    b.costPending ? { ...b, costPending: undefined } : b,
-  );
-  if (merged.cost === null && (a.costPending || b.costPending)) {
-    return { ...merged, costPending: true };
+  const merged = addUsage(a, b);
+  if (merged.costPending && pricedTokensOf(a) + pricedTokensOf(b) > 0) {
+    return { ...merged, cost: (a.cost ?? 0) + (b.cost ?? 0), costPending: undefined };
   }
   return merged;
 }

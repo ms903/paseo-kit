@@ -73,7 +73,7 @@ export function formatHistoryReading(
     const formatted = value > 0 && value < 0.000001 ? "<$0.000001" : preciseCost.format(value);
     return options?.partial ? `~${formatted}` : formatted;
   }
-  return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(value) + " tokens";
+  return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(value) + (/^zh(?:-|$)/i.test(locale) ? " Token" : " tokens");
 }
 
 /** Past-period cards end at the selected bucket. The all-time view uses the latest available buckets. */

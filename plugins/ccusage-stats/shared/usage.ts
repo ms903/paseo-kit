@@ -10,7 +10,7 @@ const usageSchema = z.object({
   cost: z.number().nullable(),
   costPending: z.literal(true).optional(),
   unpricedTokens: z.number().nonnegative().optional(),
-  unpricedModels: z.array(z.string()).max(24).optional(),
+  unpricedModels: z.array(z.string()).max(20).optional(),
 });
 
 const modelUsageSchema = z.object({ model: z.string(), usage: usageSchema });
@@ -194,21 +194,28 @@ export const EMPTY_USAGE: Usage = {
   cost: 0,
 };
 
-export const pricedTokensOf = (usage: Usage): number => usage.totalTokens - (usage.unpricedTokens ?? (usage.cost === null ? usage.totalTokens : 0));
+export const unpricedTokensOf = (usage: Usage): number => usage.unpricedTokens ?? (usage.cost === null && !usage.costPending ? usage.totalTokens : 0);
+export const pricedTokensOf = (usage: Usage): number => {
+  const unknown = unpricedTokensOf(usage);
+  const pending = usage.costPending ? Math.max(0, usage.totalTokens - unknown) : 0;
+  return Math.max(0, usage.totalTokens - unknown - pending);
+};
 export const isCostPartial = (usage: Usage): boolean => !usage.costPending && pricedTokensOf(usage) > 0 && (usage.unpricedTokens ?? 0) > 0;
 
 export function addUsage(a: Usage, b: Usage): Usage {
   const total = a.totalTokens + b.totalTokens;
-  const unknown = total - pricedTokensOf(a) - pricedTokensOf(b);
-  const names = [...new Set([...(a.unpricedModels ?? []), ...(b.unpricedModels ?? [])])].sort().slice(0, 24);
+  const unknown = unpricedTokensOf(a) + unpricedTokensOf(b);
+  const priced = pricedTokensOf(a) + pricedTokensOf(b);
+  const pending = Boolean(a.costPending || b.costPending);
+  const names = [...new Set([...(a.unpricedModels ?? []), ...(b.unpricedModels ?? [])])].sort().slice(0, 20);
   return {
     inputTokens: a.inputTokens + b.inputTokens,
     outputTokens: a.outputTokens + b.outputTokens,
     cacheCreationTokens: a.cacheCreationTokens + b.cacheCreationTokens,
     cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
     totalTokens: a.totalTokens + b.totalTokens,
-    cost: a.costPending || b.costPending ? null : total === 0 ? (a.cost === null || b.cost === null ? null : a.cost + b.cost) : total - unknown <= 0 ? null : (a.cost ?? 0) + (b.cost ?? 0),
-    ...(a.costPending || b.costPending ? { costPending: true as const } : {}),
+    cost: pending ? null : total === 0 ? (a.cost === null || b.cost === null ? null : a.cost + b.cost) : priced <= 0 ? null : (a.cost ?? 0) + (b.cost ?? 0),
+    ...(pending ? { costPending: true as const } : {}),
     ...(unknown > 0 ? { unpricedTokens: unknown } : {}),
     ...(names.length ? { unpricedModels: names } : {}),
   };

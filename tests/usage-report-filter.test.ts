@@ -163,13 +163,14 @@ test("keeps a source actually named Other distinct and preserves known cost when
     const otherBucket = withPending.at(-1)!;
     assert.equal(otherBucket.agent, null);
     assert.equal(otherBucket.usage.cost, 5);
-    assert.equal(otherBucket.usage.unpricedTokens, 30);
+    assert.equal(otherBucket.usage.unpricedTokens, undefined);
     assert.equal(otherBucket.usage.costPending, undefined);
-    assert.equal(isCostPartial(otherBucket.usage), true);
+    assert.equal(isCostPartial(otherBucket.usage), false);
   }
 
   // When every overflow agent is costPending, "Other agents" stays cost: null with costPending: true.
   const onlyPending = foldAgents([...rows.slice(0, 4), pendingOverflow], names);
   assert.equal(onlyPending.at(-1)?.usage.cost, null);
   assert.equal(onlyPending.at(-1)?.usage.costPending, true);
+  assert.equal(onlyPending.at(-1)?.usage.unpricedTokens, undefined);
 });
