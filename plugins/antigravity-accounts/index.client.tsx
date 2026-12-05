@@ -3,22 +3,17 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { AccountPopover, AccountsScreen, DraftAccount, QuotaShortcut } from "./client/accounts";
 import { contributeTools, TaskPopover } from "./client/tools";
 import { messages } from "./client/messages";
-import { OrchestratorPopover } from "./client/orchestrator";
-import { modelCatalog, orchestratorEdit, selectPreset } from "./shared/orchestrator";
 import { ACCOUNT, accountId, INITIAL_ROUTE, isAgy, list, refreshQuotas, sessionAccount, sessionSwitch } from "./shared/accounts";
 
 export default function contribute(client: PluginClientContext) {
   const lifetime = new AbortController();
   const pills = new Map<string, ReturnType<PluginClientContext["addComposerPill"]>[]>();
-  const modelPills = new Map<string, ReturnType<PluginClientContext["addComposerPill"]>>();
   let revision = 0;
   let aliases: readonly string[] = [];
 
   function remove(id: string) {
     pills.get(id)?.forEach((pill) => pill.remove());
     pills.delete(id);
-    modelPills.get(id)?.remove();
-    modelPills.delete(id);
   }
 
   function add(agent: { id: string; provider: string; model?: string | null; workspaceId?: string | null; archivedAt?: string | null; metadata?: Readonly<Record<string, unknown>> | null }) {
@@ -26,16 +21,6 @@ export default function contribute(client: PluginClientContext) {
     if (!managed || !agent.workspaceId || agent.archivedAt) {
       remove(agent.id);
       return;
-    }
-    if (/orchestrator/i.test(agent.model ?? "") && !modelPills.has(agent.id)) {
-      modelPills.set(agent.id, client.addComposerPill({
-        id: "agy-orchestrator", agentId: agent.id, workspaceId: agent.workspaceId,
-        button: { title: messages.message("orchestrator"), icon: "SlidersHorizontal",
-          behavior: { kind: "popover", Content: OrchestratorPopover } },
-      }));
-    } else if (!/orchestrator/i.test(agent.model ?? "")) {
-      modelPills.get(agent.id)?.remove();
-      modelPills.delete(agent.id);
     }
     if (pills.has(agent.id)) return;
     const taskPill = client.addComposerPill({
@@ -121,26 +106,6 @@ export default function contribute(client: PluginClientContext) {
       async onSelect({ openScreen }) {
         openScreen({ screenId: "accounts" });
         await client.rpc(refreshQuotas, { force: true });
-      },
-    }),
-    client.addSlashCommand({
-      name: "orchestrator", context: "agent", description: messages.message("orchestrator"),
-      argumentHint: "planner | executor | quality | balanced | default | inherit",
-      async onSubmit({ agent, args }) {
-        const [role, variant] = args.trim().split(/\s+/, 2);
-        const { effective: accountId } = await client.rpc(sessionAccount, { agentId: agent.id });
-        if (role === "default") await client.rpc(orchestratorEdit, { accountId, choice: { planner: null, executor: null } });
-        else if (role === "inherit") await client.rpc(orchestratorEdit, { accountId, inherit: true });
-        else if (role === "quality" || role === "balanced") {
-          const { models } = await client.rpc(modelCatalog, { accountId });
-          const choice = selectPreset(models.map(({ id }) => id), role);
-          if (!choice) throw new Error("agy does not list model variants for that preset.");
-          await client.rpc(orchestratorEdit, { accountId, choice });
-        }
-        else if ((role === "planner" || role === "executor") && variant) {
-          await client.rpc(orchestratorEdit, { accountId, choice: { [role]: variant } });
-        }
-        client.openScreen({ screenId: "accounts", params: { agentId: agent.id } });
       },
     }),
     client.addSlashCommand({

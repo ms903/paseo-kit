@@ -5,9 +5,8 @@ import type { PluginServerContext, PluginHandlerContext } from "@getpaseo/plugin
 import { ACCOUNT, accountId, assigned, cancelLogin, CREATED_MODEL, display, edit, finishLogin, INITIAL_ROUTE, isAgy, LEGACY_RUNTIME, list, login,
   MANUAL_ACCOUNT, migrate, PENDING, recover, refreshQuotas, resumeAccount, sessionAccount, sessionSwitch, signOut,
   startLogin, SYSTEM } from "./shared/accounts";
-import { modelCatalog, orchestratorEdit } from "./shared/orchestrator";
 import { Attribution, conversation } from "./server/attribution";
-import { Orchestrator } from "./server/orchestrator";
+import { ModelCatalog } from "./server/models";
 import { compactTool, tasks } from "./shared/tools";
 import { AccountStore, sessionChoice } from "./server/accounts";
 import { paths, Profiles, recoverFiles } from "./server/profiles";
@@ -26,7 +25,7 @@ export default function contribute(server: PluginServerContext) {
   const logins = new LoginSessions(profiles);
   const signingOut = new Set<string>();
   const quotas = new LiveQuota(store, (id) => logins.busy(id) || signingOut.has(id));
-  const orchestrator = new Orchestrator(profiles);
+  const catalog = new ModelCatalog(profiles);
   const cooldowns = new AccountCooldowns();
   const attribution = new Attribution(data);
   const initial = new Map<string, { account: string; timer: ReturnType<typeof setTimeout> }>();
@@ -37,15 +36,15 @@ export default function contribute(server: PluginServerContext) {
   async function accountsView() {
     const state = await quotas.view();
     return { ...state, providers: await profiles.agyProviders(), entries: state.entries.map((entry) => ({ ...entry,
-      models: orchestrator.cached(entry.id)?.map(({ id }) => id), cooldowns: cooldowns.get(entry.id),
+      models: catalog.cached(entry.id)?.map(({ id }) => id), cooldowns: cooldowns.get(entry.id),
     })) };
   }
 
   async function updateQuota(id: string, force = false) {
     const result = await quotas.refresh(id, force);
-    if (!result.issue && result.quota?.source === "agy" && !orchestrator.cached(id) &&
+    if (!result.issue && result.quota?.source === "agy" && !catalog.cached(id) &&
         !logins.busy(id) && !signingOut.has(id)) {
-      void orchestrator.models(id).catch(() => undefined);
+      void catalog.models(id).catch(() => undefined);
     }
     return result;
   }
@@ -81,16 +80,6 @@ export default function contribute(server: PluginServerContext) {
     if (!(await store.read()).accounts.some((entry) => entry.id === accountId)) throw new Error("Account was removed.");
     return recoverFiles(profiles, accountId, preview);
   });
-  server.handle(modelCatalog, async ({ accountId = SYSTEM }) => {
-    if (logins.busy(accountId) || signingOut.has(accountId)) throw new Error("Wait for the account's sign-in operation.");
-    await store.selectable(accountId);
-    return { models: await orchestrator.models(accountId) };
-  });
-  server.handle(orchestratorEdit, async ({ accountId = SYSTEM, choice, inherit }) => {
-    await store.selectable(accountId);
-    return choice === undefined && inherit === undefined ? orchestrator.read(accountId) :
-      orchestrator.edit(accountId, choice ?? {}, inherit);
-  });
   server.handle(login, async ({ accountId }) => {
     if (!(await store.read()).accounts.some((account) => account.id === accountId)) throw new Error("Account was removed.");
     return { command: await profiles.loginCommand(accountId) };
@@ -100,7 +89,7 @@ export default function contribute(server: PluginServerContext) {
     if (!(await store.read()).accounts.some((entry) => entry.id === accountId)) throw new Error("Account was removed.");
     if (signingOut.has(accountId)) throw new Error("This account is signing out.");
     return logins.start(accountId, async () => {
-      await Promise.all([quotas.cancel(accountId), orchestrator.invalidate(accountId)]);
+      await Promise.all([quotas.cancel(accountId), catalog.invalidate(accountId)]);
     });
   });
   server.handle(finishLogin, async ({ id, code }) => {
@@ -127,7 +116,7 @@ export default function contribute(server: PluginServerContext) {
       if ((await assignedSessions(paseo, accountId, { activeOnly: true, limit: 1 })).length) {
         throw new Error("Close or switch the account's open sessions before signing out.");
       }
-      await Promise.all([quotas.cancel(accountId), orchestrator.invalidate(accountId)]);
+      await Promise.all([quotas.cancel(accountId), catalog.invalidate(accountId)]);
       await profiles.signOut(accountId);
       quotas.invalidate(accountId);
       cooldowns.clear(accountId);
@@ -178,7 +167,7 @@ export default function contribute(server: PluginServerContext) {
     if (next) {
       await store.selectable(next);
       if (signingOut.has(next)) throw new Error("This account is signing out.");
-      orchestrator.check(next, current.model);
+      catalog.check(next, current.model);
     }
     const old = sessionChoice(current.metadata ?? {});
     if (!next || runtimeChoice(current).effective === next) {
@@ -368,8 +357,7 @@ export default function contribute(server: PluginServerContext) {
       }
       if (signingOut.has(target)) throw new Error("This account is signing out.");
       await store.selectable(target);
-      if (firstChoice || request.reason === "create") orchestrator.check(target, model);
-      if (target !== SYSTEM) await orchestrator.apply(target);
+      if (firstChoice || request.reason === "create") catalog.check(target, model);
       if (firstChoice) {
         forgetInitial(request.agentId);
         const timer = setTimeout(() => initial.delete(request.agentId), 5 * 60_000);
@@ -438,7 +426,7 @@ export default function contribute(server: PluginServerContext) {
     for (const off of stop) off();
     logins.stop();
     quotas.stop();
-    orchestrator.stop();
+    catalog.stop();
     recovery.stop();
     for (const id of initial.keys()) forgetInitial(id);
     adopting.clear();

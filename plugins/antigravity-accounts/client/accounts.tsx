@@ -11,8 +11,7 @@ import { ACCOUNT, assigned, cancelLogin, display, edit, finishLogin, isAgy, logi
   sessionAccount, sessionSwitch, signOut, startLogin, SYSTEM,
   type LoginProblem } from "../shared/accounts";
 import { quotaChoiceLabel } from "./quota-windows";
-import { supportsVariant } from "../shared/orchestrator";
-import { OrchestratorEditor } from "./orchestrator";
+import { supportsVariant } from "../shared/models";
 import { messages } from "./messages";
 import { AccountHeader, Quotas, RefreshButton, queryKey, selectable, useAccounts, useQuotaPanel, type Entry, type Theme } from "./quotas";
 const loginMessages = {
@@ -264,7 +263,6 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
                     setSnapshotText(JSON.stringify(account.quota ?? SAMPLE_QUOTA, null, 2));
                     setSnapshotId(account.id);
                   }} />
-                  {account.availability === "ready" && <OrchestratorEditor host={host} theme={theme} layout={layout} accountId={account.id} />}
                   {account.id !== SYSTEM && <SettingsAction label={t("savedFiles")} actionLabel={t("inspectFiles")}
                     disabled={recoverFrom !== undefined} onPress={() => {
                       setRecoverFrom(account.id);
@@ -350,7 +348,6 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
         {settings.status === "ready" && <SettingsSwitch label={t("showShortcut")} value={settings.values.showQuotaShortcut}
           disabled={settings.saving} onValueChange={(showQuotaShortcut) => void settings.save({ showQuotaShortcut }, settings.revision)} />}
       </SettingsCard>}
-      <OrchestratorEditor host={host} theme={theme} layout={layout} />
     </View>
   </ScrollView>;
 }
