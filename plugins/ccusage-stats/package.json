@@ -10,6 +10,8 @@
     "directory": "plugins/ccusage-stats"
   },
   "files": [
+    "LICENSE",
+    "NOTICE",
     "paseo-plugin.json",
     "README.md",
     "OVERVIEW.md",

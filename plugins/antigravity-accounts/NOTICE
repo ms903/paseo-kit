@@ -1,0 +1,87 @@
+paseo-kit
+Copyright (c) 2026-present banbxio
+
+Maintained by ms903 at https://github.com/ms903/paseo-kit.
+This repository includes work originating in https://github.com/a31521424/paseo-kit.
+
+paseo-kit is licensed under the Apache License, Version 2.0, found in LICENSE.
+Third-party components retain the licenses supplied by their copyright holders.
+The LaTeX Companion distribution includes KaTeX, its fonts, and Marked. Their
+license notices are in plugins/paseo-latex-companion/licenses/.
+
+ccusage-stats bundles and invokes ccusage/ccusage as its runtime dependency for
+multi-agent usage aggregation, and references ccusage's native adapter billing
+definitions for Codex and Grok request logs. Copyright (c) 2025 ryoppippi,
+licensed under MIT.
+
+The request ledger in ccusage-stats adapts the Events table, request speed and
+latency columns, and cache anomaly detection from WhiteBr1ck/agy-powertools,
+commit 8042a511385aaa97b8b912504720a3bd071d212d. Copyright (c) 2026 WhiteBr1ck
+and contributors, licensed under MIT.
+License copy: plugins/ccusage-stats/server/licenses/agy-powertools-MIT.txt.
+
+The session performance diagnostics in ccusage-stats adapt time-to-first-token
+(TTFT), 14-day performance baselines, agent status definitions, and Antigravity
+SQLite / planner metadata parsing from zoefix/agent-speed, commit
+1f4ee5859c3a8556d90c6d17105464755caefa0c. Copyright (c) 2026 zoefix, licensed
+under MIT.
+License copy: plugins/ccusage-stats/server/licenses/agent-speed-MIT.txt.
+
+The live turn token-speed meter in ccusage-stats includes code from
+Drenalol/paseo-turn-speed. Copyright (c) 2026 Bogdan Yanysh, licensed under MIT.
+License copy: plugins/ccusage-stats/client/turn-speed/LICENSE.
+
+The Token Usage (ccusage-stats), Colab Status (colab-status), Antigravity
+Workbench (antigravity-accounts), and Host Monitor (host-monitor) interfaces
+adapt Tremor Blocks (tremorlabs/tremor-blocks) KPI cards, Tabs, CategoryBar,
+Grid List, BarList, and quota/progress layouts to React Native. Copyright (c)
+2025 Tremor Labs, Inc., licensed under MIT.
+License copies accompany each plugin:
+- plugins/ccusage-stats/client/tremor/LICENSE
+- plugins/colab-status/client/tremor/LICENSE
+- plugins/antigravity-accounts/client/licenses/tremor-MIT.txt
+- plugins/host-monitor/client/licenses/tremor-MIT.txt
+
+Workspace Sessions (heartbeat-status) and LaTeX Companion (paseo-latex-companion)
+adapt shadcn/ui (shadcn-ui/ui) responsive settings form field groups. Copyright
+(c) 2023 shadcn, licensed under MIT. License copies are in
+plugins/heartbeat-status/client/licenses/shadcn-MIT.txt and
+plugins/paseo-latex-companion/client/licenses/shadcn-MIT.txt.
+The stacked history bar chart in ccusage-stats also follows shadcn/ui bar chart
+visual conventions (rounded bars and horizontal guides) in React Native without
+copying shadcn/ui chart source code.
+
+Workspace Sessions (heartbeat-status), Tab Recovery (tab-recovery), Antigravity
+Workbench (antigravity-accounts), Antigravity Artifacts (antigravity-artifacts),
+and File Download (file-download) adapt Primer React (primer/react) ActionList
+for file, artifact, account, and session list rows. Copyright (c) 2018 GitHub,
+Inc., licensed under MIT. License copies are under client/licenses/primer-MIT.txt
+in each plugin.
+
+The 4-color trend categorical palette in ccusage-stats takes hue-direction
+inspiration from the Tableau categorical palette documented by
+D3 Scale Chromatic (d3/d3-scale-chromatic, ISC), using custom-tuned light and
+dark theme hex values without copying D3 source code.
+
+The mirrored download/upload network traffic graph in host-monitor takes
+conceptual design inspiration from aristocratos/btop (Apache License 2.0) and is
+implemented independently in TypeScript and React Native without copying btop
+source code.
+
+Media Studio (media-studio) adapts Vidstack (vidstack/player) default chapters
+menu layout for its media review notes list, thumbnails, and timecode jumps.
+Copyright (c) 2023 Rahim Alwer, licensed under MIT.
+License copy: plugins/media-studio/client/licenses/vidstack-MIT.txt.
+
+The Token Usage dashboard and Antigravity Workbench/Artifacts panels also take
+design inspiration from Kel077/paseo-antigravity-console (MIT).
+License notice: plugins/antigravity-accounts/licenses/antigravity-console.txt.
+
+Workspace Sessions (heartbeat-status) adapts the StatusRing geometry and motion
+of getpaseo/paseo. Copyright (c) 2025-present Mohamed Boudra, Apache License 2.0.
+License copy: plugins/heartbeat-status/client/licenses/Paseo-LICENSE.
+
+Pinned upstream references are listed in docs/plugin-interfaces.md.
+
+paseo-kit is an independent project and is not affiliated with or endorsed by
+the Paseo authors.
