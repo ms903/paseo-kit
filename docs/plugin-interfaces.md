@@ -2,7 +2,7 @@
 
 | 插件 | 版本 | 在 Paseo 中可以看到的变化 |
 | --- | --- | --- |
-| Antigravity 工作台 | 0.8.0 | 账号额度按模型池显示 5 小时、每日或每周剩余量及重置时间。选账号时优先显示当前模型的可用额度。 [截图](images/quota-phone.png) |
+| Antigravity 工作台 | 0.9.0 | 移除 Orchestrator 配置面板和命令，停止在打开会话时同步模型配置。 账号额度按模型池显示 5 小时、每日或每周剩余量及重置时间。选账号时优先显示当前模型的可用额度。 [截图](images/quota-phone.png) |
 | Token Usage | 0.6.0 | Orchestrator 按实际 Planner、Executor 模型统计 token 与估算费用。查看历史账期时，KPI 趋势随账期切换；按费用查看模型排行时，顺序、占比和条宽均使用费用。支持悬停、键盘聚焦或触摸历史柱查看精确读数。 [截图](images/usage-model-cost.png) |
 | [Colab 状态](../plugins/colab-status) | 0.2.0 | 左下角显示剩余 CU 和活动机器数。详情中可对照账号色标看余额分布，并查看近期 CU/h 变化。 |
 | 主机监控 | 0.2.0 | 上传与下载按同一刻度上下对照，显示可比的实际速率。修复较慢刷新间隔导致速率或 CPU 用量误报为零的问题。 [截图](images/network-traffic.png) |

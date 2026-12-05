@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import contribute from "../plugins/antigravity-accounts/index.server";
@@ -12,8 +12,11 @@ test("the first provider open binds implicit AGY children, aliases and grandchil
   const home = await mkdtemp(join(tmpdir(), "paseo-inheritance-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const previous = process.env.PASEO_HOME;
+  const previousGemini = process.env.GEMINI_DIR;
   process.env.PASEO_HOME = home;
+  process.env.GEMINI_DIR = join(home, "fixture-gemini");
   t.after(() => { if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous; });
+  t.after(() => { if (previousGemini === undefined) delete process.env.GEMINI_DIR; else process.env.GEMINI_DIR = previousGemini; });
   const { data, gemini } = paths(home, join(home, "fixture-gemini"));
   const profiles = new Profiles(data, gemini);
   const accounts = new AccountStore(profiles);
@@ -22,6 +25,13 @@ test("the first provider open binds implicit AGY children, aliases and grandchil
   const tokenDir = join(profiles.home(second), ".gemini", "antigravity-cli");
   await mkdir(tokenDir, { recursive: true, mode: 0o700 });
   await writeFile(join(tokenDir, "token.json"), "test-only", { mode: 0o600 });
+  const settingsFile = join(tokenDir, "settings.json");
+  const nativeSettings = JSON.stringify({ other: true, orchestrator: { planner: "native-planner", executor: "native-executor" } });
+  await writeFile(settingsFile, nativeSettings, { mode: 0o600 });
+  // Old Kit overrides must no longer overwrite settings managed by AGY.
+  await writeFile(join(tokenDir, "..", "..", "..", "orchestrator.json"), JSON.stringify({
+    choice: { planner: "old-kit-planner", executor: null },
+  }), { mode: 0o600 });
   await writeFile(join(home, "config.json"), JSON.stringify({ agents: { providers: {
     "research-carbon": { extends: "antigravity/gemini-4-carbon" },
     "agy-acp": { extends: "acp", command: ["/opt/bin/agy", "acp"] },
@@ -79,4 +89,5 @@ test("the first provider open binds implicit AGY children, aliases and grandchil
   assert.deepEqual(other.agent.metadata, {});
   assert.equal((await open("other-parent", other.agent)).profile, undefined);
   assert.equal(await profiles.manages("loop-a"), false);
+  assert.equal(await readFile(settingsFile, "utf8"), nativeSettings);
 });

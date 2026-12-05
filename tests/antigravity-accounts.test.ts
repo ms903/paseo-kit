@@ -6,7 +6,6 @@ import { test } from "node:test";
 import { AccountStore, sessionChoice } from "../plugins/antigravity-accounts/server/accounts";
 import { LoginSessions } from "../plugins/antigravity-accounts/server/login";
 import { LiveQuota } from "../plugins/antigravity-accounts/server/live-quota";
-import { Orchestrator } from "../plugins/antigravity-accounts/server/orchestrator";
 import { Profiles } from "../plugins/antigravity-accounts/server/profiles";
 import { quotaSource } from "../plugins/antigravity-accounts/server/quota";
 import { pickAccount } from "../plugins/antigravity-accounts/server/routing";
@@ -83,14 +82,13 @@ test("leaves ACP questions to Paseo and still adapts AGY task lists", () => {
   assert.deepEqual(task?.steps, [{ title: "Done", status: "done" }]);
 });
 
-test("Orchestrator presets pick only installed model variants", async () => {
-  const { selectPreset, supportsVariant } = await import("../plugins/antigravity-accounts/shared/orchestrator");
+test("account routing accepts a model family or its available effort variant", async () => {
+  const { supportsVariant } = await import("../plugins/antigravity-accounts/shared/models");
   const models = ["gemini-4-neon-xhigh", "gemini-4-hydrogen-medium", "gemini-4-carbon-high"];
-  assert.deepEqual(selectPreset(models, "quality"), { planner: "gemini-4-neon-xhigh", executor: null });
-  assert.deepEqual(selectPreset(models, "balanced"), { planner: "gemini-4-carbon-high", executor: "gemini-4-hydrogen-medium" });
-  assert.equal(selectPreset(["unrelated"], "quality"), null);
   assert.equal(supportsVariant(models, "antigravity/gemini-4-hydrogen"), true);
+  assert.equal(supportsVariant(models, "gemini-4-carbon-high"), true);
   assert.equal(supportsVariant(models, "gemini-4-hydrogen-high"), false);
+  assert.equal(supportsVariant(models, "unrelated"), false);
 });
 
 const loginFixture = String.raw`
@@ -274,29 +272,6 @@ test("routes only to an eligible account with room in the requested model pool",
   assert.equal(pickAccount(entries, "gemini-4-neon", defaultRouting, undefined, 0.2, now + 6 * 60_000), undefined);
 });
 
-test("profile Orchestrator inherits global choices, keeps an override, and can inherit again", async () => {
-  const root = await mkdtemp(join(tmpdir(), "paseo-agy-orchestrator-"));
-  const id = "a01234567";
-  const profiles = new Profiles(root, join(root, "global-gemini"));
-  const controls = new Orchestrator(profiles);
-  try {
-    const file = join(profiles.home(id), ".gemini", "antigravity-cli", "settings.json");
-    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-    await writeFile(file, JSON.stringify({ other: true }), { mode: 0o600 });
-    await controls.edit(SYSTEM, { planner: "gemini-4-neon-xhigh" });
-    await controls.apply(id);
-    assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { other: true, orchestrator: { planner: "gemini-4-neon-xhigh" } });
-    await controls.edit(id, { planner: "gemini-4-carbon-high" });
-    await controls.edit(SYSTEM, { planner: "gemini-4-hydrogen-medium" });
-    await controls.apply(id);
-    assert.equal((await controls.read(id)).planner, "gemini-4-carbon-high");
-    await controls.edit(id, {}, true);
-    assert.equal((await controls.read(id)).planner, "gemini-4-hydrogen-medium");
-  } finally {
-    controls.stop();
-    await rm(root, { recursive: true, force: true });
-  }
-});
 test("a slow AGY account keeps its dated quota while another updates, and a late tier cannot hold up Usage", async () => {
   const root = await mkdtemp(join(tmpdir(), "kit-quota-timing-"));
   const slow = "a01234567", fast = "a12345678";

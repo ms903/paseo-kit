@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import { account, type Quota } from "../shared/accounts";
-import { supportsVariant } from "../shared/orchestrator";
+import { supportsVariant } from "../shared/models";
 import { quotaPool, type cooldown, type FailureReason, type Pool, type RoutingSettings } from "../shared/routing";
 
 type Candidate = z.infer<typeof account>;
