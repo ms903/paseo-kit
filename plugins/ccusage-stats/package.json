@@ -1,7 +1,7 @@
 {
   "name": "ccusage-stats",
   "private": true,
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Token usage and estimated cost of your coding agents, powered by ccusage",
   "license": "Apache-2.0",
   "repository": {
@@ -11,11 +11,10 @@
   },
   "files": [
     "paseo-plugin.json",
+    "README.md",
     "OVERVIEW.md",
-    "index.client.ts",
     "index.client.tsx",
     "index.server.ts",
-    "index.server.tsx",
     "client/",
     "server/",
     "shared/",

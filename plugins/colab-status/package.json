@@ -1,7 +1,7 @@
 {
   "name": "colab-status",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Colab compute units and active runtimes for the selected Paseo daemon.",
   "license": "Apache-2.0",
   "repository": {

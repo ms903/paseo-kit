@@ -2,7 +2,7 @@
 
 [中文](README.md) · [Maintainer guide (Chinese)](docs/maintenance.md) · [Changelog](CHANGELOG.md)
 
-ms903 maintains this collection against **Paseo 0.18.1**. Plugins installed through the Kit registry follow their individual published releases. [Host release](https://github.com/getpaseo/paseo/releases/tag/v0.18.1)
+ms903 maintains this collection with **Paseo 0.18.1** as the general minimum baseline and tests the active plugin suite on **Paseo 0.19.1** (native AGY questions require 0.18.2+; the optional host patch `scripts/agy-native-subagents.mjs` only targets hash-pinned Paseo **0.18.1** and **0.18.2**, see [details](docs/agy-native-subagents.md)). Plugins installed through the Kit registry follow their individual published releases. [Host release](https://github.com/getpaseo/paseo/releases/tag/v0.19.1)
 
 | Plugin | Purpose |
 | --- | --- |
@@ -12,8 +12,8 @@ ms903 maintains this collection against **Paseo 0.18.1**. Plugins installed thro
 | [paseo-latex-companion](plugins/paseo-latex-companion) | Render inline, display and table formulas on web and desktop alongside official Better Paseo with its Markdown renderer enabled. |
 | [host-monitor](plugins/host-monitor) | Read CPU, memory, disk, network and available GPU metrics for the selected host. |
 | [Colab Status](plugins/colab-status) | See remaining compute units and active Colab runtimes in the sidebar footer. Open it for balances, hourly usage and runtimes by account. Requires an authorized colab-ctl installation on the Ubuntu daemon. |
-| [ccusage-stats](plugins/ccusage-stats) | Filter token and cost trends, an activity calendar and model breakdowns by agent source. See time to first token, agent activity and same-model performance over 14 days in each session. Installation runs npm on the daemon host. |
-| [Antigravity Workbench](plugins/antigravity-accounts) | Accounts, live quotas, routing, tasks, Orchestrator, artifact previews and attachments on an Ubuntu daemon. |
+| [ccusage-stats](plugins/ccusage-stats) | Filter token and cost trends, an activity calendar and model breakdowns by agent source. See time to first token, agent activity and 14-day same-model performance in each session, plus native request records and cache anomalies for Antigravity, Codex and Grok. Installation runs npm on the daemon host. |
+| [Antigravity Workbench](plugins/antigravity-accounts) | Accounts, live quotas, routing, tasks, artifact previews and attachments on an Ubuntu daemon. |
 
 Workspace Sessions retains the `heartbeat-status` install ID. Workbench retains `antigravity-accounts`. After upgrading, disable the standalone `tab-recovery` and `antigravity-artifacts` to hand over their panels. [Migration](docs/plugin-registry.md#两个合并插件的交接)
 
@@ -52,7 +52,7 @@ Open **Settings → the host → Plugins** and choose an installed plugin. Its h
 | Plugin | Settings |
 | --- | --- |
 | Workspace Sessions | Choose a density preset, project and row gaps, typography, title wrapping, sorting, visible metadata and recovery history. |
-| Antigravity Workbench | Configure accounts, quota routing, orchestration and session artifacts. |
+| Antigravity Workbench | Configure accounts, quota routing and session artifacts. |
 | Token Usage | Show session speed, choose the composer reading (first-token latency, live output, average decode or whole turn), and set the live window. Defaults to on, live, 5 seconds. |
 | Download file | Enable the Ctrl+S / Cmd+S download shortcut. The command center action is always available. |
 | Colab Status | Refresh every 1, 2 or 5 minutes. Optionally show CU per hour in the sidebar. Defaults to 1 minute with the rate in the detail panel. |

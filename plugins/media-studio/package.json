@@ -1,7 +1,7 @@
 {
   "name": "media-studio",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Review the images, video and audio your agents make: inline cards in the chat, a player with a filmstrip and waveform timeline, and uploads and downloads of large files",
   "license": "Apache-2.0",
   "repository": {
@@ -11,16 +11,13 @@
   },
   "files": [
     "paseo-plugin.json",
+    "README.md",
     "OVERVIEW.md",
-    "OVERVIEW.*.md",
-    "index.client.ts",
     "index.client.tsx",
     "index.server.ts",
-    "index.server.tsx",
     "client/",
     "server/",
-    "shared/",
-    "assets/"
+    "shared/"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit"

@@ -1,8 +1,14 @@
 {
   "id": "tab-recovery",
   "name": "Closed agents",
-  "description": "Reopen agent tabs that were closed, and so archived, by accident",
+  "description": "Legacy compatibility plugin merged into Workspace Sessions (heartbeat-status). Retained only for existing installations; use heartbeat-status for new installs.",
   "requirements": {
     "paseo": ">=0.11.1"
+  },
+  "translations": {
+    "zh-CN": {
+      "name": "已关闭的会话（兼容旧版）",
+      "description": "功能已并入「会话管理」（heartbeat-status），本目录仅作存量安装升级兼容保留，新安装请改用 heartbeat-status。"
+    }
   }
 }
