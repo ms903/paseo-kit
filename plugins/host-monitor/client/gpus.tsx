@@ -28,10 +28,13 @@ function SingleGpu({ theme, gpu }: { theme: PluginTheme; gpu: GpuUsage }) {
         <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
           <Text style={muted}>{t("vram")}</Text>
           <Text style={value}>
-            {gpu.vramUsedBytes !== null ? formatBytes(gpu.vramUsedBytes) : null}
-            {gpu.vramUsedBytes !== null && gpu.vramTotalBytes !== null ? " / " : null}
-            {gpu.vramTotalBytes !== null ? formatBytes(gpu.vramTotalBytes) : null}
-            {gpu.vramUsedBytes === null ? " total" : gpu.vramTotalBytes === null ? " used" : null}
+            {gpu.vramUsedBytes !== null && gpu.vramTotalBytes !== null
+              ? `${formatBytes(gpu.vramUsedBytes)} / ${formatBytes(gpu.vramTotalBytes)}`
+              : gpu.vramTotalBytes !== null
+                ? t("vramTotal", { value: formatBytes(gpu.vramTotalBytes) })
+                : gpu.vramUsedBytes !== null
+                  ? t("vramUsed", { value: formatBytes(gpu.vramUsedBytes) })
+                  : null}
           </Text>
         </View>
       ) : null}

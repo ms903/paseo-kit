@@ -163,13 +163,18 @@ function SectionTitle({ theme, label, count, action }: { theme: PluginTheme; lab
 }
 
 /** The notes as a plain list with timecodes, newest last, for a client, a colleague or another agent. */
-export function notesAsText(info: MediaInfo, notes: readonly ReviewNote[], heading: string): string {
+export function notesAsText(
+  info: MediaInfo,
+  notes: readonly ReviewNote[],
+  heading: string,
+  staleSuffix = " (earlier version)",
+): string {
   const tc = (value: number) => formatTimecode(value, info.fps);
   const lines = [...notes]
     .sort((a, b) => (a.inPoint ?? a.time) - (b.inPoint ?? b.time))
     .map((note) => {
       const when = note.inPoint !== null ? `${tc(note.inPoint)} - ${tc(note.outPoint ?? info.duration ?? note.inPoint)}` : tc(note.time);
-      const stale = note.fileModifiedAt !== info.modifiedAt ? " (earlier version)" : "";
+      const stale = note.fileModifiedAt !== info.modifiedAt ? staleSuffix : "";
       return `${when}${stale}  ${note.text}`;
     });
   return [`${info.name} — ${heading} (${notes.length})`, ...lines].join("\n");
@@ -183,7 +188,7 @@ function DetailsTable({ theme, info, workspaceRoot }: { theme: PluginTheme; info
     [t("details.framerate"), formatFps(info.fps) || "-"],
     [t("details.duration"), info.duration ? formatTimecode(info.duration, info.fps) : "-"],
     [t("details.video"), info.videoCodec?.toUpperCase() ?? "-"],
-    [t("details.audio"), info.audioCodec ? `${info.audioCodec.toUpperCase()}${info.sampleRate ? ` · ${Math.round(info.sampleRate / 100) / 10} kHz` : ""}${info.channels ? ` · ${info.channels} ch` : ""}` : "-"],
+    [t("details.audio"), info.audioCodec ? `${info.audioCodec.toUpperCase()}${info.sampleRate ? ` · ${Math.round(info.sampleRate / 100) / 10} kHz` : ""}${info.channels ? ` · ${t("details.channels", { count: info.channels })}` : ""}` : "-"],
     [t("details.bitrate"), info.bitRate ? `${(info.bitRate / 1_000_000).toFixed(1)} Mbps` : "-"],
     [t("details.size"), formatBytes(info.size)],
     [t("details.path"), relativeTo(workspaceRoot, info.path)],
@@ -773,7 +778,9 @@ function Player({ theme, compact, info, workspaceId, workspaceRoot, agentId, var
           backgroundColor: pressed ? colors.surface2 : "transparent",
         })}
       >
-        <Text style={{ color: value !== null ? colors.accent : colors.foregroundMuted, fontSize: 11, fontWeight: "700" }}>{kind === "in" ? "IN" : "OUT"}</Text>
+        <Text style={{ color: value !== null ? colors.accent : colors.foregroundMuted, fontSize: 11, fontWeight: "700", textTransform: "uppercase" }}>
+          {kind === "in" ? t("viewer.markIn") : t("viewer.markOut")}
+        </Text>
         {value !== null && !inline ? (
           <Text style={{ color: colors.foreground, fontSize: 12, fontVariant: ["tabular-nums"] }}>{formatTimecodeShort(value, fps, info.duration)}</Text>
         ) : null}
@@ -1004,7 +1011,7 @@ function Player({ theme, compact, info, workspaceId, workspaceRoot, agentId, var
                   icon="ClipboardCopy"
                   size="sm"
                   label={t("notes.copyAll")}
-                  onPress={() => void copyText(notesAsText(info, notes.data ?? [], t("notes.title"))).then(() => toast.show(t("notes.copiedAll"), { variant: "success", durationMs: 1400 }))}
+                  onPress={() => void copyText(notesAsText(info, notes.data ?? [], t("notes.title"), t("notes.staleSuffix"))).then(() => toast.show(t("notes.copiedAll"), { variant: "success", durationMs: 1400 }))}
                 />
               ) : null
             }
@@ -1031,7 +1038,7 @@ function Player({ theme, compact, info, workspaceId, workspaceRoot, agentId, var
                   icon="ClipboardCopy"
                   size="sm"
                   label={t("notes.copyAll")}
-                  onPress={() => void copyText(notesAsText(info, notes.data ?? [], t("notes.title"))).then(() => toast.show(t("notes.copiedAll"), { variant: "success", durationMs: 1400 }))}
+                  onPress={() => void copyText(notesAsText(info, notes.data ?? [], t("notes.title"), t("notes.staleSuffix"))).then(() => toast.show(t("notes.copiedAll"), { variant: "success", durationMs: 1400 }))}
                 />
               ) : null
             }

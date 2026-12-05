@@ -22,6 +22,9 @@ export interface DownloadRecord {
 export interface Notice {
   message: string;
   variant: "info" | "success" | "error";
+  code?: "alreadyRunning" | "downloading" | "downloaded" | "failed";
+  name?: string;
+  error?: string;
 }
 
 // History lives in this page's memory only: a reload starts it over.
@@ -76,7 +79,10 @@ export const NOT_A_FILE = "The current tab is not a file. Open a file preview fi
 
 /** Downloads the given file tab path in chunks and records it in the history. */
 export async function downloadFile(rpc: Rpc, workspaceId: string, path: string): Promise<void> {
-  if (cancellations.size >= 2) { notify({ message: "Two downloads are already running", variant: "info" }); return; }
+  if (cancellations.size >= 2) {
+    notify({ message: "Two downloads are already running", variant: "info", code: "alreadyRunning" });
+    return;
+  }
   const id = String(nextId++);
   const state = { canceled: false };
   cancellations.set(id, state);
@@ -85,7 +91,7 @@ export async function downloadFile(rpc: Rpc, workspaceId: string, path: string):
     { id, path, name, workspaceId, startedAt: Date.now(), completedAt: null, status: "downloading", received: 0, total: 0, error: null },
     ...records,
   ]);
-  notify({ message: `Downloading ${name}`, variant: "info" });
+  notify({ message: `Downloading ${name}`, variant: "info", code: "downloading", name });
   let transferId: string | null = null;
   let sink: SaveSink | null = null;
   try {
@@ -111,7 +117,7 @@ export async function downloadFile(rpc: Rpc, workspaceId: string, path: string):
     await sink.close();
     sink = null;
     updateRecord(id, { status: "done", received: transfer.size, completedAt: Date.now() });
-    notify({ message: `Downloaded ${name}`, variant: "success" });
+    notify({ message: `Downloaded ${name}`, variant: "success", code: "downloaded", name });
   } catch (error) {
     await sink?.abort().catch(() => undefined);
     if (state.canceled || (error as { name?: string }).name === "AbortError") {
@@ -120,7 +126,7 @@ export async function downloadFile(rpc: Rpc, workspaceId: string, path: string):
     }
     const message = error instanceof Error ? error.message : String(error);
     updateRecord(id, { status: "failed", error: message });
-    notify({ message: `Could not download ${name}: ${message}`, variant: "error" });
+    notify({ message: `Could not download ${name}: ${message}`, variant: "error", code: "failed", name, error: message });
   } finally {
     cancellations.delete(id);
     if (transferId) void rpc(closeRpc, { transferId }).catch(() => undefined);

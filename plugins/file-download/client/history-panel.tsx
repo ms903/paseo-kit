@@ -13,7 +13,7 @@ import {
 } from "./downloads";
 import { formatAgo, formatBytes, formatPercent } from "./format";
 import { isWeb } from "./web";
-import { useDownloadLabels } from "./messages";
+import { localizeDownloadError, useDownloadLabels } from "./messages";
 
 type Rpc = PluginClientContext["rpc"];
 
@@ -98,7 +98,7 @@ function RecordRow({
         ? `${formatBytes(record.received)} / ${formatBytes(record.total)} · ${formatPercent(record.received, record.total)}`
         : t("preparing")
       : record.status === "failed"
-        ? [t("failed"), record.error].filter(Boolean).join(" · ")
+        ? [t("failed"), localizeDownloadError(record.error, t)].filter(Boolean).join(" · ")
         : record.status === "canceled" ? t("canceled") : [t("done"), formatBytes(record.total), record.completedAt != null && formatAgo(record.completedAt, Date.now(), locale)].filter(Boolean).join(" · ");
   return (
     <View

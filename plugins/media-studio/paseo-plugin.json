@@ -4,5 +4,11 @@
   "description": "Review the images, video and audio your agents make: inline cards in the chat, a player with a filmstrip and waveform timeline, and uploads and downloads of large files",
   "requirements": {
     "paseo": ">=0.15.3"
+  },
+  "translations": {
+    "zh-CN": {
+      "name": "媒体工作台",
+      "description": "审阅 Agent 生成的图片、视频与音频：对话内嵌预览卡片、带胶片条与波形时间轴的播放器，以及大文件断点上传下载。"
+    }
   }
 }

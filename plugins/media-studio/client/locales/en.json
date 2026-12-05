@@ -186,6 +186,7 @@
     "discard": "Discard the upload and the part already sent",
     "progress": "{{done}} of {{total}} · {{dir}} · {{when}}",
     "wrongFile": "That is not {{name}} ({{size}}). Pick the same file to resume.",
+    "sameFile": "Pick the same file: {{name}}",
     "discarded": "Upload discarded"
   },
   "shortcuts": {
@@ -210,6 +211,7 @@
     "title": "Notes",
     "empty": "Notes you send to agents show up here and on the timeline.",
     "stale": "Earlier version",
+    "staleSuffix": " (earlier version)",
     "delete": "Delete note",
     "withFrame": "frame attached",
     "copyAll": "Copy all notes with timecodes",
@@ -225,6 +227,7 @@
     "duration": "Duration",
     "video": "Video",
     "audio": "Audio",
+    "channels": "{{count}} ch",
     "bitrate": "Bitrate",
     "size": "Size",
     "path": "Path",

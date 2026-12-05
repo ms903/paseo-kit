@@ -3,6 +3,27 @@
 import { createElement } from "react";
 import { Platform } from "react-native";
 
+// client/messages.ts
+import { defineTranslations, useTranslation } from "@getpaseo/plugin/client";
+var en = {
+  title: "Formula display",
+  preview: "Formula preview",
+  tablePreview: "Table formula preview",
+  tableCell: "Table cell",
+  size: "Formula size",
+  tables: "Typeset formulas in tables"
+};
+var zh = {
+  title: "\u516C\u5F0F\u663E\u793A",
+  preview: "\u516C\u5F0F\u9884\u89C8",
+  tablePreview: "\u8868\u683C\u516C\u5F0F\u9884\u89C8",
+  tableCell: "\u8868\u683C\u5355\u5143\u683C",
+  size: "\u516C\u5F0F\u5B57\u53F7",
+  tables: "\u6392\u7248\u8868\u683C\u4E2D\u7684\u516C\u5F0F"
+};
+var messages = typeof defineTranslations === "function" ? defineTranslations({ resources: { en, "zh-CN": zh } }) : null;
+var useFormulaLabels = messages && typeof useTranslation === "function" ? () => useTranslation(messages) : () => ({ t: (key) => en[key] });
+
 // client/preferences-screen.tsx
 import { SettingsCard, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useSyncExternalStore } from "react";
@@ -13,12 +34,13 @@ var scales = ["100", "110", "125", "150"];
 
 // client/preferences-screen.tsx
 import { jsx, jsxs } from "react/jsx-runtime";
-function FormulaSettings({ companion, chinese, theme }) {
+function FormulaSettings({ companion, theme }) {
+  const { t } = useFormulaLabels();
   const values = useSyncExternalStore(companion.subscribe, companion.read, companion.read);
   const sample = useRef(null);
   const cell = useRef(null);
   const { colors } = theme;
-  const size = chinese ? "\u516C\u5F0F\u5B57\u53F7" : "Formula size";
+  const size = t("size");
   useEffect(() => {
     const element = sample.current;
     if (element?.replaceChildren) companion.preview(element, "display");
@@ -26,22 +48,22 @@ function FormulaSettings({ companion, chinese, theme }) {
   useEffect(() => {
     if (cell.current) companion.preview(cell.current, "table");
   }, [companion, values.scale, values.tables]);
-  return /* @__PURE__ */ jsx(SettingsSection, { title: chinese ? "\u516C\u5F0F\u663E\u793A" : "Formula display", children: /* @__PURE__ */ jsxs(SettingsCard, { children: [
+  return /* @__PURE__ */ jsx(SettingsSection, { title: t("title"), children: /* @__PURE__ */ jsxs(SettingsCard, { children: [
     /* @__PURE__ */ jsxs(View, { style: { padding: 14, gap: 12 }, children: [
-      /* @__PURE__ */ jsxs(View, { accessibilityLabel: chinese ? "\u516C\u5F0F\u9884\u89C8" : "Formula preview", style: {
+      /* @__PURE__ */ jsxs(View, { accessibilityLabel: t("preview"), style: {
         justifyContent: "center",
         backgroundColor: colors.surface2,
         borderRadius: 8,
         paddingHorizontal: 10
       }, children: [
         /* @__PURE__ */ jsx(View, { ref: sample, style: { color: colors.foreground, minHeight: 72, justifyContent: "center" } }),
-        /* @__PURE__ */ jsx("table", { "aria-label": chinese ? "\u8868\u683C\u516C\u5F0F\u9884\u89C8" : "Table formula preview", style: {
+        /* @__PURE__ */ jsx("table", { "aria-label": t("tablePreview"), style: {
           width: "100%",
           borderCollapse: "collapse",
           color: colors.foreground,
           borderTop: "1px solid " + colors.border
         }, children: /* @__PURE__ */ jsx("tbody", { children: /* @__PURE__ */ jsxs("tr", { children: [
-          /* @__PURE__ */ jsx("th", { scope: "row", style: { color: colors.foregroundMuted, textAlign: "left", fontSize: 12, fontWeight: 500, paddingBlock: 6 }, children: chinese ? "\u8868\u683C\u5355\u5143\u683C" : "Table cell" }),
+          /* @__PURE__ */ jsx("th", { scope: "row", style: { color: colors.foregroundMuted, textAlign: "left", fontSize: 12, fontWeight: 500, paddingBlock: 6 }, children: t("tableCell") }),
           /* @__PURE__ */ jsx("td", { ref: cell, style: { textAlign: "right", paddingBlock: 6, overflowWrap: "anywhere" } })
         ] }) }) })
       ] }),
@@ -80,7 +102,7 @@ function FormulaSettings({ companion, chinese, theme }) {
     /* @__PURE__ */ jsx(
       SettingsSwitch,
       {
-        label: chinese ? "\u6392\u7248\u8868\u683C\u4E2D\u7684\u516C\u5F0F" : "Typeset formulas in tables",
+        label: t("tables"),
         value: values.tables,
         onValueChange: (tables) => companion.update({ tables })
       }
@@ -93,14 +115,13 @@ function contribute(client) {
   if (Platform.OS !== "web" || typeof document === "undefined") return () => {
   };
   const companion = startWebCompanion(document);
-  const isChinese = () => client.i18n?.locale?.startsWith("zh") ?? false;
   let unregister;
   try {
     unregister = client.addSettingsScreen({
       id: "formulas",
       icon: "Sigma",
-      title: isChinese() ? "\u516C\u5F0F\u663E\u793A" : "Formula display",
-      Component: ({ theme }) => createElement(FormulaSettings, { companion, chinese: isChinese(), theme })
+      title: messages ? messages.message("title") : "Formula display",
+      Component: ({ theme }) => createElement(FormulaSettings, { companion, theme })
     });
   } catch (error) {
     companion.stop();

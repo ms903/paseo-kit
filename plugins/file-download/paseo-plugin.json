@@ -4,5 +4,11 @@
   "description": "Download the file you are previewing with Cmd+S or Ctrl+S, including files outside the workspace",
   "requirements": {
     "paseo": ">=0.11.1"
+  },
+  "translations": {
+    "zh-CN": {
+      "name": "文件下载",
+      "description": "使用 Cmd+S 或 Ctrl+S 下载当前预览的文件，支持工作区外的文件。"
+    }
   }
 }

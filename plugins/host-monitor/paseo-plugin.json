@@ -7,5 +7,11 @@
   ],
   "requirements": {
     "paseo": ">=0.11.1"
+  },
+  "translations": {
+    "zh-CN": {
+      "name": "主机监控",
+      "description": "在侧栏底部实时查看 daemon 主机的 CPU、内存、GPU、磁盘和网络使用情况。"
+    }
   }
 }

@@ -15,7 +15,7 @@ import {
 import { defaults, footerMetrics, settingsDefinition, type MetricKey, type MonitorSettings } from "../shared/settings";
 import type { GpuUsage, hostStatsRpc } from "../shared/stats";
 import { formatBytes, formatCompactRate, formatPercent, formatRate, formatUptime, gpuActivityRatio, gpuSummary } from "./format";
-import { useLabels } from "./messages";
+import { useLabels, type Translate } from "./messages";
 import { GpuSection } from "./gpus";
 import { NetworkSection } from "./network";
 import {
@@ -234,25 +234,33 @@ function triggerStyle(theme: PluginTheme) {
   });
 }
 
-function describe(hostLabel: string, stats: HostStats, gpuText: string, settings: MonitorSettings): string {
+const pressureKeys = {
+  normal: "pressureNormal",
+  warning: "pressureWarning",
+  critical: "pressureCritical",
+} as const satisfies Record<Severity, "pressureNormal" | "pressureWarning" | "pressureCritical">;
+
+function describe(t: Translate, hostLabel: string, stats: HostStats, gpuText: string, settings: MonitorSettings): string {
   const { current, memory, network, disks } = stats;
   const parts: string[] = [];
-  if (settings.cpu) parts.push(`CPU ${formatPercent(current.cpuPercent)}`);
-  if (settings.memory) parts.push(`memory ${formatPercent(memoryPercent(memory))}`);
-  if (settings.memory && memory.pressure) parts.push(`memory pressure ${memory.pressure}`);
-  if (settings.gpu && gpuText) parts.push(`GPU ${gpuText}`);
+  if (settings.cpu) parts.push(t("cpuSummary", { value: formatPercent(current.cpuPercent) }));
+  if (settings.memory) parts.push(t("memorySummary", { value: formatPercent(memoryPercent(memory)) }));
+  if (settings.memory && memory.pressure) {
+    parts.push(t("memoryPressureSummary", { value: t(pressureKeys[memory.pressure]) }));
+  }
+  if (settings.gpu && gpuText) parts.push(t("gpuSummaryLabel", { value: gpuText }));
   if (settings.disk && disks.length > 0) {
     const disk = sumDisks(disks);
-    parts.push(`disk ${formatPercent(disk.percent)}, ${formatBytes(disk.availableBytes)} available`);
+    parts.push(t("diskSummary", { percent: formatPercent(disk.percent), available: formatBytes(disk.availableBytes) }));
   }
   if (settings.network && network) {
-    if (current.networkRateAvailable === false) parts.push("network rate unavailable");
+    if (current.networkRateAvailable === false) parts.push(t("networkUnavailable"));
     else parts.push(
-      `download ${formatRate(current.rxBytesPerSec)}`,
-      `upload ${formatRate(current.txBytesPerSec)}`,
+      t("downloadSummary", { value: formatRate(current.rxBytesPerSec) }),
+      t("uploadSummary", { value: formatRate(current.txBytesPerSec) }),
     );
   }
-  return `${hostLabel} host status, ${parts.join(", ")}`;
+  return t("hostStatusSummary", { host: hostLabel, parts: parts.join(t("listSeparator")) });
 }
 
 function layoutWidth(event: LayoutChangeEvent): number {
@@ -292,7 +300,7 @@ export function HostStatusItem({ theme, host, openPopover }: PluginSidebarItemPr
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={describe(host.label, data, gpuText, settings)}
+      accessibilityLabel={describe(t, host.label, data, gpuText, settings)}
       onPress={() => openPopover(HostPopover)}
       style={triggerStyle(theme)}
     >
@@ -359,10 +367,10 @@ function ResourceTrend({ theme, icon, title, percent, detail, severity, values }
 }
 
 /** macOS also reports reclaimable files and pressure. */
-function memoryDetail(memory: HostStats["memory"]): string {
+function memoryDetail(t: Translate, memory: HostStats["memory"]): string {
   const parts = [`${formatBytes(memory.usedBytes)} / ${formatBytes(memory.totalBytes)}`];
-  if (memory.cachedBytes !== null) parts.push(`Cached files ${formatBytes(memory.cachedBytes)}`);
-  if (memory.pressure !== null) parts.push(`Pressure ${memory.pressure}`);
+  if (memory.cachedBytes !== null) parts.push(t("cachedFiles", { value: formatBytes(memory.cachedBytes) }));
+  if (memory.pressure !== null) parts.push(t("pressure", { value: t(pressureKeys[memory.pressure]) }));
   return parts.join(" · ");
 }
 
@@ -374,6 +382,7 @@ function StorageUsage({ theme, percent, total, used, available, mount }: {
   available: number;
   mount?: string;
 }) {
+  const { t } = useLabels();
   const severity = percentSeverity(percent);
   const color = severity === "normal" ? theme.colors.foregroundMuted : severityColor(theme, severity);
   return (
@@ -383,9 +392,11 @@ function StorageUsage({ theme, percent, total, used, available, mount }: {
           flex: 1, minWidth: 0, fontSize: mount === undefined ? 18 : 12,
           fontWeight: "600", color: theme.colors.foreground,
         }} numberOfLines={mount === undefined ? undefined : 2} ellipsizeMode="tail">
-          {mount ?? `${formatBytes(available)} available`}
+          {mount ?? t("available", { value: formatBytes(available) })}
         </Text>
-        <Text style={[reading, { color, fontSize: 11, minWidth: 65, textAlign: "right" }]}>{formatPercent(percent)} used</Text>
+        <Text style={[reading, { color, fontSize: 11, minWidth: 65, textAlign: "right", flexShrink: 0 }]}>
+          {t("used", { value: formatPercent(percent) })}
+        </Text>
       </View>
       <Meter theme={theme} percent={percent} height={mount === undefined ? 6 : 4} />
       <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", columnGap: 8, rowGap: 3 }}>
@@ -394,7 +405,7 @@ function StorageUsage({ theme, percent, total, used, available, mount }: {
         </Text>
         {mount !== undefined ? (
           <Text style={{ color: theme.colors.foreground, fontSize: 11 }}>
-            {formatBytes(available)} available
+            {t("available", { value: formatBytes(available) })}
           </Text>
         ) : null}
       </View>
@@ -403,13 +414,14 @@ function StorageUsage({ theme, percent, total, used, available, mount }: {
 }
 
 function DiskSection({ theme, disks }: { theme: PluginTheme; disks: HostStats["disks"] }) {
+  const { t } = useLabels();
   const total = sumDisks(disks);
   return (
-    <MonitorCard theme={theme} icon="HardDrive" title="Storage">
+    <MonitorCard theme={theme} icon="HardDrive" title={t("storage")}>
       <StorageUsage theme={theme} percent={total.percent} used={total.usedBytes}
         total={total.totalBytes} available={total.availableBytes} />
       {disks.some((disk) => disk.fsType === "apfs") ? (
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>APFS container: all volumes sharing it</Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{t("apfsHint")}</Text>
       ) : null}
       {disks.length > 1 ? disks.map((disk) => (
         <View key={disk.mount} style={{ borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: 8 }}>
@@ -422,15 +434,17 @@ function DiskSection({ theme, disks }: { theme: PluginTheme; disks: HostStats["d
 }
 
 function HostMetrics({ theme, data, gpus }: { theme: PluginTheme; data: HostStats; gpus?: GpuUsage[] }) {
+  const { t } = useLabels();
   const { current, history, memory, network, disks } = data;
+  const coresDetail = data.cpuCount === 1 ? t("oneCore") : t("cores", { value: String(data.cpuCount) });
   return (
     <>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        <ResourceTrend theme={theme} icon="Cpu" title="CPU" percent={current.cpuPercent}
-          detail={`${data.cpuCount} cores`} severity={percentSeverity(current.cpuPercent)}
+        <ResourceTrend theme={theme} icon="Cpu" title={t("cpu")} percent={current.cpuPercent}
+          detail={coresDetail} severity={percentSeverity(current.cpuPercent)}
           values={history.map((sample) => sample.cpuPercent)} />
-        <ResourceTrend theme={theme} icon="MemoryStick" title="Memory" percent={memoryPercent(memory)}
-          detail={memoryDetail(memory)} severity={memorySeverity(memory)}
+        <ResourceTrend theme={theme} icon="MemoryStick" title={t("memory")} percent={memoryPercent(memory)}
+          detail={memoryDetail(t, memory)} severity={memorySeverity(memory)}
           values={history.map((sample) => sample.memoryPercent)} />
       </View>
       <GpuSection theme={theme} gpus={gpus} />
@@ -441,6 +455,7 @@ function HostMetrics({ theme, data, gpus }: { theme: PluginTheme; data: HostStat
 }
 
 function HostDetails({ theme, host, action }: Pick<PluginHostProps, "theme" | "host"> & { action?: ReactNode }) {
+  const { locale, t } = useLabels();
   const preferences = useSettings(settingsDefinition);
   const seconds = preferences.status === "ready" ? preferences.values.refreshSeconds : defaults.refreshSeconds;
   const refreshMs = Number(seconds) * 1000;
@@ -450,16 +465,16 @@ function HostDetails({ theme, host, action }: Pick<PluginHostProps, "theme" | "h
   return (
     <>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-        <View style={{ flex: 1, gap: 2 }}>
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
           <Text accessibilityRole="header" numberOfLines={1}
             style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "600" }}>
             {host.label}
           </Text>
           {data ? (
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT_SIZE - 1 }}>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT_SIZE - 1, fontVariant: ["tabular-nums"] }}>
               {data.hostname !== host.label ? `${data.hostname} · ` : ""}
-              Up {formatUptime(data.uptimeSeconds)} · Load avg{" "}
-              {data.loadAverage.map((n) => n.toFixed(2)).join(" ")}
+              {t("uptime", { value: formatUptime(data.uptimeSeconds, locale) })} ·{" "}
+              {t("loadAvg", { value: data.loadAverage.map((n) => n.toFixed(2)).join(" ") })}
             </Text>
           ) : null}
         </View>
@@ -467,7 +482,7 @@ function HostDetails({ theme, host, action }: Pick<PluginHostProps, "theme" | "h
       </View>
       {data ? <HostMetrics theme={theme} data={data} gpus={gpus} /> : (
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT_SIZE }}>
-          {isError ? "Could not load host metrics." : "Loading…"}
+          {isError ? t("metricsError") : t("loadingMetrics")}
         </Text>
       )}
     </>
@@ -475,6 +490,7 @@ function HostDetails({ theme, host, action }: Pick<PluginHostProps, "theme" | "h
 }
 
 function HostPopover({ theme, layout, host, openScreen, close }: PluginPopoverProps) {
+  const { t } = useLabels();
   return (
     <ScrollView
       style={{ backgroundColor: theme.colors.surface0 }}
@@ -488,18 +504,18 @@ function HostPopover({ theme, layout, host, openScreen, close }: PluginPopoverPr
         action={(
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Open host monitor details"
+            accessibilityLabel={t("openDetails")}
             onPress={() => {
               close();
               openScreen({ screenId: HOST_MONITOR_SCREEN_ID });
             }}
             style={({ pressed }) => ({
-              minHeight: 34, flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8,
+              minHeight: 34, flexShrink: 0, flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8,
               borderWidth: 1, borderColor: theme.colors.border, borderRadius: 7,
               backgroundColor: pressed ? theme.colors.surface2 : theme.colors.surface1,
             })}
           >
-            <Text style={{ color: theme.colors.accent, fontSize: FONT_SIZE }}>Details</Text>
+            <Text numberOfLines={1} style={{ color: theme.colors.accent, fontSize: FONT_SIZE }}>{t("details")}</Text>
             <Icon name="ChevronRight" size={ICON_SIZE} color={theme.colors.accent} />
           </Pressable>
         )}

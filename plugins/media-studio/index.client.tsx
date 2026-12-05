@@ -15,7 +15,9 @@ import { adoptUploads, handOverUploads, uploadFiles } from "./client/transfers";
 import { isWeb, pickFiles } from "./client/web";
 
 export default function contribute(client: PluginClientContext) {
-  setPluginClient(client);
+  setPluginClient(client, (key, options) =>
+    client.i18n ? client.i18n.t(messages, key as never, options as never) : key,
+  );
   const lifetime = new AbortController();
   void adoptUploads(lifetime.signal);
 
