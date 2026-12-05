@@ -5,11 +5,13 @@ import { Pressable, Text, View, type PressableStateCallbackType } from "react-na
 import type { ReportResponse, ScanProgress } from "../shared/usage";
 import { USAGE_REPORT_KEY, useReadUsage } from "./data";
 import { formatScanProgress } from "./format";
+import { useUsageMessages } from "./messages";
 
 export function UsageRefreshStatus({ theme, progress }: {
   theme: PluginTheme;
   progress?: ScanProgress;
 }) {
+  const { t, locale } = useUsageMessages();
   return (
     <View style={{
       alignSelf: "flex-start", maxWidth: "100%", flexDirection: "row", alignItems: "center", gap: 6,
@@ -18,7 +20,7 @@ export function UsageRefreshStatus({ theme, progress }: {
     }}>
       <Icon name="Hourglass" size={12} color={theme.colors.foregroundMuted} />
       <Text style={{ flexShrink: 1, fontSize: 11, color: theme.colors.foreground }}>
-        {progress ? formatScanProgress(progress) : "Reading usage logs…"}
+        {progress ? formatScanProgress(progress, locale) : t("readingUsageLogs")}
       </Text>
     </View>
   );
@@ -32,6 +34,7 @@ export function RefreshUsageButton({ theme, hostId, refreshing, compact = false,
   compact?: boolean;
   iconOnly?: boolean;
 }) {
+  const { t } = useUsageMessages();
   const read = useReadUsage(hostId);
   const client = useQueryClient();
   const toast = useToast();
@@ -48,14 +51,14 @@ export function RefreshUsageButton({ theme, hostId, refreshing, compact = false,
         return report;
       });
     },
-    onError: () => toast.error("Could not refresh usage"),
+    onError: () => toast.error(t("refreshErrorToast")),
   });
   const requesting = useIsMutating({ mutationKey, exact: true }) > 0;
   const busy = refreshing || requesting;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel="Refresh usage"
+      accessibilityLabel={t("refreshUsage")}
       accessibilityState={{ busy, disabled: busy }}
       disabled={busy}
       onPress={() => request.mutate({ hostId, read })}
@@ -68,7 +71,7 @@ export function RefreshUsageButton({ theme, hostId, refreshing, compact = false,
     >
       <Icon name="RefreshCw" size={compact ? 12 : 14} color={theme.colors.foregroundMuted} />
       {!iconOnly ? <Text style={{ fontSize: 12, color: theme.colors.foreground }}>
-        {busy ? "Refreshing…" : compact ? "Refresh" : "Refresh usage"}
+        {busy ? t("refreshing") : compact ? t("refreshShort") : t("refreshUsage")}
       </Text> : null}
     </Pressable>
   );

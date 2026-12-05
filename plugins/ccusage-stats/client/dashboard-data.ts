@@ -1,5 +1,6 @@
-import { addUsage, cacheHitRate, EMPTY_USAGE, type Usage, type UsagePeriod, type UsageReport, type UsageView } from "../shared/usage";
-import { formatCost, formatPercent, formatTokens } from "./format";
+import { addUsage, cacheHitRate, EMPTY_USAGE, isCostPartial, type Usage, type UsagePeriod, type UsageReport, type UsageView } from "../shared/usage";
+import { formatCost, formatPercent, formatTokens, formatUsageCost } from "./format";
+import type { UsageMessageKey } from "./messages";
 
 export type UsageMetric = "tokens" | "cost" | "output" | "cache";
 
@@ -10,10 +11,36 @@ export const METRIC_LABELS: Record<UsageMetric, string> = {
   cache: "Cache hit rate",
 };
 
+export const METRIC_LABEL_KEYS: Record<UsageMetric, UsageMessageKey> = {
+  tokens: "metricTokens",
+  cost: "metricCost",
+  output: "metricOutput",
+  cache: "metricCache",
+};
+
 export function metricValue(usage: Usage, metric: UsageMetric): number | null {
   if (metric === "cache") return cacheHitRate(usage);
   if (metric === "cost") return usage.cost;
   return metric === "output" ? usage.outputTokens : usage.totalTokens;
+}
+
+export function periodMetricValue(period: UsagePeriod, metric: UsageMetric): { value: number | null; partial: boolean } {
+  if (metric !== "cost") {
+    const raw = metricValue(period.usage, metric);
+    return { value: raw !== null && Number.isFinite(raw) ? raw : null, partial: false };
+  }
+  if (period.usage.cost !== null && Number.isFinite(period.usage.cost)) {
+    return { value: period.usage.cost, partial: isCostPartial(period.usage) };
+  }
+  let knownCost = 0;
+  let hasKnown = false;
+  for (const agent of period.agents) {
+    if (agent.usage.cost !== null && Number.isFinite(agent.usage.cost) && agent.usage.cost > 0) {
+      knownCost += agent.usage.cost;
+      hasKnown = true;
+    }
+  }
+  return hasKnown ? { value: knownCost, partial: true } : { value: null, partial: false };
 }
 
 export function formatMetric(value: number | null, metric: UsageMetric): string {
@@ -23,17 +50,30 @@ export function formatMetric(value: number | null, metric: UsageMetric): string 
   return formatTokens(value);
 }
 
-const count = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+export function formatUsageMetric(usage: Usage, metric: UsageMetric): string {
+  if (metric === "cost") return formatUsageCost(usage);
+  return formatMetric(metricValue(usage, metric), metric);
+}
+
 const preciseCost = new Intl.NumberFormat("en-US", {
   style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6,
 });
-const rate = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 2 });
 
-export function formatHistoryReading(value: number | null, metric: UsageMetric): string {
+export function formatHistoryReading(
+  value: number | null,
+  metric: UsageMetric,
+  options?: { partial?: boolean; locale?: string },
+): string {
   if (value === null) return "—";
-  if (metric === "cache") return rate.format(value);
-  if (metric === "cost") return value > 0 && value < 0.000001 ? "<$0.000001" : preciseCost.format(value);
-  return count.format(value) + " tokens";
+  const locale = options?.locale ?? "en-US";
+  if (metric === "cache") {
+    return new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 2 }).format(value);
+  }
+  if (metric === "cost") {
+    const formatted = value > 0 && value < 0.000001 ? "<$0.000001" : preciseCost.format(value);
+    return options?.partial ? `~${formatted}` : formatted;
+  }
+  return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(value) + " tokens";
 }
 
 /** Past-period cards end at the selected bucket. The all-time view uses the latest available buckets. */

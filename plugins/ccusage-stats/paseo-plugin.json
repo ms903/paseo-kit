@@ -2,6 +2,12 @@
   "id": "ccusage-stats",
   "name": "Token usage",
   "description": "Agent token usage, cost, live activity and session performance on your Paseo daemon",
+  "translations": {
+    "zh-CN": {
+      "name": "Token 用量",
+      "description": "查看本机各 Agent 的 Token 用量、估算费用、实时活动与会话性能"
+    }
+  },
   "media": [
     "assets/screenshot.png",
     "assets/details.png",

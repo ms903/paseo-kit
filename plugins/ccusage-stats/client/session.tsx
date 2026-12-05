@@ -2,6 +2,7 @@ import type {
   PluginButtonContentProps,
   PluginButtonRegistration,
   PluginClientContext,
+  PluginText,
 } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/react-native";
 import { useQueryClient } from "@tanstack/react-query";
@@ -10,7 +11,8 @@ import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { PARENT_AGENT_LABEL, sessionUsageRpc, type SessionMatch } from "../shared/usage";
 import type { ReadAgentComposer } from "./composer-focus";
 import { cacheHitRate, useSessionUsage } from "./data";
-import { agentLabel, formatCost, formatPercent, formatTokens, shortSessionId } from "./format";
+import { agentLabel, formatPercent, formatTokens, formatUsageCost, shortSessionId } from "./format";
+import { usageMessages, type UsageMessageKey } from "./messages";
 import { Composition, ModelRows } from "./summary";
 import { cardSurface } from "./tremor/blocks";
 import { SessionSpeed, speedQueryKey } from "./speed";
@@ -51,7 +53,7 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
   const checkedAt = data?.usageCheckedAt ?? (data?.context ? data.checkedAt : undefined);
   const lastActivity = Date.parse(session?.lastActivity ?? "");
   const muted = { fontSize: 12, color: theme.colors.foregroundMuted };
-  const targetLabel = session ? agentLabel(session.agent) + " · " + shortSessionId(session.id) : undefined;
+  const targetLabel = session ? agentLabel(session.agent, locale) + " · " + shortSessionId(session.id) : undefined;
   const busy = refresh.isPending;
   const dense = layout.platform === "web" && !layout.compact;
   const inlineMetric: ViewStyle | undefined = dense
@@ -73,7 +75,7 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
         </View>
         {usage.cost !== null && <View style={[{ gap: 4, alignItems: "flex-end" }, inlineMetric]}>
           <Text style={muted}>{t("costLabel")}</Text>
-          <Text style={{ color: theme.colors.foreground, fontSize: dense ? 16 : 18, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{formatCost(usage.cost)}</Text>
+          <Text style={{ color: theme.colors.foreground, fontSize: dense ? 16 : 18, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{formatUsageCost(usage)}</Text>
         </View>}
       </View>
       {!dense && breakdown}
@@ -130,17 +132,50 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
   );
 }
 
-function pillLabel(match: SessionMatch | undefined) {
+const fallbackPillText: Record<string, string> = {
+  usagePill: "Usage",
+  sessionTokenUsage: "Session token usage",
+  sessionPillTokens: "Session usage · {{tokens}} tokens",
+  sessionPillRecorded: "Session usage · {{tokens}} recorded tokens",
+  sessionPillTokensCost: "Session usage · {{tokens}} tokens · {{cost}}",
+  sessionPillRecordedCost: "Session usage · {{tokens}} recorded tokens · {{cost}}",
+};
+
+function resolvePillString(
+  i18n: PluginClientContext["i18n"] | undefined,
+  key: UsageMessageKey,
+  options?: Record<string, string>,
+): string {
+  if (usageMessages && i18n?.t) {
+    return (i18n.t as (m: typeof usageMessages, k: UsageMessageKey, o?: Record<string, string>) => string)(
+      usageMessages,
+      key,
+      options,
+    );
+  }
+  const template = fallbackPillText[key] ?? key;
+  return options ? template.replace(/\{\{(\w+)\}\}/g, (_, k: string) => options[k] ?? "") : template;
+}
+
+function pillLabel(match: SessionMatch | undefined, i18n?: PluginClientContext["i18n"]) {
   if (match?.status !== "matched" || match.session.usage.totalTokens <= 0) {
     // Turn timing may be available before a provider records its first usage or price.
-    return { visible: true, label: "Usage", title: "Session token usage" };
+    return {
+      visible: true,
+      label: resolvePillString(i18n, "usagePill"),
+      title: resolvePillString(i18n, "sessionTokenUsage"),
+    };
   }
   const { usage, recorded } = match.session;
   const tokens = formatTokens(usage.totalTokens);
+  const cost = usage.cost === null ? null : formatUsageCost(usage);
+  const title = recorded
+    ? (cost ? resolvePillString(i18n, "sessionPillRecordedCost", { tokens, cost }) : resolvePillString(i18n, "sessionPillRecorded", { tokens }))
+    : (cost ? resolvePillString(i18n, "sessionPillTokensCost", { tokens, cost }) : resolvePillString(i18n, "sessionPillTokens", { tokens }));
   return {
     visible: true,
     label: tokens,
-    title: `Session usage · ${tokens} ${recorded ? "recorded tokens" : "tokens"}${usage.cost === null ? "" : " · " + formatCost(usage.cost)}`,
+    title,
   };
 }
 
@@ -154,19 +189,10 @@ interface AgentLike {
 }
 
 interface SessionPill {
-  registration: PluginButtonRegistration;
+  registration: PluginButtonRegistration<PluginText>;
   match?: SessionMatch;
   speed: Map<object, SpeedPillLabel>;
   shown: ReturnType<typeof pillLabel>;
-}
-
-function paintPill(pill: SessionPill) {
-  const base = pillLabel(pill.match);
-  const live = pill.speed.values().next().value;
-  const next = live ? { ...base, label: live.label, title: `${base.title} · ${live.detail}` } : base;
-  if (next.label === pill.shown.label && next.title === pill.shown.title) return;
-  pill.shown = next;
-  pill.registration.update(next);
 }
 
 export function contributeSessionPills(client: PluginClientContext): () => void {
@@ -179,6 +205,19 @@ export function contributeSessionPills(client: PluginClientContext): () => void 
   let running = false;
   let queued = false;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const paintPill = (pill: SessionPill) => {
+    const base = pillLabel(pill.match, client.i18n);
+    const live = pill.speed.values().next().value;
+    const next = live ? { ...base, label: live.label, title: `${base.title} · ${live.detail}` } : base;
+    if (next.label === pill.shown.label && next.title === pill.shown.title) return;
+    pill.shown = next;
+    pill.registration.update(next);
+  };
+
+  const unsubscribeLocale = (client.i18n as { subscribe?: (listener: () => void) => () => void } | undefined)?.subscribe?.(() => {
+    for (const pill of pills.values()) paintPill(pill);
+  });
 
   const updatePill = (match: SessionMatch) => {
     const pill = pills.get(match.agentId);
@@ -238,7 +277,7 @@ export function contributeSessionPills(client: PluginClientContext): () => void 
       }
       return false;
     }
-    const shown = pillLabel(undefined);
+    const shown = pillLabel(undefined, client.i18n);
     const pill: SessionPill = {
       shown,
       speed: new Map(),
@@ -351,6 +390,7 @@ export function contributeSessionPills(client: PluginClientContext): () => void 
 
   return () => {
     lifetime.abort();
+    if (typeof unsubscribeLocale === "function") unsubscribeLocale();
     if (typeof unsubscribeAgents === "function") unsubscribeAgents();
     unsubscribeAgents = undefined;
     void Promise.resolve(agentSubscription?.release?.()).catch(() => {});

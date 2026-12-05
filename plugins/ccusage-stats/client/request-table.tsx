@@ -39,6 +39,7 @@ function Model({ theme, row, t }: { theme: PluginTheme; row: RequestRow; t: Requ
         {row.model ?? t("unknown")}{row.effort ? " · " + row.effort : ""}
       </Text>
       {row.kind !== "request" && <Tag theme={theme} label={t(row.kind === "turn" ? "turn" : "compaction")} />}
+      {row.subagent && <Tag theme={theme} label={t("subagentTag")} />}
     </View>
     <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: 10, lineHeight: 13 }}>
       {[providerNames[row.provider], row.accountLabel, row.title].filter(Boolean).join(" · ")}

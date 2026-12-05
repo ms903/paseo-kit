@@ -7,7 +7,8 @@ import { Pressable, Text, TextInput, View, type PressableStateCallbackType } fro
 import { SESSION_PAGE_SIZE, sessionListRpc, type UsageReport } from "../shared/usage";
 import { SwatchDot } from "./charts";
 import { agentSwatch } from "./data";
-import { agentLabel, formatCost, formatTokens, shortSessionId } from "./format";
+import { agentLabel, formatTokens, formatUsageCost, shortSessionId } from "./format";
+import { useUsageMessages } from "./messages";
 import { SessionSpeed } from "./speed";
 import { Composition, FONT, ModelRows, UsageAmounts, UsageTableHeader, usageColumns } from "./summary";
 
@@ -56,6 +57,7 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
   period?: { since: string; until: string; label: string };
   lifetime: boolean;
 }) {
+  const { t, locale } = useUsageMessages();
   const [text, setText] = useState("");
   const [search, setSearch] = useState("");
   const [openDateFilter, setOpenDateFilter] = useState(false);
@@ -114,8 +116,8 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
         }}>
           <Icon name="Search" size={14} color={theme.colors.foregroundMuted} />
           <TextInput
-            accessibilityLabel="Search sessions by ID or model"
-            placeholder="Session ID or model"
+            accessibilityLabel={t("searchSessionsA11y")}
+            placeholder={t("searchSessionsPlaceholder")}
             placeholderTextColor={theme.colors.foregroundMuted}
             value={text}
             onChangeText={(next) => { setText(next); setExpanded(null); }}
@@ -126,7 +128,7 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
             style={{ flex: 1, minWidth: 0, minHeight: 36, color: theme.colors.foreground, fontSize: narrow ? 16 : FONT.body }}
           />
           {text ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="Clear session search" hitSlop={8}
+            <Pressable accessibilityRole="button" accessibilityLabel={t("clearSessionSearch")} hitSlop={8}
               onPress={() => { setText(""); setSearch(""); setExpanded(null); }}>
               <Icon name="X" size={14} color={theme.colors.foregroundMuted} />
             </Pressable>
@@ -134,34 +136,34 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
         </View>
         {period ? (
           <SessionControl theme={theme} icon="Calendar" active={!!dateRange}
-            label={dateRange ? dateRange.label : "All dates"} expanded={openDateFilter}
+            label={dateRange ? dateRange.label : t("allDates")} expanded={openDateFilter}
             onPress={() => setOpenDateFilter(open => !open)} />
         ) : null}
         {lifetime ? (
           <SessionControl theme={theme} icon={ranked ? "ArrowDownWideNarrow" : "Clock"} active={ranked}
-            label={ranked ? "Lifetime tokens" : "Recent activity"}
+            label={ranked ? t("lifetimeTokens") : t("recentActivity")}
             onPress={() => { setRanked(!ranked); setExpanded(null); }} />
         ) : null}
       </View>
       {openDateFilter && period ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           {[false, true].map((limit) => (
-            <SessionControl key={String(limit)} theme={theme} label={limit ? period.label : "All dates"}
+            <SessionControl key={String(limit)} theme={theme} label={limit ? period.label : t("allDates")}
               active={withinPeriod === limit}
               onPress={() => { setWithinPeriod(limit); setOpenDateFilter(false); setExpanded(null); }} />
           ))}
         </View>
       ) : null}
       {report.sessionRefreshError ? (
-        <Text style={[muted, { color: theme.colors.statusWarning }]}>Could not refresh sessions. {report.sessionRefreshError}</Text>
+        <Text style={[muted, { color: theme.colors.statusWarning }]}>{t("sessionRefreshFailedBanner", { error: report.sessionRefreshError })}</Text>
       ) : null}
       {rows.length ? (
         <View>
-          <UsageTableHeader theme={theme} label="Session" columns={columns} trailing={14} />
+          <UsageTableHeader theme={theme} label={t("sessionHeader")} columns={columns} trailing={14} />
           {rows.map((session, index) => {
             const key = JSON.stringify([session.agent, session.id]);
             const open = expanded === key;
-            const name = agentLabel(session.agent);
+            const name = agentLabel(session.agent, locale);
             const id = shortSessionId(session.id);
             const lastActivity = Date.parse(session.lastActivity ?? "");
             const date = Number.isFinite(lastActivity) ? clock.format(lastActivity) : null;
@@ -171,7 +173,7 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
               <View key={key} style={{ borderTopWidth: index > 0 ? 1 : 0, borderTopColor: theme.colors.border }}>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`${name} session ${id}, ${formatTokens(session.usage.totalTokens)} tokens, ${formatCost(session.usage.cost)}`}
+                  accessibilityLabel={`${name} ${t("sessionHeader")} ${id}, ${t("tokensUnit", { value: formatTokens(session.usage.totalTokens) })}, ${formatUsageCost(session.usage)}`}
                   accessibilityState={{ expanded: open }}
                   aria-expanded={open}
                   onPress={() => setExpanded(open ? null : key)}
@@ -197,11 +199,11 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
                 {open ? (
                   <View style={{ gap: 10, marginVertical: 6, padding: 12, borderRadius: 6, backgroundColor: theme.colors.surface0 }}>
                     <SessionSpeed theme={theme} hostId={hostId} target={{ sessionId: session.id, provider: session.agent }} clock={clock} />
-                    <Text accessibilityRole="header" style={title}>Token breakdown</Text>
+                    <Text accessibilityRole="header" style={title}>{t("tokenBreakdown")}</Text>
                     <Composition theme={theme} usage={session.usage} />
                     {session.models.length ? (
                       <View>
-                        <UsageTableHeader theme={theme} label="Model" columns={columns} />
+                        <UsageTableHeader theme={theme} label={t("modelHeader")} columns={columns} />
                         <ModelRows theme={theme} models={session.models} columns={columns} />
                       </View>
                     ) : null}
@@ -214,23 +216,25 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
       ) : null}
       {query.isError && ready ? (
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-          <Text style={muted}>Could not load sessions.</Text>
-          <SessionControl theme={theme} label="Try again" onPress={() => void query.refetch()} />
+          <Text style={muted}>{t("loadSessionsFailed")}</Text>
+          <SessionControl theme={theme} label={t("tryAgain")} onPress={() => void query.refetch()} />
         </View>
       ) : !result || !result.complete ? (
-        report.sessionRefreshError || report.refreshError ? null : <Text style={muted}>Reading session history…</Text>
+        report.sessionRefreshError || report.refreshError ? null : <Text style={muted}>{t("readingSessionHistory")}</Text>
       ) : !rows.length ? (
-        <Text style={muted}>{agent !== null || search || dateRange ? "No matching sessions." : "No sessions yet."}</Text>
+        <Text style={muted}>{agent !== null || search || dateRange ? t("noMatchingSessions") : t("noSessionsYet")}</Text>
       ) : null}
       {total > SESSION_PAGE_SIZE ? (
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-          <Text accessibilityLiveRegion="polite" style={[muted, { flexGrow: 1 }]}>{first + 1}–{first + rows.length} of {total}</Text>
+          <Text accessibilityLiveRegion="polite" style={[muted, { flexGrow: 1 }]}>
+            {t("pageRange", { start: first + 1, end: first + rows.length, total })}
+          </Text>
           {first > 0 ? (
-            <SessionControl theme={theme} label="Previous" disabled={query.isPlaceholderData}
+            <SessionControl theme={theme} label={t("previous")} disabled={query.isPlaceholderData}
               onPress={() => pageTo(first - SESSION_PAGE_SIZE)} />
           ) : null}
           {first + rows.length < total ? (
-            <SessionControl theme={theme} label="Next" disabled={query.isPlaceholderData}
+            <SessionControl theme={theme} label={t("next")} disabled={query.isPlaceholderData}
               onPress={() => pageTo(first + SESSION_PAGE_SIZE)} />
           ) : null}
         </View>

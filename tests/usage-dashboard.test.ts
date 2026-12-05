@@ -1,15 +1,41 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activityWeeks, cardHistory, formatHistoryReading, metricValue, modelShare, modelUsage } from "../plugins/ccusage-stats/client/dashboard-data";
+import {
+  activityWeeks,
+  cardHistory,
+  formatHistoryReading,
+  metricValue,
+  modelShare,
+  modelUsage,
+  periodMetricValue,
+} from "../plugins/ccusage-stats/client/dashboard-data";
+import { formatUsageCost } from "../plugins/ccusage-stats/client/format";
 import { filterUsageReport } from "../plugins/ccusage-stats/client/report-filter";
 import { createSessionList } from "../plugins/ccusage-stats/server/session-list";
-import { EMPTY_USAGE, type SessionUsage, type UsageReport } from "../plugins/ccusage-stats/shared/usage";
+import { addUsage, EMPTY_USAGE, isCostPartial, type SessionUsage, type UsageReport } from "../plugins/ccusage-stats/shared/usage";
 import { sidebarMeter } from "../plugins/ccusage-stats/client/data";
 
-test("sidebar keeps the token bar when historical or current prices are unavailable or still loading", () => {
-  const day = (period: string, cost: number | null) => ({ period,
-    usage: { ...EMPTY_USAGE, totalTokens: 162_000_000, cost },
-    agents: [{ agent: "antigravity", usage: { ...EMPTY_USAGE, totalTokens: 162_000_000, cost }, models: [] }],
+test("sidebar keeps the token bar when prices are pending or all-unknown, but retains cost meter for partial days", () => {
+  const day = (period: string, cost: number | null, costPending?: true) => ({
+    period,
+    usage: {
+      ...EMPTY_USAGE,
+      totalTokens: 162_000_000,
+      cost,
+      ...(cost === null && !costPending ? { unpricedTokens: 162_000_000 } : {}),
+      ...(costPending ? { costPending: true as const } : {}),
+    },
+    agents: [{
+      agent: "antigravity",
+      usage: {
+        ...EMPTY_USAGE,
+        totalTokens: 162_000_000,
+        cost,
+        ...(cost === null && !costPending ? { unpricedTokens: 162_000_000 } : {}),
+        ...(costPending ? { costPending: true as const } : {}),
+      },
+      models: [],
+    }],
   });
   const report = { daily: [day("2026-12-01", 12), day("2026-12-02", null), day("2026-12-03", 7.67)] };
   assert.deepEqual(sidebarMeter(report), { measure: "totalTokens", typical: null });
@@ -18,9 +44,24 @@ test("sidebar keeps the token bar when historical or current prices are unavaila
   assert.equal(sidebarMeter(priced).typical?.cost, 10);
   assert.deepEqual(sidebarMeter({ ...priced, historyPending: true }), { measure: "totalTokens", typical: null });
   assert.deepEqual(sidebarMeter({ daily: [...priced.daily.slice(0, 2), day("2026-12-03", null)] }), { measure: "totalTokens", typical: null });
+  assert.deepEqual(sidebarMeter({ daily: [...priced.daily.slice(0, 2), day("2026-12-03", null, true)] }), { measure: "totalTokens", typical: null });
+  assert.deepEqual(sidebarMeter({ daily: [day("2026-12-01", 12), day("2026-12-02", null, true), day("2026-12-03", 7.67)] }), { measure: "totalTokens", typical: null });
   assert.deepEqual(sidebarMeter({ daily: [day("2026-12-03", 7.67)] }), { measure: "totalTokens", typical: null });
   assert.deepEqual(sidebarMeter({ daily: [...priced.daily.slice(0, 2), day("2026-12-03", 0)] }), { measure: "totalTokens", typical: null });
   assert.deepEqual(sidebarMeter({ daily: [] }), { measure: "totalTokens", typical: null });
+
+  // Partial unpriced agent on today or historical days no longer degrades the cost meter.
+  const partialToday = {
+    period: "2026-12-03",
+    usage: { ...EMPTY_USAGE, totalTokens: 200_000_000, cost: 7.67, unpricedTokens: 38_000_000, unpricedModels: ["gemini-4-argon-trial"] },
+    agents: [
+      { agent: "claude", usage: { ...EMPTY_USAGE, totalTokens: 162_000_000, cost: 7.67 }, models: [] },
+      { agent: "antigravity", usage: { ...EMPTY_USAGE, totalTokens: 38_000_000, cost: null, unpricedTokens: 38_000_000 }, models: [] },
+    ],
+  };
+  const partialReport = { daily: [day("2026-12-01", 12), day("2026-12-02", 8), partialToday] };
+  assert.equal(sidebarMeter(partialReport).measure, "cost");
+  assert.equal(sidebarMeter(partialReport).typical?.cost, 10);
 });
 
 test("activity follows the agent filter and distinguishes an idle date from the edge of the scan", () => {
@@ -43,18 +84,60 @@ test("activity follows the agent filter and distinguishes an idle date from the 
   assert.equal(activityWeeks(legacy)[0][0].tokens, 19);
 });
 
-test("model rows combine equal model IDs while retaining unknown cost and weighted cache rates", () => {
-  const a = { ...EMPTY_USAGE, totalTokens: 150, inputTokens: 90, cacheReadTokens: 50, outputTokens: 10, cost: null };
+test("model rows combine priced and unknown rows into partial known cost while keeping all-unknown and costPending null", () => {
+  const a = { ...EMPTY_USAGE, totalTokens: 150, inputTokens: 90, cacheReadTokens: 50, outputTokens: 10, cost: null, unpricedTokens: 150, unpricedModels: ["shared-model"] };
   const b = { ...EMPTY_USAGE, totalTokens: 50, cacheReadTokens: 40, outputTokens: 10, cost: 0.1 };
   const models = modelUsage({ period: "total", usage: EMPTY_USAGE, agents: [
     { agent: "codex", usage: a, models: [{ model: "shared-model", usage: a }] },
     { agent: "opencode", usage: b, models: [{ model: "shared-model", usage: b }] },
   ] });
   assert.equal(models.length, 1);
-  assert.equal(metricValue(models[0].usage, "cost"), null);
+  assert.equal(metricValue(models[0].usage, "cost"), 0.1);
+  assert.equal(models[0].usage.unpricedTokens, 150);
+  assert.equal(isCostPartial(models[0].usage), true);
+  assert.equal(formatUsageCost(models[0].usage), "~$0.10");
   assert.equal(metricValue(models[0].usage, "output"), 20);
   assert.equal(metricValue(models[0].usage, "cache"), 0.5);
   assert.equal(metricValue(EMPTY_USAGE, "cache"), null);
+
+  const allUnknown = addUsage(a, { ...a, totalTokens: 50, unpricedTokens: 50 });
+  assert.equal(allUnknown.cost, null);
+  assert.equal(allUnknown.unpricedTokens, 200);
+  assert.equal(formatUsageCost(allUnknown), "—");
+
+  const pending = addUsage(b, { ...EMPTY_USAGE, totalTokens: 80, cost: null, costPending: true });
+  assert.equal(pending.cost, null);
+  assert.equal(pending.costPending, true);
+  assert.equal(formatUsageCost(pending), "—");
+});
+
+test("periodMetricValue preserves known agent costs even when another agent has costPending", () => {
+  const partialPeriod = {
+    period: "2026-11",
+    usage: { ...EMPTY_USAGE, totalTokens: 100_000_000, cost: 2251.42, unpricedTokens: 3_990_000 },
+    agents: [],
+  };
+  assert.deepEqual(periodMetricValue(partialPeriod, "cost"), { value: 2251.42, partial: true });
+
+  const pendingPeriod = {
+    period: "2026-11",
+    usage: { ...EMPTY_USAGE, totalTokens: 100_000_000, cost: null, costPending: true as const },
+    agents: [
+      { agent: "codex", usage: { ...EMPTY_USAGE, totalTokens: 40_000_000, cost: null, costPending: true as const }, models: [] },
+      { agent: "antigravity", usage: { ...EMPTY_USAGE, totalTokens: 30_000_000, cost: 340.08 }, models: [] },
+      { agent: "claude", usage: { ...EMPTY_USAGE, totalTokens: 30_000_000, cost: 120 }, models: [] },
+    ],
+  };
+  assert.deepEqual(periodMetricValue(pendingPeriod, "cost"), { value: 460.08, partial: true });
+
+  const fullyPending = {
+    period: "2026-11",
+    usage: { ...EMPTY_USAGE, totalTokens: 40_000_000, cost: null, costPending: true as const },
+    agents: [
+      { agent: "codex", usage: { ...EMPTY_USAGE, totalTokens: 40_000_000, cost: null, costPending: true as const }, models: [] },
+    ],
+  };
+  assert.deepEqual(periodMetricValue(fullyPending, "cost"), { value: null, partial: false });
 });
 
 test("lifetime session ranking covers earlier pages and keeps activity sorting as the default", () => {
@@ -79,18 +162,19 @@ test("past KPI windows end at the inspected period and the all-time window ends 
   assert.deepEqual(cardHistory(days, "total", "all"), days.slice(-12));
 });
 
-test("model percentages and history readouts follow the chosen metric and preserve unknown prices", () => {
+test("model percentages and history readouts follow the chosen metric and support partial ~ prefixes", () => {
   const model = { ...EMPTY_USAGE, totalTokens: 100, cost: 4 };
-  const period = { ...EMPTY_USAGE, totalTokens: 1000, cost: 5 };
+  const period = { ...EMPTY_USAGE, totalTokens: 1000, cost: 5, unpricedTokens: 200 };
   assert.equal(modelShare(model, period, "tokens"), 0.1);
   assert.equal(modelShare(model, period, "cost"), 0.8);
   assert.equal(modelShare(model, { ...period, cost: null }, "cost"), null);
-  assert.equal(modelShare({ ...model, cost: null }, period, "cost"), null);
+  assert.equal(modelShare({ ...model, cost: null, unpricedTokens: 100 }, period, "cost"), null);
   assert.equal(modelShare({ ...model, cost: 0 }, period, "cost"), 0);
   assert.equal(modelShare(model, { ...period, cost: 0 }, "cost"), null);
   assert.equal(formatHistoryReading(123456, "output"), "123,456 tokens");
   assert.equal(formatHistoryReading(null, "cost"), "—");
   assert.equal(formatHistoryReading(0, "cost"), "$0.00");
+  assert.equal(formatHistoryReading(2251.42, "cost", { partial: true }), "~$2,251.42");
   assert.equal(formatHistoryReading(0.00245, "cost"), "$0.00245");
   assert.equal(formatHistoryReading(0.0000001, "cost"), "<$0.000001");
   assert.equal(formatHistoryReading(0.14324, "cache"), "14.32%");

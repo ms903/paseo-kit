@@ -2,35 +2,37 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/react-native";
 import { useState } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType, type TextStyle, type ViewStyle } from "react-native";
-import type { ModelUsage, TodayPreview, Usage, UsagePeriod, UsageView } from "../shared/usage";
+import { isCostPartial, type ModelUsage, type TodayPreview, type Usage, type UsagePeriod, type UsageView } from "../shared/usage";
 import { ShareBar, SwatchDot, type ShareSegment } from "./charts";
 import { KpiCard } from "./tremor/blocks";
-import { agentSeriesKey, agentSwatch, chartColors, isDarkSurface, foldAgents, OTHER_AGENTS_LABEL } from "./data";
+import { agentSeriesKey, agentSwatch, chartColors, isDarkSurface, foldAgents } from "./data";
 import {
   agentLabel,
-  formatCost,
   formatPercent,
   formatPeriodLong,
   formatPeriodRange,
   formatScanProgress,
   formatTokens,
+  formatUsageCost,
 } from "./format";
+import { useUsageMessages } from "./messages";
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
 
 export const FONT = { caption: 11, body: 12, title: 13 } as const;
 
 export function TodayUsage({ theme, preview }: { theme: PluginTheme; preview: TodayPreview }) {
+  const { t, locale } = useUsageMessages();
   return (
     <View style={{ gap: 6 }}>
       <Text style={{ fontSize: FONT.title, color: theme.colors.foreground }}>
-        {formatPeriodLong("daily", preview.today)}
+        {formatPeriodLong("daily", preview.today, undefined, locale)}
       </Text>
       <Text style={{ fontSize: 22, fontWeight: "600", color: theme.colors.foreground }}>
-        {formatTokens(preview.totalTokens)} tokens
+        {t("tokensUnit", { value: formatTokens(preview.totalTokens) })}
       </Text>
       <Text style={{ fontSize: FONT.body, color: preview.refreshError ? theme.colors.statusWarning : theme.colors.foregroundMuted }}>
-        {preview.refreshError ?? (preview.progress ? formatScanProgress(preview.progress) : "Loading usage history…")}
+        {preview.refreshError ?? (preview.progress ? formatScanProgress(preview.progress, locale) : t("loadingUsageHistory"))}
       </Text>
     </View>
   );
@@ -55,22 +57,23 @@ export function Headline({
   index: number;
   today: string;
 }) {
+  const { t, locale } = useUsageMessages();
   const period = periods[index];
   if (!period) return null;
   return (
     <View style={{ gap: 4 }}>
       <Text style={{ fontSize: FONT.title, fontWeight: "600", color: theme.colors.foreground }}>
-        {formatPeriodLong(kind, period.period, today)}
+        {formatPeriodLong(kind, period.period, today, locale)}
       </Text>
       {kind === "monthly" ? (
         <Text style={{ fontSize: FONT.caption, color: theme.colors.foregroundMuted }}>
-          {formatPeriodRange(kind, period.period, today)}
+          {formatPeriodRange(kind, period.period, today, locale)}
         </Text>
       ) : null}
       {/* Tremor KPI cards: label, colored icon and compact tabular value. */}
       <View style={{ flexDirection: "row", gap: 8, marginVertical: 4 }}>
-        <KpiCard theme={theme} label="Total tokens" value={formatTokens(period.usage.totalTokens)} icon="Layers" tone="blue" dense />
-        <KpiCard theme={theme} label="Estimated cost" value={formatCost(period.usage.cost)} icon="Coins" tone="green" dense />
+        <KpiCard theme={theme} label={t("metricTokens")} value={formatTokens(period.usage.totalTokens)} icon="Layers" tone="blue" dense />
+        <KpiCard theme={theme} label={t("metricCost")} value={formatUsageCost(period.usage)} icon="Coins" tone="green" dense />
       </View>
       <TokenChange theme={theme} kind={kind} current={period.usage.totalTokens} previous={periods[index - 1]} />
     </View>
@@ -88,16 +91,17 @@ export function TokenChange({
   current: number;
   previous?: UsagePeriod;
 }) {
+  const { t, locale } = useUsageMessages();
   const before = previous?.usage.totalTokens ?? 0;
   if (!previous || (!before && !current)) return null;
 
-  const date = formatPeriodLong(kind, previous.period);
+  const date = formatPeriodLong(kind, previous.period, undefined, locale);
   const delta = before > 0 ? current / before - 1 : 0;
   const icon = current === before ? "Minus" : current > before ? "TrendingUp" : "TrendingDown";
   const sign = delta > 0 ? "+" : delta < 0 ? "−" : "";
   const detail = before > 0
-    ? `${sign}${formatPercent(Math.abs(delta))} vs ${date} (${formatTokens(before)})`
-    : `${date} · 0 tokens`;
+    ? t("vsPrevious", { delta: `${sign}${formatPercent(Math.abs(delta))}`, date, tokens: formatTokens(before) })
+    : t("zeroPrevious", { date });
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
       <Icon name={icon} size={12} color={theme.colors.foregroundMuted} />
@@ -111,31 +115,32 @@ export function TokenChange({
 export function Composition({ theme, usage, legend, dense = false }: {
   theme: PluginTheme; usage: Usage; dense?: boolean; legend?: readonly [string, string, string, string];
 }) {
+  const { t } = useUsageMessages();
   const colors = legend ? (isDarkSurface(theme)
     ? ["#38BDF8", "#818CF8", "#FBBF24", "#2DD4BF"]
     : ["#0284C7", "#4F46E5", "#D97706", "#0D9488"]) : chartColors(theme);
   const parts: (ShareSegment & { label: string })[] = [
     {
       key: "input",
-      label: "Input",
+      label: t("input"),
       value: usage.inputTokens,
       swatch: { color: colors[0], opacity: 1 },
     },
     {
       key: "output",
-      label: "Output",
+      label: t("output"),
       value: usage.outputTokens,
       swatch: { color: colors[1], opacity: 1 },
     },
     {
       key: "cache-write",
-      label: "Cache write",
+      label: t("cacheWrite"),
       value: usage.cacheCreationTokens,
       swatch: { color: colors[2], opacity: 1 },
     },
     {
       key: "cache-read",
-      label: "Cache read",
+      label: t("cacheRead"),
       value: usage.cacheReadTokens,
       swatch: { color: colors[3], opacity: 1 },
     },
@@ -187,7 +192,7 @@ export function usageColumns(usages: readonly Usage[], minimum: UsageColumns = {
   let cost = minimum.cost;
   for (const usage of usages) {
     tokens = Math.max(tokens, formatTokens(usage.totalTokens).length * 8);
-    cost = Math.max(cost, formatCost(usage.cost).length * 8);
+    cost = Math.max(cost, formatUsageCost(usage).length * 8);
   }
   return { tokens, cost };
 }
@@ -207,7 +212,7 @@ export function UsageAmounts({
         {formatTokens(usage.totalTokens)}
       </Text>
       <Text style={[amountStyle, { width: columns?.cost, color: theme.colors.foregroundMuted }]}>
-        {formatCost(usage.cost)}
+        {formatUsageCost(usage)}
       </Text>
     </>
   );
@@ -225,6 +230,7 @@ export function UsageTableHeader({
   columns?: UsageColumns;
   trailing?: number;
 }) {
+  const { t } = useUsageMessages();
   const style = { fontSize: FONT.caption, color: theme.colors.foregroundMuted };
   return (
     <View style={{
@@ -234,10 +240,10 @@ export function UsageTableHeader({
       <Text style={[style, { flex: 1 }]}>{label}</Text>
       {columns ? (
         <>
-          <Text style={[style, { textAlign: "right", width: columns.tokens }]}>Tokens</Text>
-          <Text style={[style, { textAlign: "right", width: columns.cost }]}>Cost</Text>
+          <Text style={[style, { textAlign: "right", width: columns.tokens }]}>{t("tokensHeader")}</Text>
+          <Text style={[style, { textAlign: "right", width: columns.cost }]}>{t("costHeader")}</Text>
         </>
-      ) : <Text style={style}>Tokens / Cost</Text>}
+      ) : <Text style={style}>{t("tokensCostHeader")}</Text>}
       {trailing ? <View style={{ width: trailing }} /> : null}
     </View>
   );
@@ -283,12 +289,13 @@ export function AgentList({
   compact?: boolean;
   dense?: boolean;
 }) {
+  const { t, locale } = useUsageMessages();
   const [expanded, setExpanded] = useState<string | null>(null);
   const agents = !period ? [] : expandable ? period.agents : foldAgents(period.agents, order);
   if (!period || !agents.length) {
     return (
       <Text style={{ fontSize: FONT.body, color: theme.colors.foregroundMuted }}>
-        No usage recorded in this period.
+        {t("noUsageInPeriod")}
       </Text>
     );
   }
@@ -298,19 +305,28 @@ export function AgentList({
   const total = Math.max(period.usage.totalTokens, 1);
   return (
     <View>
-      {expandable ? <UsageTableHeader theme={theme} label="Agent" columns={columns} trailing={14} /> : null}
+      {expandable ? <UsageTableHeader theme={theme} label={t("agentHeader")} columns={columns} trailing={14} /> : null}
       {agents.map((agent, index) => {
         const canExpand = expandable && agent.agent !== null && agent.models.length > 0;
         const open = canExpand && expanded === agent.agent;
-        const name = agent.agent === null ? OTHER_AGENTS_LABEL : agentLabel(agent.agent);
+        const name = agent.agent === null ? t("otherAgents") : agentLabel(agent.agent, locale);
         const share = formatPercent(agent.usage.totalTokens / total);
+        const modelCount = agent.usage.unpricedModels?.length ?? 0;
+        const partialNote = isCostPartial(agent.usage)
+          ? (modelCount === 1
+            ? t("agentExcludesOne")
+            : modelCount > 1
+              ? t("agentExcludesMany", { count: modelCount })
+              : t("agentExcludesTokens", { tokens: formatTokens(agent.usage.unpricedTokens ?? 0) }))
+          : null;
+        const subLabel = !dense && partialNote ? `${share} · ${partialNote}` : share;
         const row = (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: dense ? 30 : 38, paddingVertical: dense ? 4 : 6 }}>
             <View style={{ flex: 1, minWidth: 0, flexDirection: "row", gap: 7, alignItems: "center" }}>
               <SwatchDot swatch={agentSwatch(theme, order, agent.agent)} />
               <View style={{ flex: 1, minWidth: 0, gap: dense ? 4 : 2, flexDirection: dense ? "row" : "column", alignItems: dense ? "baseline" : undefined, flexWrap: dense ? "wrap" : undefined }}>
                 <Text style={{ fontSize: FONT.body, color: theme.colors.foreground }}>{name}</Text>
-                <Text style={{ fontSize: FONT.caption, color: theme.colors.foregroundMuted }}>{share}</Text>
+                <Text style={{ fontSize: FONT.caption, color: theme.colors.foregroundMuted }}>{subLabel}</Text>
               </View>
             </View>
             <UsageAmounts theme={theme} usage={agent.usage} columns={columns} />
@@ -333,7 +349,7 @@ export function AgentList({
                 accessibilityRole="button"
                 accessibilityState={{ expanded: open }}
                 aria-expanded={open}
-                accessibilityLabel={`${name}, ${formatTokens(agent.usage.totalTokens)} tokens, ${formatCost(agent.usage.cost)}`}
+                accessibilityLabel={`${name}, ${t("tokensUnit", { value: formatTokens(agent.usage.totalTokens) })}, ${formatUsageCost(agent.usage)}`}
                 onPress={() => setExpanded(open ? null : agent.agent)}
                 style={({ hovered, pressed }: HoverState) => ({
                   marginHorizontal: -6, paddingHorizontal: 6, borderRadius: 6,

@@ -1,29 +1,37 @@
-import type { PluginClientContext } from "@getpaseo/plugin/client";
+import type { PluginClientContext, PluginScreenProps } from "@getpaseo/plugin/client";
+import { openTokenUsageTitle, tokenUsageTitle } from "./client/messages";
+import { requestRecordsTitle } from "./client/request-messages";
 import { UsageScreen } from "./client/screen";
 import { contributeSessionPills } from "./client/session";
-import { UsageSidebarItem } from "./client/sidebar";
 import { UsageSettings } from "./client/settings";
-import { usageSettingsTitle } from "./client/speed-messages";
-import { requestRecordsTitle } from "./client/request-messages";
+import { UsageSidebarItem } from "./client/sidebar";
 
 export default function contribute(client: PluginClientContext) {
-  client.addScreen({ id: "usage", title: "Token usage", Component: UsageScreen });
-  client.addSettingsScreen({ id: "display", title: usageSettingsTitle, icon: "Gauge", Component: UsageSettings });
+  const Screen = (props: PluginScreenProps) => (
+    <UsageScreen {...props} onOpenSettings={() => client.openSettings?.("display")} />
+  );
+  client.addScreen({ id: "usage", title: tokenUsageTitle, Component: Screen });
+  client.addSettingsScreen({ id: "display", title: tokenUsageTitle, icon: "Gauge", Component: UsageSettings });
   client.addSidebarFooterItem({
     id: "usage-today",
-    title: "Token usage",
+    title: tokenUsageTitle,
     Component: UsageSidebarItem,
   });
   client.addCommandCenterItem({
-    id: "open-requests", title: requestRecordsTitle, icon: "List",
-    keywords: ["requests", "cache", "latency", "codex", "grok", "请求记录", "缓存"], context: "global",
-    onSelect({ openScreen }) { openScreen({ screenId: "usage", params: { view: "requests" } }); },
+    id: "open-requests",
+    title: requestRecordsTitle,
+    icon: "List",
+    keywords: ["requests", "cache", "latency", "codex", "grok", "antigravity", "请求记录", "缓存", "延迟"],
+    context: "global",
+    onSelect({ openScreen }) {
+      openScreen({ screenId: "usage", params: { view: "requests" } });
+    },
   });
   client.addCommandCenterItem({
     id: "open-usage",
-    title: "Open token usage",
+    title: openTokenUsageTitle,
     icon: "Coins",
-    keywords: ["ccusage", "tokens", "cost", "spend"],
+    keywords: ["ccusage", "tokens", "cost", "spend", "用量", "费用", "开销"],
     context: "global",
     onSelect({ openScreen }) {
       openScreen({ screenId: "usage" });

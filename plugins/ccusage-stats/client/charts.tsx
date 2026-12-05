@@ -2,9 +2,10 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useState } from "react";
 import { Pressable, Text, View, type LayoutChangeEvent, type PressableStateCallbackType } from "react-native";
 import type { PeriodKind, UsagePeriod, UsageView } from "../shared/usage";
-import { formatHistoryReading, formatMetric, METRIC_LABELS, metricValue, type UsageMetric } from "./dashboard-data";
-import { agentSeriesKey, agentSwatch, foldAgents, OTHER_AGENTS_LABEL, type Swatch } from "./data";
+import { formatHistoryReading, formatMetric, METRIC_LABEL_KEYS, periodMetricValue, type UsageMetric } from "./dashboard-data";
+import { agentSeriesKey, agentSwatch, foldAgents, type Swatch } from "./data";
 import { agentLabel, formatPeriodLong, formatPeriodShort } from "./format";
+import { useUsageMessages, type UsageMessageKey } from "./messages";
 
 // Thin marks with a hairline of surface between neighbours, so segments read apart without outlines.
 const SEGMENT_GAP = 2;
@@ -96,6 +97,13 @@ export const PERIOD_OPTIONS: readonly SegmentedOption<UsageView>[] = [
   { value: "monthly", label: "Month" },
   { value: "total", label: "Total" },
 ];
+
+export const PERIOD_LABEL_KEYS: Record<UsageView, UsageMessageKey> = {
+  daily: "periodDay",
+  weekly: "periodWeek",
+  monthly: "periodMonth",
+  total: "periodTotal",
+};
 
 export function SwatchDot({ swatch, size = 8 }: { swatch: Swatch; size?: number }) {
   return (
@@ -269,6 +277,7 @@ export function PeriodBars({
   title?: string;
   metric?: UsageMetric;
 }) {
+  const { t, locale } = useUsageMessages();
   const [hoveredPeriod, setHoveredPeriod] = useState<string | null>(null);
   const [focusedPeriod, setFocusedPeriod] = useState<string | null>(null);
   const [plotWidth, setPlotWidth] = useState(0);
@@ -277,10 +286,8 @@ export function PeriodBars({
     if (Number.isFinite(measured) && measured >= 0) setPlotWidth(measured);
   };
   const safeHeight = finiteDimension(height, 100);
-  const values = periods.map(({ usage }) => {
-    const raw = metricValue(usage, metric);
-    return raw !== null && Number.isFinite(raw) ? raw : null;
-  });
+  const points = periods.map((period) => periodMetricValue(period, metric));
+  const values = points.map((point) => point.value);
   const peak = Math.max(metric === "cost" ? 0.01 : 1, ...values.map((value) => (value !== null && value > 0 ? value : 0)));
   const step = 10 ** Math.floor(Math.log10(Math.max(peak / 2, Number.EPSILON)));
   const rawMax = showScale && metric !== "cache" ? Math.ceil(peak / (2 * step)) * 2 * step : peak;
@@ -293,8 +300,15 @@ export function PeriodBars({
   const slotWidth = finiteDimension(plotWidth, 240) / Math.max(periods.length, 1);
   const labelStep = Math.max(labelEvery, Math.ceil(labelWidth / Math.max(slotWidth, 1)));
   const pointedPeriod = hoveredPeriod ?? focusedPeriod;
-  const detail = (pointedPeriod ? periods.find(row => row.period === pointedPeriod) : undefined)
-    ?? periods[selected] ?? periods.at(-1);
+  const pointedIndex = pointedPeriod ? periods.findIndex(row => row.period === pointedPeriod) : -1;
+  const detailIndex = pointedIndex >= 0
+    ? pointedIndex
+    : selected >= 0 && selected < periods.length
+      ? selected
+      : periods.length - 1;
+  const detail = periods[detailIndex];
+  const detailPoint = detailIndex >= 0 ? points[detailIndex] : undefined;
+  const metricLabel = t(METRIC_LABEL_KEYS[metric]);
   const chart = (
     <View style={{ flexDirection: "row", gap: 10, paddingTop: showScale ? 5 : 0 }}>
       {showScale ? (
@@ -316,7 +330,7 @@ export function PeriodBars({
           ))}
           {periods.map((period, index) => {
             const isSelected = index === selected;
-            const value = values[index];
+            const { value, partial } = points[index];
             const barHeight = finiteRatio(value ?? 0, max) * safeHeight;
             const segments = !value || value <= 0 ? [] : metric === "cache"
               ? [{ key: "cache", value, swatch: { color: theme.colors.accent, opacity: 1 } }]
@@ -326,7 +340,7 @@ export function PeriodBars({
                 key={period.period}
                 accessibilityRole="button"
                 accessibilityState={{ selected: isSelected }}
-                accessibilityLabel={`${formatPeriodLong(kind, period.period, today)}, ${METRIC_LABELS[metric]} ${formatHistoryReading(value, metric)}`}
+                accessibilityLabel={`${formatPeriodLong(kind, period.period, today, locale)}, ${metricLabel} ${formatHistoryReading(value, metric, { partial, locale })}`}
                 onHoverIn={title ? () => setHoveredPeriod(period.period) : undefined}
                 onHoverOut={title ? () => setHoveredPeriod(null) : undefined}
                 onFocus={title ? () => setFocusedPeriod(period.period) : undefined}
@@ -383,7 +397,7 @@ export function PeriodBars({
                     fontWeight: index === selected ? "600" : "400",
                     color: index === selected ? theme.colors.foreground : theme.colors.foregroundMuted,
                   }}>
-                    {formatPeriodShort(kind, period.period)}
+                    {formatPeriodShort(kind, period.period, locale)}
                   </Text>
                 ) : null}
               </View>
@@ -399,7 +413,7 @@ export function PeriodBars({
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", justifyContent: "space-between", gap: 4 }}>
         <Text accessibilityRole="header" style={{ fontSize: 12, fontWeight: "600", color: theme.colors.foreground }}>{title}</Text>
         <Text testID="usage-history-reading" style={{ fontSize: 11, color: theme.colors.foregroundMuted, fontVariant: ["tabular-nums"] }}>
-          {formatPeriodLong(kind, detail.period, today)} · <Text style={{ fontWeight: "600", color: theme.colors.foreground }}>{formatHistoryReading(metricValue(detail.usage, metric), metric)}</Text>
+          {formatPeriodLong(kind, detail.period, today, locale)} · <Text style={{ fontWeight: "600", color: theme.colors.foreground }}>{formatHistoryReading(detailPoint?.value ?? null, metric, { partial: detailPoint?.partial, locale })}</Text>
         </Text>
       </View>
       {chart}
@@ -417,6 +431,7 @@ export function Legend({
   order: readonly string[];
   periods: readonly UsagePeriod[];
 }) {
+  const { t, locale } = useUsageMessages();
   const present = new Set(
     periods.flatMap((period) => foldAgents(period.agents, order).map((a) => a.agent)),
   );
@@ -431,7 +446,7 @@ export function Legend({
         <View key={agentSeriesKey(agent)} style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
           <SwatchDot swatch={agentSwatch(theme, order, agent)} />
           <Text style={{ fontSize: 11, color: theme.colors.foregroundMuted }}>
-            {agent === null ? OTHER_AGENTS_LABEL : agentLabel(agent)}
+            {agent === null ? t("otherAgents") : agentLabel(agent, locale)}
           </Text>
         </View>
       ))}

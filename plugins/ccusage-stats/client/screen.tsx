@@ -1,6 +1,4 @@
-import { AntigravityAnalysis } from "./agy-analysis";
 import { RequestRecords } from "./requests";
-import { useRequestText } from "./request-messages";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
@@ -9,13 +7,14 @@ import { useMemo, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, View, type PressableStateCallbackType, type ViewStyle } from "react-native";
 import { updatePricesRpc, type UsagePeriod, type UsageView } from "../shared/usage";
 import { AgentFilterButton, AgentFilterOptions } from "./agent-filter";
-import { Legend, PERIOD_OPTIONS, PeriodBars, Segmented } from "./charts";
+import { Legend, PERIOD_LABEL_KEYS, PERIOD_OPTIONS, PeriodBars, Segmented } from "./charts";
 import { ActivityCalendar, MetricCards, ModelBreakdown } from "./dashboard";
 import type { UsageMetric } from "./dashboard-data";
-import { SESSION_USAGE_KEY, USAGE_REPORT_KEY, useUsageReport, type UsageReport } from "./data";
+import { invalidateUsagePricingQueries, USAGE_REPORT_KEY, useUsageReport, type UsageReport } from "./data";
 import {
-  agentLabel, formatPeriodLong, formatPeriodRange, formatTokens, periodDateBounds, reportTimeFormatter,
+  agentLabel, formatPeriodLong, formatPeriodRange, periodDateBounds, reportTimeFormatter,
 } from "./format";
+import { useUsageMessages, type UsageMessageKey } from "./messages";
 import { filterUsageReport, reportAgentOptions } from "./report-filter";
 import { AgentList, Composition, FONT, TodayUsage } from "./summary";
 import { RefreshUsageButton, UsageRefreshStatus } from "./refresh";
@@ -25,8 +24,8 @@ import { Tabs } from "./tremor/blocks";
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
 
 const MAX_CONTENT_WIDTH = 1_080;
-const historyTitles: Record<UsageMetric, string> = {
-  tokens: "Token history", cost: "Estimated cost history", output: "Output token history", cache: "Cache hit rate history",
+const historyTitleKeys: Record<UsageMetric, UsageMessageKey> = {
+  tokens: "tokenHistory", cost: "costHistory", output: "outputHistory", cache: "cacheHistory",
 };
 
 function Panel({
@@ -79,6 +78,7 @@ function PeriodOverview({
   onSelect(index: number): void;
   narrow: boolean;
 }) {
+  const { t, locale } = useUsageMessages();
   const muted = { fontSize: FONT.body, color: theme.colors.foregroundMuted };
   return (
     <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
@@ -86,20 +86,20 @@ function PeriodOverview({
         <Text accessibilityRole="header" style={{
           fontSize: narrow ? 21 : 25, fontWeight: "600", color: theme.colors.foreground,
         }}>
-          {formatPeriodLong(kind, period.period, today)}
+          {formatPeriodLong(kind, period.period, today, locale)}
         </Text>
-        {kind === "monthly" ? <Text style={muted}>{formatPeriodRange(kind, period.period, today)}</Text> : null}
+        {kind === "monthly" ? <Text style={muted}>{formatPeriodRange(kind, period.period, today, locale)}</Text> : null}
       </View>
       {kind !== "total" ? (
         <View style={{ flexDirection: "row", gap: 4 }}>
           {[
-            { label: "Previous period", icon: "ChevronLeft", index: selected - 1 },
-            { label: "Next period", icon: "ChevronRight", index: selected + 1 },
+            { label: t("previousPeriod"), icon: "ChevronLeft", index: selected - 1 },
+            { label: t("nextPeriod"), icon: "ChevronRight", index: selected + 1 },
           ].map(({ label, icon, index }) => {
             const disabled = index < 0 || index >= count;
             return (
               <Pressable
-                key={label}
+                key={icon}
                 accessibilityRole="button"
                 accessibilityLabel={label}
                 accessibilityState={{ disabled }}
@@ -132,6 +132,7 @@ function Body({
   onAgentChange,
   initialKind,
   initialPeriod,
+  onOpenSettings,
 }: {
   theme: PluginTheme;
   hostId: string;
@@ -142,7 +143,9 @@ function Body({
   onAgentChange(agent: string | null): void;
   initialKind: UsageView;
   initialPeriod?: string;
+  onOpenSettings?(): void;
 }) {
+  const { t, locale } = useUsageMessages();
   const [agentFilterOpen, setAgentFilterOpen] = useState(false);
   const agentOptions = useMemo(() => reportAgentOptions(unfilteredReport, agent === null ? [] : [agent]), [unfilteredReport, agent]);
   const report = useMemo(() => filterUsageReport(unfilteredReport, agent), [unfilteredReport, agent]);
@@ -152,7 +155,11 @@ function Body({
   };
   const [requestedKind, setKind] = useState(initialKind);
   const kind = requestedKind === "total" || report[requestedKind].length > 0 ? requestedKind : "daily";
-  const options = PERIOD_OPTIONS.filter(({ value }) => value === "total" || report[value].length > 0);
+  const options = useMemo(() => (
+    PERIOD_OPTIONS
+      .filter(({ value }) => value === "total" || report[value].length > 0)
+      .map(({ value }) => ({ value, label: t(PERIOD_LABEL_KEYS[value]) }))
+  ), [report, t]);
   const [pickedKey, setPickedKey] = useState<string | null>(initialPeriod ?? null);
   const [width, setWidth] = useState(0);
   const [metric, setMetric] = useState<UsageMetric>("tokens");
@@ -164,10 +171,10 @@ function Body({
   const period = kind === "total" ? report.total : periods[selected];
   const narrow = compact || (width > 0 && width < 610);
   const split = !compact && width >= 740;
-  const clock = useMemo(() => reportTimeFormatter(timezone), [timezone]);
+  const clock = useMemo(() => reportTimeFormatter(timezone, false, locale), [timezone, locale]);
   const sessionPeriod = period && kind !== "total" ? {
     ...periodDateBounds(kind, period.period, today),
-    label: formatPeriodRange(kind, period.period, today),
+    label: formatPeriodRange(kind, period.period, today, locale),
   } : undefined;
   const select = (index: number) => {
     setPickedKey(index === periods.length - 1 ? null : periods[index]?.period ?? null);
@@ -186,12 +193,13 @@ function Body({
       setPickedKey(null);
     }
   };
-  const modelCount = period ? new Set(period.agents.flatMap((agent) => agent.models.map((model) => model.model))).size : 0;
+  const modelCount = period ? new Set(period.agents.flatMap((entry) => entry.models.map((model) => model.model))).size : 0;
   const columnStyle: ViewStyle | undefined = split ? { flex: 1, minWidth: 0 } : undefined;
-  const refreshClock = useMemo(() => reportTimeFormatter(timezone, true), [timezone]);
+  const refreshClock = useMemo(() => reportTimeFormatter(timezone, true, locale), [timezone, locale]);
+  const refreshedTime = report.usageRefreshedAt === undefined ? "—" : refreshClock.format(report.usageRefreshedAt);
   const updated = (
     <Text style={{ fontSize: FONT.caption, color: theme.colors.foregroundMuted }}>
-      Usage last refreshed {report.usageRefreshedAt === undefined ? "—" : refreshClock.format(report.usageRefreshedAt)} · {timezone}
+      {t("lastRefreshed", { time: refreshedTime, timezone })}
     </Text>
   );
 
@@ -199,7 +207,7 @@ function Body({
     <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={{ gap: 14 }}>
       <View style={{ flexDirection: narrow ? "column" : "row", alignItems: narrow ? "flex-start" : "center", flexWrap: "wrap", gap: 8 }}>
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, maxWidth: "100%" }}>
-          {options.length > 1 ? <Segmented theme={theme} options={options} value={kind} onChange={changeKind} accessibilityLabel="Period" /> : null}
+          {options.length > 1 ? <Segmented theme={theme} options={options} value={kind} onChange={changeKind} accessibilityLabel={t("periodLabel")} /> : null}
           {agentOptions.length ? <AgentFilterButton theme={theme} agent={agent} open={agentFilterOpen}
             toggle={() => setAgentFilterOpen(open => !open)} clear={() => selectAgent(null)} /> : null}
         </View>
@@ -215,7 +223,7 @@ function Body({
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <Icon name="TriangleAlert" size={14} color={theme.colors.statusWarning} />
           <Text style={{ flex: 1, fontSize: FONT.body, color: theme.colors.statusWarning }}>
-            Could not refresh usage. {report.refreshError}
+            {t("refreshFailedBanner", { error: report.refreshError })}
           </Text>
         </View>
       ) : null}
@@ -234,14 +242,14 @@ function Body({
               narrow={narrow}
             />
             <MetricCards theme={theme} period={period} kind={kind} previous={periods[selected - 1]}
-              history={history} narrow={narrow} selected={metric} onSelect={setMetric} />
+              history={history} narrow={narrow} selected={metric} onSelect={setMetric} onOpenSettings={onOpenSettings} />
             {history.length ? (
               <View style={{
                 gap: 10, marginTop: 2, paddingTop: 12,
                 borderTopWidth: 1, borderTopColor: theme.colors.border,
               }}>
                 <PeriodBars
-                  title={historyTitles[metric] + (kind === "total" ? " · Last 12 months" : "")}
+                  title={t(historyTitleKeys[metric]) + (kind === "total" ? t("last12MonthsSuffix") : "")}
                   theme={theme}
                   kind={kind === "total" ? "monthly" : kind}
                   periods={history}
@@ -261,20 +269,29 @@ function Body({
           </Panel>
 
           {report.daily.length || report.activity?.length ? (
-            <Panel theme={theme} title="Daily activity" detail={report.historyPending || !report.activity ? "Recent days" : "Last 12 months"}>
+            <Panel theme={theme} title={t("dailyActivity")} detail={report.historyPending || !report.activity ? t("recentDays") : t("last12Months")}>
               <ActivityCalendar theme={theme} report={report} width={width} />
             </Panel>
           ) : null}
           <View style={{ flexDirection: split ? "row" : "column", alignItems: split ? "flex-start" : "stretch", gap: 14 }}>
             <View style={[columnStyle, { gap: 14 }]}>
-              <Panel theme={theme} title="Token breakdown">
+              <Panel theme={theme} title={t("tokenBreakdown")}>
                 <Composition theme={theme} usage={period.usage} />
               </Panel>
-              <Panel theme={theme} title="By agent" detail={`${period.agents.length} ${period.agents.length === 1 ? "agent" : "agents"}`}>
+              <Panel
+                theme={theme}
+                title={t("byAgent")}
+                detail={period.agents.length === 1 ? t("agentCountOne") : t("agentCountMany", { count: period.agents.length })}
+              >
                 <AgentList theme={theme} order={unfilteredReport.agents} period={period} expandable compact={narrow || (split && width < 970)} />
               </Panel>
             </View>
-            <Panel theme={theme} title="By model" detail={`${modelCount} ${modelCount === 1 ? "model" : "models"}`} style={columnStyle}>
+            <Panel
+              theme={theme}
+              title={t("byModel")}
+              detail={modelCount === 1 ? t("modelCountOne") : t("modelCountMany", { count: modelCount })}
+              style={columnStyle}
+            >
               <ModelBreakdown theme={theme} period={period} narrow={narrow} />
             </Panel>
           </View>
@@ -282,14 +299,14 @@ function Body({
       ) : null}
 
       {kind === "total" && !period ? (
-        <Panel theme={theme} title="All time">
+        <Panel theme={theme} title={t("allTime")}>
           <Text style={{ fontSize: FONT.body, color: theme.colors.foregroundMuted }}>
-            {report.refreshing ? "Collecting all-time usage…" : "All-time usage unavailable. Refresh usage to retry."}
+            {report.refreshing ? t("collectingAllTime") : t("allTimeUnavailable")}
           </Text>
         </Panel>
       ) : null}
 
-      <Panel theme={theme} title={kind === "total" ? "Top conversations" : "Sessions"} detail={agent === null ? undefined : agentLabel(agent)}>
+      <Panel theme={theme} title={kind === "total" ? t("topConversations") : t("sessions")} detail={agent === null ? undefined : agentLabel(agent, locale)}>
         <SessionList theme={theme} hostId={hostId} report={report} agent={agent} swatchOrder={unfilteredReport.agents}
           clock={clock} narrow={narrow} period={sessionPeriod} lifetime={kind === "total"} />
       </Panel>
@@ -297,15 +314,24 @@ function Body({
   );
 }
 
-export function UsageScreen(props: PluginScreenProps) {
-  return <HostUsageScreen key={[props.host.id, props.params.view, props.params.provider, props.params.session].join(":")} {...props} />;
+export type UsageScreenComponentProps = PluginScreenProps & {
+  onOpenSettings?(): void;
+};
+
+export function UsageScreen(props: UsageScreenComponentProps) {
+  return (
+    <HostUsageScreen
+      key={[props.host.id, props.params.view, props.params.agent, props.params.provider, props.params.session].join(":")}
+      {...props}
+    />
+  );
 }
 
-function HostUsageScreen(props: PluginScreenProps) {
-  const { theme, host, layout, params } = props;
-  const [view, setView] = useState(params.view === "requests" ? "requests" : params.agent === "antigravity" ? "antigravity" : "overview");
-  const { t } = useRequestText();
-  const [agent, setAgent] = useState<string | null>(null);
+function HostUsageScreen(props: UsageScreenComponentProps) {
+  const { theme, host, layout, params, onOpenSettings } = props;
+  const { t } = useUsageMessages();
+  const [view, setView] = useState<"overview" | "requests">(params.view === "requests" ? "requests" : "overview");
+  const [agent, setAgent] = useState<string | null>(params.agent ? params.agent : null);
   const { data, error, isPending, preview, progress } = useUsageReport(host.id, view === "overview");
   const updatePrices = useRpc(updatePricesRpc);
   const queryClient = useQueryClient();
@@ -318,9 +344,9 @@ function HostUsageScreen(props: PluginScreenProps) {
       const queryKey = [...USAGE_REPORT_KEY, hostId];
       await queryClient.cancelQueries({ queryKey });
       queryClient.setQueryData(queryKey, report);
-      void queryClient.invalidateQueries({ queryKey: [...SESSION_USAGE_KEY, hostId] });
+      invalidateUsagePricingQueries(queryClient);
     },
-    onError: () => toast.error("Could not update prices"),
+    onError: () => toast.error(t("updatePricesFailed")),
   });
   const actions = (
     <View style={{ alignSelf: layout.compact ? "flex-start" : "flex-end", flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
@@ -339,7 +365,7 @@ function HostUsageScreen(props: PluginScreenProps) {
       >
         <Icon name="Tags" size={14} color={theme.colors.foregroundMuted} />
         <Text style={{ fontSize: FONT.body, color: theme.colors.foreground }}>
-          {priceUpdate.isPending ? "Updating prices…" : "Update prices"}
+          {priceUpdate.isPending ? t("updatingPrices") : t("updatePrices")}
         </Text>
       </Pressable>
     </View>
@@ -351,13 +377,23 @@ function HostUsageScreen(props: PluginScreenProps) {
       contentContainerStyle={{ padding: layout.compact ? 12 : 24, alignItems: "center" }}
     >
       <View style={{ width: "100%", maxWidth: MAX_CONTENT_WIDTH, gap: 12 }}>
-        <View style={{ alignSelf: "flex-start", width: "100%", maxWidth: 460 }}>
-          <Tabs theme={theme} label="Usage views" solid dense
-            items={[{ key: "overview", text: t("overview"), icon: "ChartNoAxesColumnIncreasing" }, { key: "antigravity", text: "Antigravity", icon: "Gauge" },
-              { key: "requests", text: t("requests"), icon: "List" }]}
-            selected={view} onSelect={setView} />
+        <View style={{ alignSelf: "flex-start", width: "100%", maxWidth: 340 }}>
+          <Tabs<"overview" | "requests">
+            theme={theme}
+            label={t("usageViews")}
+            solid
+            dense
+            items={[
+              { key: "overview", id: "usage-tab-overview", text: t("overview"), icon: "ChartNoAxesColumnIncreasing" },
+              { key: "requests", id: "usage-tab-requests", text: t("requests"), icon: "List" },
+            ]}
+            selected={view}
+            onSelect={setView}
+          />
         </View>
-        {view === "requests" ? <RequestRecords key={`${host.id}:${params.provider ?? ""}:${params.session ?? ""}`} {...props} /> : view === "antigravity" ? <AntigravityAnalysis {...props} /> : data ? (
+        {view === "requests" ? (
+          <RequestRecords key={`${host.id}:${params.provider ?? ""}:${params.session ?? ""}`} {...props} />
+        ) : data ? (
           <Body
             key={`${host.id}:${initialKind}:${params.period ?? ""}`}
             theme={theme}
@@ -369,6 +405,7 @@ function HostUsageScreen(props: PluginScreenProps) {
             onAgentChange={setAgent}
             initialKind={initialKind}
             initialPeriod={params.period}
+            onOpenSettings={onOpenSettings}
           />
         ) : preview ? (
           <>
@@ -384,7 +421,7 @@ function HostUsageScreen(props: PluginScreenProps) {
               <View style={{ gap: 12, paddingVertical: 48, alignItems: "center" }}>
                 <Icon name="CircleAlert" size={20} color={theme.colors.statusDanger} />
                 <Text style={{ fontSize: FONT.title, color: theme.colors.foreground, textAlign: "center" }}>
-                  Could not read usage
+                  {t("readUsageFailed")}
                 </Text>
                 {error ? (
                   <Text style={{ fontSize: FONT.body, color: theme.colors.foregroundMuted, textAlign: "center" }}>

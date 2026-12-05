@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   addUsage,
   EMPTY_USAGE,
@@ -18,6 +18,19 @@ export const USAGE_REPORT_KEY = ["usage-report"] as const;
 export const SESSION_USAGE_KEY = ["session-usage"] as const;
 
 export type { UsageReport } from "../shared/usage";
+
+export function invalidateUsagePricingQueries(client: QueryClient) {
+  for (const queryKey of [
+    USAGE_REPORT_KEY,
+    ["usage-requests"],
+    ["usage-session-list"],
+    SESSION_USAGE_KEY,
+    ["usage-sessions"],
+    ["usage-session-detail"],
+  ] as const) {
+    void client.invalidateQueries({ queryKey });
+  }
+}
 
 export function useReadUsage(hostId: string) {
   const getReport = useRpc(usageReportRpc);
@@ -131,7 +144,7 @@ function median(values: readonly number[]): number {
 export function typicalDay(daily: readonly UsagePeriod[]): TypicalDay | null {
   const costs: number[] = [];
   for (const day of daily.slice(-TYPICAL_DAYS - 1, -1)) {
-    if (day.usage.cost === null) return null;
+    if (day.usage.cost === null || day.usage.costPending) return null;
     costs.push(day.usage.cost);
   }
   const active = costs.filter((cost) => cost > 0);
@@ -157,8 +170,7 @@ export function sidebarMeter(report: Pick<UsageReport, "daily" | "historyPending
 } {
   const today = report.daily.at(-1);
   const typical = report.historyPending ? null : typicalDay(report.daily);
-  const priced = today?.usage.cost !== null && today?.usage.cost !== undefined && today.usage.cost > 0 &&
-    today.agents.every(agent => agent.usage.cost !== null);
+  const priced = today !== undefined && today.usage.cost !== null && !today.usage.costPending && today.usage.cost > 0;
   return priced && typical && !typical.estimated
     ? { measure: "cost", typical }
     : { measure: "totalTokens", typical: null };
@@ -206,6 +218,17 @@ export function agentSeriesKey(agent: string | null): string {
 
 type OtherAgents = Omit<AgentUsage, "agent"> & { agent: null };
 
+function foldOtherUsage(a: Usage, b: Usage): Usage {
+  const merged = addUsage(
+    a.costPending ? { ...a, costPending: undefined } : a,
+    b.costPending ? { ...b, costPending: undefined } : b,
+  );
+  if (merged.cost === null && (a.costPending || b.costPending)) {
+    return { ...merged, costPending: true };
+  }
+  return merged;
+}
+
 /** A period's agents in report order, with anything past the named slots folded into "Other". */
 export function foldAgents(agents: readonly AgentUsage[], order: readonly string[]): (AgentUsage | OtherAgents)[] {
   const named: AgentUsage[] = [];
@@ -218,7 +241,7 @@ export function foldAgents(agents: readonly AgentUsage[], order: readonly string
       other ??= { agent: null, usage: EMPTY_USAGE, models: [] };
       other = {
         agent: null,
-        usage: addUsage(other.usage, agent.usage),
+        usage: foldOtherUsage(other.usage, agent.usage),
         models: [...other.models, ...agent.models],
       };
     }
