@@ -10,6 +10,8 @@
     "directory": "plugins/colab-status"
   },
   "files": [
+    "LICENSE",
+    "NOTICE",
     "paseo-plugin.json",
     "README.md",
     "OVERVIEW.md",

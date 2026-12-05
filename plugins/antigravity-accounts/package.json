@@ -11,6 +11,8 @@
   },
   "homepage": "https://github.com/ms903/paseo-kit/tree/main/plugins/antigravity-accounts",
   "files": [
+    "LICENSE",
+    "NOTICE",
     "licenses/",
     "paseo-plugin.json",
     "README.md",

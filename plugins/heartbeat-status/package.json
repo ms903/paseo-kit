@@ -10,6 +10,8 @@
     "directory": "plugins/heartbeat-status"
   },
   "files": [
+    "LICENSE",
+    "NOTICE",
     "paseo-plugin.json",
     "OVERVIEW.md",
     "preview.png",

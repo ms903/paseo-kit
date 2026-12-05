@@ -10,6 +10,8 @@
     "directory": "plugins/antigravity-artifacts"
   },
   "files": [
+    "LICENSE",
+    "NOTICE",
     "paseo-plugin.json",
     "README.md",
     "index.client.tsx",

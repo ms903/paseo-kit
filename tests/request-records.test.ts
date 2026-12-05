@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, mkdir, writeFile, readFile, rm, symlink } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, rm, rename, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -370,4 +370,66 @@ test("conversation directory errors count as skipped discovery rather than delet
   await writeFile(join(root, "antigravity-cli", "conversations"), "not a directory");
   const result = await discoverRequestSources(now, signal());
   assert.equal(result.skipped, 1);
+});
+
+
+test("obscured source directories preserve indexed requests through real discovery and refresh", async t => {
+  const cases = [
+    ["codex", "home", "file"], ["codex", "sessions", "file"],
+    ["codex", "archived_sessions", "file"], ["codex", "sessions", "symlink"],
+    ["grok", "home", "file"], ["grok", "sessions", "file"],
+    ["antigravity", "conversations", "file"], ["antigravity", "conversations", "symlink"],
+  ] as const;
+  for (const [provider, obscured, kind] of cases) await t.test(`${provider}/${obscured} replaced by ${kind}`, async t => {
+    const root = await scratch();
+    const previous = Object.fromEntries(["CODEX_HOME", "GROK_HOME", "GEMINI_DIR", "PASEO_HOME"].map(key => [key, process.env[key]]));
+    const homes = { codex: join(root, "codex"), grok: join(root, "grok"), antigravity: join(root, "gemini") };
+    Object.assign(process.env, { CODEX_HOME: homes.codex, GROK_HOME: homes.grok,
+      GEMINI_DIR: homes.antigravity, PASEO_HOME: join(root, "daemon") });
+    t.after(async () => {
+      for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+      await rm(root, { recursive: true, force: true });
+    });
+    const folder = provider === "antigravity" ? join(homes.antigravity, "antigravity-cli", "conversations") :
+      join(homes[provider], obscured === "archived_sessions" ? obscured : "sessions");
+    await mkdir(folder, { recursive: true });
+    if (provider === "codex") {
+      await writeFile(join(folder, `rollout-${session}.jsonl`), jsonl([0, 1].map(i => ({ type: "event_msg", timestamp: now - 1000 + i,
+        payload: { type: "token_count", info: { last_token_usage: tokens(100 + i, 0, 10) } } }))));
+    } else if (provider === "grok") {
+      await writeFile(join(folder, "updates.jsonl"), jsonl([0, 1].map(i => ({ params: {
+        sessionId: session, _meta: { agentTimestampMs: now - 1000 + i, eventId: String(i) },
+        update: { sessionUpdate: "turn_completed", usage: { inputTokens: 100, outputTokens: 10 } },
+      } }))));
+    } else {
+      const db = new DatabaseSync(join(folder, session + ".db"));
+      try {
+        db.exec("CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB)");
+        for (const i of [0, 1]) db.prepare("INSERT INTO gen_metadata VALUES(?,?)").run(i, msg(1, Buffer.concat([
+          msg(9, msg(4, num(1, Math.floor(now / 1000) - 2 + i))), msg(19, "gemini-4-carbon"),
+          msg(4, Buffer.concat([num(2, 100), num(3, 10), msg(11, "r" + i)])),
+        ])));
+      } finally { db.close(); }
+    }
+    const index = createRequestIndex({ directory: join(root, "index"), now: () => now });
+    try {
+      const filters = requestFilters.parse({ range: "24h" });
+      await index.refresh();
+      const before = await index.query(filters);
+      assert.equal(before.total, 2);
+      assert.equal(before.skipped, 0);
+      const blocked = obscured === "home" ? homes[provider] : folder;
+      await rename(blocked, blocked + ".saved");
+      if (kind === "file") await writeFile(blocked, "temporarily obscured");
+      else await symlink(blocked + ".saved", blocked, "dir");
+      const discovery = await discoverRequestSources(now, signal());
+      assert.ok(discovery.skipped > 0);
+      assert.equal(discovery.sources.length, 0);
+      await index.refresh();
+      const after = await index.query(filters);
+      assert.ok(after.skipped > 0);
+      assert.equal(after.total, before.total);
+      assert.deepEqual(after.rows.map(row => row.id), before.rows.map(row => row.id));
+    } finally { await index.stop(); }
+  });
 });
