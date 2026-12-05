@@ -17,24 +17,30 @@ import { SessionSpeed, speedQueryKey } from "./speed";
 import { useSpeedMessages } from "./speed-messages";
 import { UsagePillIcon, type SpeedPillLabel } from "./speed-pill";
 import { createTurnSpeedRuntime, type TurnSpeedRuntime } from "./turn-speed";
+import { useRequestText } from "./request-messages";
 
 const PILL_ID = "session-usage";
 const PILL_REFRESH_MS = 60_000;
 const AFTER_TURN_DELAY_MS = 2_000;
 const BATCH_SIZE = 200;
 
-export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentComposer, turnSpeed, ...target }: PluginButtonContentProps & {
+export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentComposer, turnSpeed, onOpenRecords, requestProvider, ...target }: PluginButtonContentProps & {
   onUpdate(match: SessionMatch): void;
   readAgentComposer?: ReadAgentComposer;
   turnSpeed?: TurnSpeedRuntime;
+  onOpenRecords?(provider: string, session: string): void;
+  requestProvider?: string;
 }) {
   const agentId = target.context === "agent" ? target.agentId : "";
   const { t, locale } = useSpeedMessages();
+  const requestText = useRequestText();
   const queryClient = useQueryClient();
   const { query, refresh } = useSessionUsage(host.id, agentId);
   const { data } = query;
   const match = data?.match;
   const session = match?.status === "matched" ? match.session : undefined;
+  const recordProvider = session?.agent ?? requestProvider;
+  const recordSession = match && match.status !== "unknown" ? match.providerSessionId : undefined;
   const usage = session?.usage ?? data?.latestRequest;
   const cacheHit = usage ? cacheHitRate(usage) : null;
   const { used, limit } = data?.context ?? {};
@@ -114,6 +120,12 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
         target={{ agentId }} readAgentComposer={readAgentComposer} runtime={turnSpeed} dense={dense} usageSummary={summary} tokenBreakdown={dense ? breakdown : undefined}>
         {additional}
       </SessionSpeed> : <>{summary}{dense && breakdown}{additional}</>}
+      {recordProvider && recordSession && ["antigravity", "codex", "grok"].includes(recordProvider) && onOpenRecords &&
+        <Pressable accessibilityRole="button" onPress={() => onOpenRecords(recordProvider, recordSession)}
+          style={{ minHeight: 30, flexDirection: "row", alignItems: "center", gap: 5 }}>
+          <Icon name="List" size={13} color={theme.colors.accent} />
+          <Text style={{ color: theme.colors.accent, fontSize: 12 }}>{requestText.t("requests")}</Text>
+        </Pressable>}
     </View>
   );
 }
@@ -135,6 +147,7 @@ function pillLabel(match: SessionMatch | undefined) {
 interface AgentLike {
   id: string;
   workspaceId?: string | null;
+  provider?: string;
   status?: string;
   archivedAt?: string | null;
   labels?: Readonly<Record<string, string>>;
@@ -238,7 +251,9 @@ export function contributeSessionPills(client: PluginClientContext): () => void 
             readAgentComposer={readAgentComposer} turnSpeed={turnSpeed} publish={publish} />,
           ...shown,
           behavior: { kind: "popover", Content: (props) => <SessionUsageContent {...props} onUpdate={updatePill}
-            readAgentComposer={readAgentComposer} turnSpeed={turnSpeed} /> },
+            readAgentComposer={readAgentComposer} turnSpeed={turnSpeed} requestProvider={agent.provider} onOpenRecords={(provider, session) => {
+              props.close(); client.openScreen({ screenId: "usage", params: { view: "requests", provider, session } });
+            }} /> },
         },
       }),
     };

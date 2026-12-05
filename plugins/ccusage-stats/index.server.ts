@@ -12,6 +12,8 @@ import { CCUSAGE_SETTINGS } from "./shared/settings";
 import { recordSessionSpeedRpc, sessionSpeedRpc } from "./shared/speed";
 import { turnCalibration } from "./shared/turn-calibration";
 import { sessionDetailRpc, sessionListRpc, sessionUsageRpc, updatePricesRpc, usageReportRpc } from "./shared/usage";
+import { canonicalRequestSession, requestsRpc } from "./shared/requests";
+import { bindingKey, createRequestIndex, type RequestBindings } from "./server/requests";
 
 // The plugin process validates every daemon message with one generated function of about 11 MB
 // (`safeParse_WSOutboundMessageSchema` in @getpaseo/protocol). Once it is hot, V8's Maglev compiler
@@ -31,6 +33,8 @@ export default function contribute(server: PluginServerContext) {
     if (state.status === "ready") overrides = state.values.overrides;
   });
   const cache = createReportCache(undefined, undefined, () => overrides ?? inherited);
+  const requests = createRequestIndex({ catalog: () => cache.requestPrices(), rates: () => overrides ?? inherited });
+  let boundAt = 0, bound: RequestBindings = new Map(), bindingJob: Promise<RequestBindings> | undefined;
   const stopAgy = agySettings.subscribe((state) => {
     if (state.status === "ready") overrides = state.values.overrides;
     void readyRates.then(() => cache.read(true));
@@ -49,6 +53,30 @@ export default function contribute(server: PluginServerContext) {
   const stopSettings = settings.subscribe(updateSpeed);
   void settings.read().then(updateSpeed).catch(() => {});
   server.handle(usageReportRpc, ({ refresh, retry, knownRevision }) => readyRates.then(() => cache.read(refresh || retry, knownRevision)));
+  server.handle(requestsRpc, async (filters, { paseo }) => {
+    await readyRates;
+    if (Date.now() - boundAt > 30_000) {
+      bindingJob ??= (async () => {
+        const next = new Map<string, { id: string; title: string | null }>();
+        let cursor: string | undefined;
+        const seen = new Set<string>();
+        do {
+          const page = await paseo.agents.list({ page: { limit: 100, cursor } });
+          for (const { agent } of page.entries) {
+            const { provider, sessionId } = sessionTarget(agent);
+            if (provider && sessionId && ["antigravity", "codex", "grok"].includes(provider))
+              next.set(bindingKey(provider, canonicalRequestSession(provider, sessionId)), { id: agent.id, title: agent.title });
+          }
+          cursor = page.pageInfo.nextCursor ?? undefined;
+          if (!cursor || seen.has(cursor)) break;
+          seen.add(cursor);
+        } while (seen.size < 50);
+        bound = next; boundAt = Date.now(); return next;
+      })().finally(() => { bindingJob = undefined; });
+      await bindingJob;
+    }
+    return requests.query(filters, bound);
+  });
   server.handle(agyAnalysis, async (filters, { paseo }) => {
     await readyRates;
     const bySession = new Map<string, { id: string; title: string | null }>();
@@ -91,6 +119,7 @@ export default function contribute(server: PluginServerContext) {
   });
   // A finished turn may establish a provider session id.
   server.on("agent.turn_ended", (event, { paseo }) => {
+    boundAt = 0;
     matcher.forget(event.agent.id);
     if (trackSpeed) diagnostics.end(paseo, event.agent.id, event.turnId);
     if (trackSpeed && event.outcome.kind === "completed") {
@@ -101,6 +130,6 @@ export default function contribute(server: PluginServerContext) {
     await stopSettings?.();
     await stopAgy?.();
     cache.stop();
-    await Promise.all([speed.stop(), diagnostics.stop(), roster.stop()]);
+    await Promise.all([speed.stop(), diagnostics.stop(), roster.stop(), requests.stop()]);
   };
 }

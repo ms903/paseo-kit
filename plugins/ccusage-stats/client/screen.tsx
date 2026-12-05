@@ -1,4 +1,6 @@
 import { AntigravityAnalysis } from "./agy-analysis";
+import { RequestRecords } from "./requests";
+import { useRequestText } from "./request-messages";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
@@ -296,14 +298,15 @@ function Body({
 }
 
 export function UsageScreen(props: PluginScreenProps) {
-  return <HostUsageScreen key={props.host.id} {...props} />;
+  return <HostUsageScreen key={[props.host.id, props.params.view, props.params.provider, props.params.session].join(":")} {...props} />;
 }
 
 function HostUsageScreen(props: PluginScreenProps) {
   const { theme, host, layout, params } = props;
-  const [details, setDetails] = useState(params.agent === "antigravity");
+  const [view, setView] = useState(params.view === "requests" ? "requests" : params.agent === "antigravity" ? "antigravity" : "overview");
+  const { t } = useRequestText();
   const [agent, setAgent] = useState<string | null>(null);
-  const { data, error, isPending, preview, progress } = useUsageReport(host.id);
+  const { data, error, isPending, preview, progress } = useUsageReport(host.id, view === "overview");
   const updatePrices = useRpc(updatePricesRpc);
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -348,12 +351,13 @@ function HostUsageScreen(props: PluginScreenProps) {
       contentContainerStyle={{ padding: layout.compact ? 12 : 24, alignItems: "center" }}
     >
       <View style={{ width: "100%", maxWidth: MAX_CONTENT_WIDTH, gap: 12 }}>
-        <View style={{ alignSelf: "flex-start", width: "100%", maxWidth: 320 }}>
+        <View style={{ alignSelf: "flex-start", width: "100%", maxWidth: 460 }}>
           <Tabs theme={theme} label="Usage views" solid dense
-            items={[{ key: "overview", text: "Overview", icon: "ChartNoAxesColumnIncreasing" }, { key: "antigravity", text: "Antigravity", icon: "Gauge" }]}
-            selected={details ? "antigravity" : "overview"} onSelect={value => setDetails(value === "antigravity")} />
+            items={[{ key: "overview", text: t("overview"), icon: "ChartNoAxesColumnIncreasing" }, { key: "antigravity", text: "Antigravity", icon: "Gauge" },
+              { key: "requests", text: t("requests"), icon: "List" }]}
+            selected={view} onSelect={setView} />
         </View>
-        {details ? <AntigravityAnalysis {...props} /> : data ? (
+        {view === "requests" ? <RequestRecords {...props} /> : view === "antigravity" ? <AntigravityAnalysis {...props} /> : data ? (
           <Body
             key={`${host.id}:${initialKind}:${params.period ?? ""}`}
             theme={theme}

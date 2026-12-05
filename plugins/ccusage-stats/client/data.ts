@@ -43,12 +43,13 @@ export function useReadUsage(hostId: string) {
   };
 }
 
-export function useUsageReport(hostId: string) {
+export function useUsageReport(hostId: string, enabled = true) {
   const read = useReadUsage(hostId);
   const queryKey = [...USAGE_REPORT_KEY, hostId];
   const query = useQuery({
     queryKey,
     queryFn: () => read(),
+    enabled,
     retry: false,
     refetchInterval: ({ state: { data, error } }) => {
       if (error || !data) return REPORT_REFRESH_MS;

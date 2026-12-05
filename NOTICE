@@ -19,6 +19,11 @@ The session diagnostics port measurement definitions and Antigravity planner met
 from zoefix/agent-speed, copyright (c) 2026 zoefix, licensed under MIT.
 The license accompanies ccusage-stats in server/licenses/agent-speed-MIT.txt.
 
+The request ledger in Token Usage adapts the Events table, request speed definitions
+and cache anomaly detection from WhiteBr1ck/agy-powertools, commit
+8042a511385aaa97b8b912504720a3bd071d212d. Copyright (c) 2026 WhiteBr1ck and contributors.
+MIT license: plugins/ccusage-stats/server/licenses/agy-powertools-MIT.txt.
+
 The Token Usage interface adapts Tremor Blocks' KPI cards, CategoryBar, Grid List, BarList and
 Tabs to React Native. Copyright (c) 2025 Tremor Labs, Inc., licensed under MIT.
 Its license text accompanies ccusage-stats in client/tremor/LICENSE.

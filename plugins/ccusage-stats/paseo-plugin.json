@@ -4,10 +4,12 @@
   "description": "Agent token usage, cost, live activity and session performance on your Paseo daemon",
   "media": [
     "assets/screenshot.png",
-    "assets/details.png"
+    "assets/details.png",
+    "assets/requests.png",
+    "assets/requests-phone.png"
   ],
   "requirements": {
-    "paseo": ">=0.11.1"
+    "paseo": ">=0.18.1"
   },
   "build": [
     [

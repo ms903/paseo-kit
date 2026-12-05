@@ -1,0 +1,41 @@
+import { defineTranslations, useTranslation } from "@getpaseo/plugin/client";
+const en = {
+  requests: "Request records", overview: "Overview", time: "Time", model: "Model", result: "Result", speedLatency: "Speed / latency",
+  input: "Input", cached: "Cache read", cache: "Cache hit", output: "Output", cost: "Cost", cacheWrite: "Cache write",
+  all: "All", allModels: "All models", allAccounts: "All accounts", allSessions: "All sessions", allResults: "All results",
+  account: "Account", session: "Session", range: "Time range", day: "24 hours", week: "7 days", month: "30 days", quarter: "90 days",
+  search: "Search model or conversation", refresh: "Refresh records", success: "Success", error: "Error", recorded: "Recorded",
+  anomalies: "Cache anomalies", cleared: "Cleared", dropped: "Dropped", missed: "Missed", order: "Order",
+  newest: "Newest first", oldest: "Oldest first", lowestCache: "Lowest cache hit", previous: "Previous page", next: "Next page",
+  empty: "No matching records", noSource: "No native usage records found for this filter.", retry: "Retry", failed: "Could not load request records",
+  indexing: "Indexing", sources: "sources", skipped: "Sources or records not refreshed", entries: "records", first: "First-token latency",
+  turnFirst: "First response in turn", decode: "Streaming duration", duration: "Total duration", timing: "Timing basis",
+  providerTiming: "Provider measurement", turnTiming: "Turn timestamps", unknown: "Unavailable", generation: "Streaming output",
+  whole: "Whole request", turn: "Turn aggregate", compaction: "Compaction", basis: "Speed basis", costBasis: "Cost basis",
+  invoice: "Recorded cost", estimate: "Estimated API cost", responseModel: "Native usage record", sessionModel: "Session model",
+  modelBasis: "Model source", open: "Open conversation", copy: "Copy record", copied: "Record copied", effort: "Reasoning", tier: "Service tier",
+  anomaly: "Cache comparison", before: "Previous", after: "Current", gap: "Interval", details: "Request details", collapse: "Collapse record",
+};
+const zh: typeof en = {
+  requests: "请求记录", overview: "概览", time: "时间", model: "模型", result: "结果", speedLatency: "速度 / 延迟",
+  input: "输入", cached: "缓存读取", cache: "缓存命中率", output: "输出", cost: "费用", cacheWrite: "缓存写入",
+  all: "全部", allModels: "全部模型", allAccounts: "全部账号", allSessions: "全部会话", allResults: "全部结果",
+  account: "账号", session: "会话", range: "时间范围", day: "24 小时", week: "7 天", month: "30 天", quarter: "90 天",
+  search: "搜索模型或会话", refresh: "刷新记录", success: "成功", error: "错误", recorded: "已记录",
+  anomalies: "缓存异常", cleared: "已清空", dropped: "骤降", missed: "未命中", order: "排序",
+  newest: "最新优先", oldest: "最早优先", lowestCache: "缓存命中率最低", previous: "上一页", next: "下一页",
+  empty: "没有匹配的记录", noSource: "当前筛选下尚无原生用量记录。", retry: "重试", failed: "无法读取请求记录",
+  indexing: "正在索引", sources: "个来源", skipped: "未更新的来源或记录", entries: "条记录", first: "首 token 延迟",
+  turnFirst: "回合首段响应", decode: "流式输出用时", duration: "总耗时", timing: "计时来源",
+  providerTiming: "服务商实测", turnTiming: "回合时间戳", unknown: "暂无数据", generation: "纯输出",
+  whole: "整体请求", turn: "回合汇总", compaction: "压缩", basis: "速度口径", costBasis: "费用口径",
+  invoice: "原始记录费用", estimate: "API 估算费用", responseModel: "原生用量记录", sessionModel: "会话配置模型",
+  modelBasis: "模型来源", open: "打开会话", copy: "复制记录", copied: "已复制记录", effort: "思考级别", tier: "执行档位",
+  anomaly: "缓存对比", before: "上次", after: "本次", gap: "间隔", details: "请求详情", collapse: "收起记录",
+};
+const messages = typeof defineTranslations === "function" && typeof useTranslation === "function"
+  ? defineTranslations({ resources: { en, "zh-CN": zh } }) : null;
+export type RequestText = (key: keyof typeof en) => string;
+export const requestRecordsTitle = messages?.message("requests") ?? "Request records";
+export const useRequestText: () => { t: RequestText; locale: string } = messages ? () => useTranslation(messages) :
+  () => ({ t: key => en[key], locale: "en-US" });

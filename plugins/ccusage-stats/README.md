@@ -60,10 +60,26 @@ Hover or focus a history column to read a period and its value. Tap a column to 
 
 In Token Usage, select **Antigravity**. Compare the last 24 hours, 7 days, or 30 days. Filter by conversation scope, saved account attribution, or model, and inspect daily activity, requests, estimated cost, cache hit rate, output speed, or first-token latency. Timings are shown when they are present in the provider's records. Custom prices apply to AGY totals in both views.
 
+## Request records
+
+Open **Token Usage → Request records**, or **Request records** in the command palette. A matched Antigravity, Codex or Grok session also links to its own records from the Usage popover.
+
+The compact table adapts [Agy Powertools' request-event UI](https://github.com/WhiteBr1ck/agy-powertools/blob/8042a511385aaa97b8b912504720a3bd071d212d/lib/native-panels.js) and its [cache and speed calculations](https://github.com/WhiteBr1ck/agy-powertools/blob/8042a511385aaa97b8b912504720a3bd071d212d/lib/dashboard.mjs), with the MIT license included. Filter by agent, date range, model, conversation, saved account or result. Search model and conversation names, sort by time or cache hit rate, and page through the index. Select a row for timing and cost bases, error details, copying, or opening its Paseo conversation. Phones use expandable compact rows.
+
+| Source | Record granularity | Timing and cost |
+| --- | --- | --- |
+| Antigravity | Native generations, including served Planner / Executor models and failures | Native first-token and streaming timings; existing AGY price overrides apply |
+| Codex | Per-call token events, deduplicated against response usage records | Timings when explicitly recorded; context tiers and execution-tier prices apply |
+| Grok Build | Completed turn, split by the reported model; marked **Turn aggregate** | Recorded invoice ticks take priority; turn timestamps provide turn-level response latency and throughput |
+
+Missing counters or timings display `—`. Cache alerts compare the same provider, conversation, account and model, before filtering or pagination. Cold starts, known compaction, long gaps and smaller contexts reset or exclude the comparison. The index reads native logs and databases without modifying them and persists metadata only in the daemon cache. It refreshes changed files in the background; the page shows progress and any sources or records that could not be refreshed. Records cover the last 90 days.
+
+[Sources, design and validation](../../docs/request-records.md)
+
 ## Install
 
 ```bash
-paseo plugin install github:ms903/paseo-kit:plugins/ccusage-stats
+paseo plugin install git:ms903/paseo-kit:plugins/ccusage-stats
 ```
 
 Or from a local clone of [paseo-kit](../../README.md):
@@ -73,7 +89,7 @@ cd plugins/ccusage-stats && npm install
 paseo plugin install "$PWD"
 ```
 
-Requires Paseo 0.11.1 or later with plugins enabled on the daemon.
+Requires Paseo 0.18.1 or later with plugins enabled on the daemon.
 
 ## Develop
 
