@@ -61,6 +61,12 @@ export async function conversationFiles(
     )
       continue;
     const dir = path.join(root, store.name, "conversations");
+    const meta = await fs.lstat(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!meta) continue;
+    if (meta.isSymbolicLink() || !meta.isDirectory()) throw new Error("Invalid Antigravity conversations directory");
     if (sessionId) {
       // Check the known filename without enumerating the store's conversations.
       await inspect(path.join(dir, sessionId + ".db"), sessionId);

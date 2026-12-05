@@ -22,15 +22,16 @@ export async function discoverRequestSources(now: number, signal: AbortSignal) {
   const sources: RequestSource[] = [];
   let visited = 0, skipped = 0;
   const unavailable = (error: unknown) => {
-    if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) skipped++;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") skipped++;
     return null;
   };
   async function walk(root: string, provider: "codex" | "grok", depth = 0): Promise<void> {
     if (signal.aborted) throw new Error("Request discovery cancelled");
     if (depth > 8 || ++visited > 10000 || sources.length >= 10000) { skipped++; return; }
     // Never follow links into unrelated trees or loop through profile mirrors.
-    const meta = await (depth === 0 ? stat(root) : lstat(root)).catch(unavailable);
-    if (!meta?.isDirectory() || meta.isSymbolicLink()) return;
+    const meta = await lstat(root).catch(unavailable);
+    if (!meta) return;
+    if (meta.isSymbolicLink() || !meta.isDirectory()) { skipped++; return; }
     const entries = await opendir(root).catch(unavailable);
     if (!entries) return;
     for await (const entry of entries) {
