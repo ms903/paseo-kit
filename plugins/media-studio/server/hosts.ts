@@ -49,8 +49,8 @@ export interface MediaHost {
   stat(file: string): Promise<FileStat | null>;
   readRange(file: string, offset: number, length: number): Promise<Buffer>;
   /** Writes `data` at `offset`. Remote hosts need offsets that are multiples of `data.length` or of 4 MB. */
-  writeAt(file: string, offset: number, data: Buffer): Promise<void>;
-  createEmpty(file: string): Promise<void>;
+  writeAt(file: string, offset: number, data: Buffer, identity?: { dev: number; ino: number }): Promise<void>;
+  createEmpty(file: string): Promise<void | { dev: number; ino: number }>;
   mkdirp(dir: string): Promise<void>;
   publishExclusive(from: string, to: string): Promise<boolean>;
   sameFile(from: string, to: string): Promise<boolean>;
@@ -176,9 +176,13 @@ export const localHost: MediaHost = {
     }
     return bytesRead === length ? buffer : buffer.subarray(0, bytesRead);
   },
-  async writeAt(file, offset, data) {
-    const handle = await fs.open(file, "r+");
+  async writeAt(file, offset, data, identity) {
+    const before = await fs.lstat(file);
+    if (!before.isFile()) throw new Error("Upload part file changed");
+    const handle = await fs.open(file, constants.O_RDWR | constants.O_NOFOLLOW);
     try {
+      const opened = await handle.stat();
+      if (!opened.isFile() || opened.dev !== (identity ?? before).dev || opened.ino !== (identity ?? before).ino) throw new Error("Upload part file changed");
       let written = 0;
       while (written < data.length) {
         const result = await handle.write(data, written, data.length - written, offset + written);
@@ -189,12 +193,16 @@ export const localHost: MediaHost = {
     }
   },
   async createEmpty(file) {
-    await fs.writeFile(file, "", { flag: "wx" });
+    const handle = await fs.open(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    try { const stat = await handle.stat(); return { dev: stat.dev, ino: stat.ino }; }
+    finally { await handle.close(); }
   },
   async mkdirp(dir) {
     await fs.mkdir(dir, { recursive: true });
   },
   async publishExclusive(from, to) {
+    const stat = await fs.lstat(from);
+    if (!stat.isFile()) throw new Error("Upload part file changed");
     try { await fs.link(from, to); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
@@ -562,7 +570,7 @@ class RemoteHost implements MediaHost {
     let block = 4 * 1024 * 1024;
     while (block > 512 && offset % block !== 0) block /= 2;
     if (offset % block !== 0) throw new Error("Remote uploads need aligned pieces");
-    await this.check(`dd of="$1" bs="$2" seek="$3" conv=notrunc 2>/dev/null`, [file, String(block), String(offset / block)], "writing", data);
+    await this.check(`test ! -L "$1" && dd of="$1" bs="$2" seek="$3" conv=notrunc 2>/dev/null`, [file, String(block), String(offset / block)], "writing", data);
   }
 
   async createEmpty(file: string): Promise<void> {
@@ -574,7 +582,9 @@ class RemoteHost implements MediaHost {
   }
 
   async publishExclusive(from: string, to: string): Promise<boolean> {
-    const result = await this.run("python3", ["-c", "import os,sys\ntry: os.link(sys.argv[1],sys.argv[2])\nexcept FileExistsError: sys.exit(17)", from, to]);
+    const result = await this.script(`test ! -L "$1" && python3 -c 'import os,sys
+try: os.link(sys.argv[1],sys.argv[2])
+except FileExistsError: sys.exit(17)' "$1" "$2"`, [from, to]);
     if (result.code === 17) return false;
     if (result.code !== 0) throw new Error(`${this.id}: could not publish file: ${result.stderr}`);
     return true;

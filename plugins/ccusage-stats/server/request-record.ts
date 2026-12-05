@@ -11,6 +11,15 @@ export function count(value: unknown): number | null {
   const n = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
   return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : null;
 }
+export function usdTicks(value: unknown): number | null {
+  if (typeof value === "string" && /^\d+$/.test(value)) {
+    const ticks = BigInt(value);
+    const usd = Number(ticks / 10_000_000_000n) + Number(ticks % 10_000_000_000n) / 1e10;
+    return Number.isFinite(usd) ? usd : null;
+  }
+  const ticks = count(value);
+  return ticks !== null ? ticks / 1e10 : null;
+}
 export function milliseconds(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 86_400_000 ? value : null;
 }

@@ -24,6 +24,7 @@ export default function contribute(server: PluginServerContext) {
   const store = new AccountStore(profiles);
   const logins = new LoginSessions(profiles);
   const signingOut = new Set<string>();
+  const launching = new Map<string, string>();
   const quotas = new LiveQuota(store, (id) => logins.busy(id) || signingOut.has(id));
   const catalog = new ModelCatalog(profiles);
   const cooldowns = new AccountCooldowns();
@@ -63,18 +64,23 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(edit, async (input, { paseo }) => {
     if (input.action === "remove") {
-      if (logins.busy(input.accountId) || signingOut.has(input.accountId)) throw new Error("Wait for sign-in to finish.");
-      if ((await assignedSessions(paseo, input.accountId, { includePending: true, limit: 1 })).length) {
-        throw new Error("Move this account's sessions before removing it from the picker.");
+      if (logins.busy(input.accountId) || signingOut.has(input.accountId) || [...launching.values()].includes(input.accountId)) throw new Error("Wait for sign-in or session startup to finish.");
+      signingOut.add(input.accountId);
+    }
+    try {
+      if (input.action === "remove") {
+        if ((await assignedSessions(paseo, input.accountId, { includePending: true, limit: 1 })).length) {
+          throw new Error("Move this account's sessions before removing it from the picker.");
+        }
+        cooldowns.clear(input.accountId);
       }
-      cooldowns.clear(input.accountId);
-    }
-    if (input.action === "remove" || input.action === "quota") {
-      await quotas.cancel(input.accountId);
-      quotas.invalidate(input.accountId);
-    }
-    await store.edit(input);
-    return accountsView();
+      if (input.action === "remove" || input.action === "quota") {
+        await quotas.cancel(input.accountId);
+        quotas.invalidate(input.accountId);
+      }
+      await store.edit(input);
+      return accountsView();
+    } finally { if (input.action === "remove") signingOut.delete(input.accountId); }
   });
   server.handle(recover, async ({ accountId, preview }) => {
     if (!(await store.read()).accounts.some((entry) => entry.id === accountId)) throw new Error("Account was removed.");
@@ -109,7 +115,7 @@ export default function contribute(server: PluginServerContext) {
     return { ok: true as const };
   });
   server.handle(signOut, async ({ accountId }, { paseo }) => {
-    if (logins.busy(accountId) || signingOut.has(accountId)) throw new Error("Wait for sign-in to finish.");
+    if (logins.busy(accountId) || signingOut.has(accountId) || [...launching.values()].includes(accountId)) throw new Error("Wait for sign-in or session startup to finish.");
     signingOut.add(accountId);
     try {
       if (!(await store.read()).accounts.some(({ id }) => id === accountId)) throw new Error("Account was removed.");
@@ -356,21 +362,25 @@ export default function contribute(server: PluginServerContext) {
         }
       }
       if (signingOut.has(target)) throw new Error("This account is signing out.");
-      await store.selectable(target);
-      if (firstChoice || request.reason === "create") catalog.check(target, model);
-      if (firstChoice) {
-        forgetInitial(request.agentId);
-        const timer = setTimeout(() => initial.delete(request.agentId), 5 * 60_000);
-        timer.unref();
-        initial.set(request.agentId, { account: target, timer });
-      }
-      if (next) adopting.set(request.agentId, target);
-      else adopting.delete(request.agentId);
-      if (target === SYSTEM) return;
-      return { ...request, env: { ...request.env, ...profiles.environment(target) } };
+      launching.set(request.agentId, target);
+      try {
+        await store.selectable(target);
+        if (firstChoice || request.reason === "create") catalog.check(target, model);
+        if (firstChoice) {
+          forgetInitial(request.agentId);
+          const timer = setTimeout(() => initial.delete(request.agentId), 5 * 60_000);
+          timer.unref();
+          initial.set(request.agentId, { account: target, timer });
+        }
+        if (next) adopting.set(request.agentId, target);
+        else adopting.delete(request.agentId);
+        if (target === SYSTEM) return;
+        return { ...request, env: { ...request.env, ...profiles.environment(target) } };
+      } catch (error) { launching.delete(request.agentId); throw error; }
     }),
-    server.on("agent.created", ({ agent }, { paseo }) => persistInitial(paseo, agent.id)),
+    server.on("agent.created", ({ agent }, { paseo }) => { launching.delete(agent.id); return persistInitial(paseo, agent.id); }),
     server.on("agent.turn_started", async ({ agent: item, turnId }, { paseo }) => {
+      launching.delete(item.id);
       if (!await profiles.manages(item.provider)) return;
       await persistInitial(paseo, item.id);
       recovery.started(item.id, turnId);
@@ -382,6 +392,7 @@ export default function contribute(server: PluginServerContext) {
       }
     }),
     server.on("agent.turn_ended", async ({ agent: item, outcome, turnId }, { paseo }) => {
+      launching.delete(item.id);
       if (!await profiles.manages(item.provider)) return;
       if (outcome.kind === "failed") {
         recovery.failed(paseo, item.id, turnId, outcome.error);
@@ -410,12 +421,14 @@ export default function contribute(server: PluginServerContext) {
       });
     }),
     server.on("agent.closed", ({ agent }) => {
+      launching.delete(agent.id);
       if (!switching.has(agent.id)) recovery.cancel(agent.id);
       forgetInitial(agent.id);
       adopting.delete(agent.id);
       preempting.delete(agent.id);
     }),
     server.on("agent.archived", ({ agent }) => {
+      launching.delete(agent.id);
       recovery.cancel(agent.id);
       forgetInitial(agent.id);
       adopting.delete(agent.id);
@@ -429,6 +442,7 @@ export default function contribute(server: PluginServerContext) {
     catalog.stop();
     recovery.stop();
     for (const id of initial.keys()) forgetInitial(id);
+    launching.clear();
     adopting.clear();
     preempting.clear();
   };

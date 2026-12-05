@@ -100,3 +100,23 @@ test("Workbench preserves the old disabled setting and never overwrites later us
   inheritArtifactPreference(root);
   assert.equal(JSON.parse(await readFile(file, "utf8")).values.enabled, true);
 });
+
+test("standalone artifacts plugin registers RPCs and rejects scopes outside the workspace", async t => {
+  const { default: contribute } = await import("../plugins/antigravity-artifacts/index.server");
+  const root = await mkdtemp(path.join(os.tmpdir(), "standalone-artifacts-"));
+  const previous = process.env.GEMINI_DIR;
+  process.env.GEMINI_DIR = root;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.GEMINI_DIR; else process.env.GEMINI_DIR = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  const handlers = new Map<string, Function>();
+  const stop = contribute({ handle: (contract: { name: string }, callback: Function) => handlers.set(contract.name, callback) } as unknown as PluginServerContext);
+  assert.deepEqual([...handlers.keys()].sort(), ["artifacts.list", "artifacts.read", "artifacts.search"]);
+  const paseo = { agents: { ref: () => ({ refresh: async () => null }), list: async () => ({ entries: [] }) } };
+  assert.deepEqual(await handlers.get("artifacts.list")!({ agentId: "missing", workspaceId: "w" }, { paseo }),
+    { status: process.platform === "linux" ? "unavailable" : "unsupported" });
+  assert.deepEqual(await handlers.get("artifacts.search")!({ query: "x" }, { paseo }), { items: [] });
+  await assert.rejects(handlers.get("artifacts.read")!({ agentId: "missing", workspaceId: "w", rootConversationId: "x", artifact: {} }, { paseo }));
+  stop();
+});

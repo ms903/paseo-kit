@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFile, writeFile, open, mkdir, rename, unlink, realpath } from "node:fs/promises";
+import { readFile, writeFile, open, mkdir, rename, unlink, realpath, rmdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +37,7 @@ async function detail(id) {
 }
 
 /** Inspect installed code and release pins before stopping the daemon or changing a source. */
-export async function planMigration(directory, readDetail = detail) {
+export async function planMigration(directory, readDetail = detail, { fetch = false } = {}) {
   const home = await realpath(directory);
   const configFile = path.join(home, "config.json");
   const sourcesFile = path.join(home, "plugins", "sources.json");
@@ -72,7 +72,10 @@ export async function planMigration(directory, readDetail = detail) {
     }
     const current = git(checkout, "rev-parse", "HEAD"), target = artifact.commit;
     try { git(checkout, "cat-file", "-e", `${target}^{commit}`); }
-    catch { git(checkout, "fetch", "--no-tags", record.remote, target); }
+    catch {
+      if (!fetch) { skipped.push({ id, reason: "发布提交尚未下载，执行迁移时再获取" }); continue; }
+      git(checkout, "fetch", "--no-tags", record.remote, target);
+    }
     const unchanged = git(checkout, "rev-parse", `${current}:${pluginPath}`) === git(checkout, "rev-parse", `${target}:${pluginPath}`);
     const align = unchanged && current !== target;
     if (align && git(checkout, "status", "--porcelain", "--untracked-files=normal")) {
@@ -93,14 +96,20 @@ async function lock(directory, name = ".kit-update-migration.lock") {
       return async () => { if (await readFile(file, "utf8") === content) await unlink(file); };
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
-      const existing = JSON.parse(await readFile(file, "utf8"));
-      if (!Number.isInteger(existing.pid) || existing.pid <= 0) throw new Error("迁移锁记录无法识别");
-      try { process.kill(existing.pid, 0); }
-      catch (error) {
-        if (error.code !== "ESRCH") throw error;
-        await unlink(file);
-        continue;
-      }
+      const reclaim = file + ".reclaim";
+      await mkdir(reclaim, { mode: 0o700 });
+      try {
+        let existing;
+        try { existing = JSON.parse(await readFile(file, "utf8")); }
+        catch (error) { if (error.code === "ENOENT") continue; throw error; }
+        if (!Number.isInteger(existing.pid) || existing.pid <= 0) throw new Error("迁移锁记录无法识别");
+        try { process.kill(existing.pid, 0); }
+        catch (error) {
+          if (error.code !== "ESRCH") throw error;
+          await unlink(file);
+          continue;
+        }
+      } finally { await rmdir(reclaim); }
       throw new Error("另一项来源迁移仍在运行");
     }
   }
@@ -338,7 +347,7 @@ async function main(args) {
       return;
     } else throw new Error(`无法识别参数 ${args[i]}`);
   }
-  const plan = await planMigration(home);
+  const plan = await planMigration(home, detail, { fetch: apply });
   for (const entry of plan.entries) console.log(`${entry.id}  ${entry.current.slice(0, 7)} → ${entry.target.slice(0, 7)}  ${entry.unchanged ? "已安装相同代码" : "有独立版本待更新"}`);
   for (const { id, reason } of plan.skipped) console.log(`${id}  跳过：${reason}`);
   if (!apply) { console.log("预览完成。使用 --apply 写入，正在运行的 daemon 还需 --restart 重新加载来源。"); return; }

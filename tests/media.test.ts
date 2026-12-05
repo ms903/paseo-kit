@@ -1,3 +1,4 @@
+import * as fs from "node:fs/promises";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -490,4 +491,43 @@ test("Windows tool discovery and media labels handle drive and UNC paths", async
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("uploads reject replaced part files and downloads reject changed snapshots", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "media-identity-"));
+  const { createTransfers } = await import("../plugins/media-studio/server/transfer");
+  const transfers = createTransfers();
+  t.after(async () => { await transfers.dispose(); await fs.rm(root, { recursive: true, force: true }); });
+  const location = { host: localHost, path: root, ref: root };
+  const upload = await transfers.begin(location, { name: "x.bin", size: 1, fingerprint: "x" });
+  const part = path.join(root, (await fs.readdir(root))[0]);
+  await fs.rename(part, part + ".old");
+  await fs.writeFile(part, "z");
+  await assert.rejects(transfers.write({ uploadId: upload.uploadId, offset: 0, base64: "eA==" }), /changed/);
+  const download = await transfers.openDownload({ host: localHost, path: part, ref: part });
+  await fs.writeFile(part, "longer");
+  await assert.rejects(transfers.readDownload({ transferId: download.transferId, offset: 0 }), /changed/);
+  await transfers.abort(upload.uploadId);
+});
+
+test("failed or signalled audio sampling never populates waveform cache", async () => {
+  const { waveform } = await import("../plugins/media-studio/server/stills");
+  const { EventEmitter } = await import("node:events");
+  const { PassThrough } = await import("node:stream");
+  let calls = 0;
+  const host = { ...localHost,
+    stat: async () => ({ size: 100, mtimeMs: 42, isFile: true, isDirectory: false }),
+    tools: async () => ({ ffmpeg: "ffmpeg", ffprobe: "ffprobe", encoders: [], version: "test" }),
+    run: async () => ({ code: 0, stderr: "", stdout: Buffer.from(JSON.stringify({ format: { duration: "1" }, streams: [{ codec_type: "audio", codec_name: "aac" }] })) }),
+    spawn: async () => {
+      calls++;
+      const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
+      setImmediate(() => { child.stdout.emit("data", Buffer.alloc(160)); child.emit("close", calls === 1 ? 1 : null, "SIGKILL"); });
+      return child as any;
+    },
+  };
+  const ref = "/failed-wave-" + Date.now() + ".wav";
+  await assert.rejects(waveform({ host, path: ref, ref }, 10));
+  await assert.rejects(waveform({ host, path: ref, ref }, 10));
+  assert.equal(calls, 2);
 });

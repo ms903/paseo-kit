@@ -2,7 +2,7 @@ import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { NativeRequest } from "../shared/requests";
 import { readRequestLines } from "./request-jsonl";
-import { count, milliseconds, object, record, safeError, splitUsage, stamp, text } from "./request-record";
+import { usdTicks, milliseconds, object, record, safeError, splitUsage, stamp, text } from "./request-record";
 
 /** Grok Build's updates.jsonl is authoritative at turn/model granularity. */
 export async function readGrokRequests(file: string, since: number, signal: AbortSignal) {
@@ -39,12 +39,12 @@ export async function readGrokRequests(file: string, since: number, signal: Abor
       const duration = nativeDuration ?? (started !== null ? milliseconds(at - started) : null);
       const ttft = milliseconds(update.ttftMs ?? object(update.timings).ttftMs) ??
         (started !== null && first !== null ? milliseconds(first - started) : null);
-      const ticks = count(raw.costUsdTicks);
+      const cost = usdTicks(raw.costUsdTicks);
       const row = record("grok", currentSession, eventId + ":" + (id ?? "unknown") + ":" + (compact ? "compact" : failed ? "error" : "usage"), at, {
         ...tokens, model: id, modelBasis: Object.keys(models).length ? "response" : id ? "session" : "unknown",
         kind: compact ? "compaction" : "turn", status: failed ? "error" : compact ? "recorded" : "success",
         durationMs: duration, ttftMs: ttft, timing: duration !== null || ttft !== null ? "turn" : "unknown",
-        recordedCost: ticks !== null && ticks > 0 ? ticks / 1e10 : null,
+        recordedCost: cost,
         error: failed ? safeError(update.error ?? update.message) : null,
       });
       if (at >= since && !rows.has(row.id)) rows.set(row.id, row);

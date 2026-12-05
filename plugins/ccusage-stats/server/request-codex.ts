@@ -6,6 +6,7 @@ import { milliseconds, object, record, safeError, splitUsage, stamp, text } from
 export async function readCodexRequests(file: string, since: number, signal: AbortSignal) {
   let session = /([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\.jsonl(?:\.zst)?$/i.exec(file)?.[1] ?? basename(file);
   let model: string | null = null, effort: string | null = null, tier: string | null = null;
+  let sessionEstablished = session !== basename(file), forked = false;
   let forkAt = 0, lastTotal = "", lastResponse: string | null = null;
   const rows = new Map<string, NativeRequest>(), compactions = new Set<string>();
   const knownResponses = new Map<string, NativeRequest>();
@@ -18,8 +19,8 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
   const skipped = await readRequestLines(file, signal, (entry, line) => {
     const payload = object(entry.payload), at = stamp(entry.timestamp);
     if (entry.type === "session_meta") {
-      session = text(payload.id) ?? session;
-      if (payload.forked_from_id) forkAt = at ?? 0;
+      if (!sessionEstablished && text(payload.id)) { session = text(payload.id)!; sessionEstablished = true; }
+      if (payload.forked_from_id) { forked = true; forkAt = Math.max(forkAt, at ?? 0); }
       return;
     }
     const info = object(payload.info);
@@ -31,7 +32,10 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
       return;
     }
     if (entry.type === "event_msg" && payload.type === "thread_settings_applied") {
-      tier = text(object(payload.thread_settings).service_tier) ?? tier; return;
+      const settings = object(payload.thread_settings);
+      if (Object.hasOwn(settings, "service_tier") && settings.service_tier === null) tier = null;
+      else tier = text(settings.service_tier) ?? tier;
+      return;
     }
     if (!at) return;
     if (entry.type === "compacted") {
@@ -55,14 +59,22 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
     const totalKey = cumulative ? JSON.stringify(cumulative) : "";
     const raw = object(direct ? payload.usage : info.last_token_usage);
     let usage = Object.keys(raw).length ? splitUsage(raw) : null;
-    if (!direct && totalKey && totalKey === lastTotal) return;
+    if (!direct && totalKey && totalKey === lastTotal) { lastResponse = null; return; }
+    if (!usage && cumulative && forked && !lastTotal) { lastTotal = totalKey; return; }
     if (!usage && cumulative) {
       const previous = lastTotal ? JSON.parse(lastTotal) as typeof cumulative : null;
+      const reset = previous && ["input", "cached", "cacheWrite", "output"].some(key =>
+        cumulative[key as keyof typeof cumulative] !== null && cumulative[key as keyof typeof cumulative]! < (previous[key as keyof typeof previous] ?? 0));
       usage = { ...cumulative };
       for (const key of ["input", "cached", "cacheWrite", "output"] as const)
-        usage[key] = cumulative[key] === null ? null : Math.max(0, cumulative[key]! - (previous?.[key] ?? 0));
+        usage[key] = cumulative[key] === null ? null : Math.max(0, cumulative[key]! - (reset ? 0 : previous?.[key] ?? 0));
     }
-    if (!direct && totalKey) lastTotal = totalKey;
+    if (totalKey) lastTotal = totalKey;
+    else if (direct && usage) {
+      const previous = lastTotal ? JSON.parse(lastTotal) as typeof usage : null;
+      lastTotal = JSON.stringify(Object.fromEntries(Object.entries(usage).map(([key, value]) =>
+        [key, value === null ? null : value + (previous?.[key as keyof typeof usage] ?? 0)])));
+    }
     if (!usage || !Object.values(usage).some(value => value !== null && value > 0)) return;
     const current = explicitModel ?? model;
     const previous = !direct && lastResponse ? knownResponses.get(lastResponse) : undefined;

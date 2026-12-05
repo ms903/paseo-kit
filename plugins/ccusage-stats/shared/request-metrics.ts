@@ -23,7 +23,8 @@ export function requestSpeed(row: Pick<NativeRequest, "kind" | "output" | "decod
 /** Compare complete chronological streams before applying a UI filter or page boundary. */
 export function annotateCacheAnomalies(rows: readonly NativeRequest[]) {
   const anomalies = new Map<string, CacheAnomaly>();
-  const ordered = rows.filter(row => row.status !== "error").slice().sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
+  const ordered = rows.filter(row => row.status !== "error").slice().sort((a, b) => a.at - b.at ||
+    (a.kind === "compaction" ? -1 : 0) - (b.kind === "compaction" ? -1 : 0) || a.id.localeCompare(b.id));
   const keyFor = (row: NativeRequest) => JSON.stringify([row.provider, row.account, row.session, row.model, row.effort, row.kind === "turn"]);
   // A zero cache read is meaningful only for a model that demonstrably supports caching.
   const cachedModels = new Set<string>();
@@ -31,8 +32,8 @@ export function annotateCacheAnomalies(rows: readonly NativeRequest[]) {
   for (const row of ordered) {
     if (row.kind === "compaction") {
       for (const key of new Set([...previous.keys(), ...cachedModels])) {
-        const [provider, account, session] = JSON.parse(key);
-        if (provider === row.provider && account === row.account && session === row.session) {
+        const [provider, , session] = JSON.parse(key);
+        if (provider === row.provider && session === row.session) {
           previous.delete(key); cachedModels.delete(key);
         }
       }

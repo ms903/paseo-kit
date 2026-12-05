@@ -108,11 +108,11 @@ function duration(buf) {
   const seconds = count(buf, 1) + count(buf, 2) / 1e9;
   return seconds > 0 && seconds < 24 * 3600 ? seconds : 0;
 }
-function stepTimestamp(metadata) { return timestamp(field(metadata, 8)) || timestamp(field(metadata, 1)); }
+function stepTimestamp(metadata) { return millis(metadata, 8) || millis(metadata, 1); }
 // Planner metadata fields follow agent-speed's documented AGY SQLite format (MIT).
 function millis(metadata, n) {
   const stamp = field(metadata, n), seconds = timestamp(stamp);
-  return seconds ? seconds * 1000 + Math.min(count(stamp, 2), 999999999) / 1e6 : 0;
+  return seconds ? seconds * 1000 + Math.floor(Math.min(count(stamp, 2), 999999999) / 1e6) : 0;
 }
 function plannerStats(record) {
   if (record?.step_type !== 15 || [1, 2, 6, 7, 8, 9, 11, 12].includes(record.status)) return null;
@@ -216,12 +216,13 @@ for (const file of files) {
         if (!(inputTokens + outputTokens + cacheReadTokens) && !error) continue;
         if (!Number.isSafeInteger(inputTokens + outputTokens + cacheReadTokens)) continue;
         const indices = linkedSteps(data, row.idx, event);
-        const seconds = timestamp(field(field(event, 9), 4)) || indices.map(index => stepTimestamp(step?.get(index)?.metadata)).find(Boolean) || 0;
+        const atMs = millis(field(event, 9), 4) || indices.map(index => stepTimestamp(step?.get(index)?.metadata)).find(Boolean) || 0;
+        const seconds = atMs / 1000;
         const response = text(usage, 11);
         if (response && seenResponses.has(response)) continue;
         if (!seconds) continue;
         if (details) {
-          const at = millis(field(event, 9), 4) || seconds * 1000;
+          const at = atMs;
           if (at >= since) {
             let requestId = response;
             if (!requestId) for (const pair of fields(event, 20)) {

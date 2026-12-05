@@ -27,6 +27,7 @@ function isRecoverable(agent: {
 async function scanClosedAgents(paseo: Paseo): Promise<Map<string, ClosedAgent[]>> {
   const grouped = new Map<string, ClosedAgent[]>();
   let cursor: string | undefined;
+  const seen = new Set<string>();
   do {
     const result = await paseo.agents.list({
       filter: { includeArchived: true },
@@ -48,6 +49,8 @@ async function scanClosedAgents(paseo: Paseo): Promise<Map<string, ClosedAgent[]
       grouped.set(agent.workspaceId, agents);
     }
     cursor = result.pageInfo.hasMore ? (result.pageInfo.nextCursor ?? undefined) : undefined;
+    if (cursor && seen.has(cursor)) break;
+    if (cursor) seen.add(cursor);
   } while (cursor);
   return grouped;
 }

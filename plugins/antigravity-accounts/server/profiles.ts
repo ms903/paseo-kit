@@ -1,5 +1,5 @@
 import { access, lstat, mkdir, open, readdir, readlink, realpath, stat, symlink, unlink } from "node:fs/promises";
-import { constants } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { z } from "zod";
@@ -74,6 +74,8 @@ export class Profiles {
     return {
       [LAUNCH_HOME]: home,
       HOME: home,
+      ...(!Object.hasOwn(process.env, "GIT_CONFIG_GLOBAL") && existsSync(join(process.env.HOME || homedir(), ".gitconfig"))
+        ? { GIT_CONFIG_GLOBAL: join(process.env.HOME || homedir(), ".gitconfig") } : {}),
       GEMINI_DIR: join(home, ".gemini"),
       XDG_CONFIG_HOME: join(home, ".config"),
       XDG_DATA_HOME: join(home, ".local", "share"),

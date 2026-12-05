@@ -65,11 +65,12 @@ function key(provider: string, id: string) {
 
 export function createAgentRoster(connect = nativeConnection, live?: (id: string, turn?: string) => TurnObservation | undefined,
   agyRoster?: ReportCache["agyRoster"]) {
+  let stopped = false;
   let pending: Promise<Wire | undefined> | undefined, retryAt = 0;
   const snapshots = new Map<string, { at: number; children: Child[] }>();
   let unsubscribe: (() => void) | undefined;
   function watch(paseo: Paseo) {
-    if (unsubscribe || typeof paseo.observeEvents !== "function") return;
+    if (stopped || unsubscribe || typeof paseo.observeEvents !== "function") return;
     const feed = paseo.observeEvents(["agent.provider_subagents.update"]);
     const off = feed.subscribe({ snapshot() { snapshots.clear(); }, update(event) {
       if (event.type !== "agent.provider_subagents.update" || event.payload.kind === "timeline") return;
@@ -84,15 +85,22 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
     unsubscribe = () => { off(); void feed.release().catch(() => {}); };
   }
   async function connection(serverId: string) {
+    if (stopped) return;
     let wire = await pending;
+    if (stopped) return;
     if (wire?.getConnectionState().status === "connected") return wire;
     if (Date.now() < retryAt) return;
     retryAt = Date.now() + 8000;
     await wire?.close().catch(() => {});
-    pending = connect(serverId).catch(() => undefined);
+    if (stopped) return;
+    pending = connect(serverId).then(async wire => {
+      if (stopped) { await wire?.close(); return; }
+      return wire;
+    }).catch(() => undefined);
     return pending;
   }
   async function read(paseo: Paseo, id: string, scope: "session" | "active") {
+    if (stopped) return { members: [], partial: true };
     watch(paseo);
     const agents = new Map<string, Agent>();
     const ref = paseo.agents.ref(id);
@@ -164,7 +172,7 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
         if (!cached || Date.now() - cached.at >= (a.status === "running" || cached.children.some(c => c.status === "running") || scope === "session" ? 5000 : 120_000)) {
           const listed = await wire.listProviderSubagents(a.id, { timeout: 2200 }).catch(() => null);
           if (!listed) partial = true;
-          else if (snapshots.get(a.id) === cached) {
+          else if (!stopped && snapshots.get(a.id) === cached) {
             cached = { at: Date.now(), children: listed.subagents };
             snapshots.set(a.id, cached);
           } else cached = snapshots.get(a.id);
@@ -222,5 +230,5 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
       Number(b.id === id) - Number(a.id === id) || Number(!!a.parent) - Number(!!b.parent) || a.title.localeCompare(b.title));
     return { members: ordered, partial };
   }
-  return { read, async stop() { unsubscribe?.(); unsubscribe = undefined; snapshots.clear(); const closing = pending; pending = undefined; retryAt = 0; await (await closing)?.close(); } };
+  return { read, async stop() { stopped = true; unsubscribe?.(); unsubscribe = undefined; snapshots.clear(); const closing = pending; pending = undefined; retryAt = 0; await (await closing)?.close(); } };
 }
