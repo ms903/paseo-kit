@@ -10,15 +10,22 @@ interface DomElement {
   click(): void;
 }
 
+interface EditableTarget {
+  tagName?: string;
+  isContentEditable?: boolean;
+  closest?(selector: string): unknown;
+}
+
 interface KeyEvent {
   key?: string;
   code?: string;
+  isComposing?: boolean;
   metaKey: boolean;
   ctrlKey: boolean;
   shiftKey: boolean;
   altKey: boolean;
   repeat: boolean;
-  target?: { tagName?: string; isContentEditable?: boolean; closest?(selector: string): unknown };
+  target?: EditableTarget | null;
   defaultPrevented: boolean;
   preventDefault(): void;
 }
@@ -32,6 +39,7 @@ interface PaneElement {
 declare const document: {
   createElement(tag: string): DomElement;
   body: DomElement;
+  activeElement?: EditableTarget | null;
   querySelectorAll(selector: string): ArrayLike<PaneElement>;
 };
 interface SaveWritable {
@@ -80,6 +88,16 @@ export function saveFile(parts: readonly Uint8Array[], name: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
+const EDITABLE_SELECTOR =
+  'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], .cm-editor, .monaco-editor, .xterm';
+
+function isEditableTarget(node: EditableTarget | null | undefined): boolean {
+  if (!node) return false;
+  if (node.isContentEditable) return true;
+  if (/^(input|textarea|select)$/i.test(node.tagName ?? "")) return true;
+  return Boolean(node.closest?.(EDITABLE_SELECTOR));
+}
+
 /**
  * Calls `onSave` for Cmd+S on macOS and Ctrl+S elsewhere. A key press something else already
  * handled, such as the file editor saving its changes, is left alone.
@@ -87,12 +105,11 @@ export function saveFile(parts: readonly Uint8Array[], name: string): void {
 export function listenForSaveShortcut(onSave: (event: KeyEvent) => void): () => void {
   if (!isWeb) return () => {};
   const listener = (event: KeyEvent) => {
-    if (event.defaultPrevented || event.repeat || event.shiftKey || event.altKey) return;
-    const target = event.target;
-    if (target?.isContentEditable || /^(input|textarea|select)$/i.test(target?.tagName ?? "") || target?.closest?.('[contenteditable="true"], .monaco-editor, .cm-editor')) return;
-    // The physical S key, so the shortcut also works on layouts where it types another letter.
-    // Autofill dispatches keydown events without a key, hence the fallbacks.
-    if (event.code !== "KeyS" && (event.key ?? "").toLowerCase() !== "s") return;
+    if (event.defaultPrevented || event.isComposing || event.repeat || event.shiftKey || event.altKey) return;
+    if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return;
+    // Prefer event.key for non-QWERTY layouts; fall back to physical KeyS when key is absent.
+    const key = event.key && event.key !== "Unidentified" ? event.key.toLowerCase() : "";
+    if (key ? key !== "s" : event.code !== "KeyS") return;
     if (isMac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey) return;
     onSave(event);
   };
@@ -167,9 +184,14 @@ export interface SaveSink extends SaveWritable { validateSize(size: number): voi
 export async function openSaveSink(name: string): Promise<SaveSink> {
   if (!isWeb) throw new Error("Downloads require a browser or desktop app");
   if (window.showSaveFilePicker) {
-    const handle = await window.showSaveFilePicker({ suggestedName: name });
-    const writable = await handle.createWritable();
-    return { write: (bytes) => writable.write(bytes), close: () => writable.close(), abort: () => writable.abort(), validateSize() {} };
+    try {
+      const handle = await window.showSaveFilePicker({ suggestedName: name });
+      const writable = await handle.createWritable();
+      return { write: (bytes) => writable.write(bytes), close: () => writable.close(), abort: () => writable.abort(), validateSize() {} };
+    } catch (error) {
+      if ((error as { name?: string } | null)?.name === "AbortError") throw error;
+      // Fall back to the browser's default download flow when the picker cannot be used.
+    }
   }
   const limit = 64 * 1024 * 1024;
   let received = 0;

@@ -92,6 +92,38 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
     }
     return false;
   }
+  function needsClock() {
+    if (disposed || !watchers.size) return false;
+    for (const entry of attachments.values()) {
+      if (entry.store.isRunning() || entry.trend !== undefined) return true;
+    }
+    if (supportsFocus) {
+      if (watchers.size > 1 || roots.size !== watchers.size) return true;
+      for (const id of watchers.keys()) {
+        if (book.get(id)?.status === "running") return true;
+      }
+    }
+    return false;
+  }
+  function updateClock() {
+    if (!needsClock()) {
+      if (clock !== undefined) {
+        clearInterval(clock);
+        clock = undefined;
+      }
+      return;
+    }
+    clock ??= setInterval(() => {
+      // Web retains hidden chats in a React freeze boundary, so a pill's
+      // effects can stay mounted after the focused composer changes.
+      if (supportsFocus) {
+        const focused = watchedRoots();
+        if (focused.size !== roots.size || [...focused].some(id => !roots.has(id))) sync();
+      }
+      if (sampleTrends() || [...attachments.values()].some(entry => entry.store.isRunning())) notify();
+      updateClock();
+    }, 500);
+  }
   function sampleTrends() {
     const second = Math.floor(Date.now() / 1_000);
     let changed = false;
@@ -155,6 +187,7 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
           entry.settleTimer = setTimeout(() => { entry.settleTimer = undefined; sync(); }, 1500);
         }
       }
+      updateClock();
       notify();
     });
     try {
@@ -208,26 +241,30 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
     if (disposed) return;
     if (updating) { updateAgain = true; return; }
     updating = true;
-    do {
-      updateAgain = false;
-      roots = watchedRoots();
-      const wanted = new Set(roots);
-      // A descendant may itself be waiting on its own workers. Follow the transitive subtree,
-      // keeping one attachment even if two open views share a worker.
-      const children = new Map<string, string[]>();
-      for (const [child, parent] of parents) {
-        const entry = attachments.get(child);
-        if (book.get(child)?.status !== "running" && !entry?.store.isRunning() && entry?.settleTimer === undefined) continue;
-        const list = children.get(parent) ?? [];
-        list.push(child);
-        children.set(parent, list);
-      }
-      for (const id of wanted) for (const child of children.get(id) ?? []) wanted.add(child);
-      for (const id of attachments.keys()) if (!wanted.has(id)) detach(id);
-      for (const id of wanted) if (!attachments.has(id)) attach(id);
-      for (const entry of attachments.values()) entry.stream?.syncWaits();
-    } while (updateAgain);
-    updating = false;
+    try {
+      do {
+        updateAgain = false;
+        roots = watchedRoots();
+        const wanted = new Set(roots);
+        // A descendant may itself be waiting on its own workers. Follow the transitive subtree,
+        // keeping one attachment even if two open views share a worker.
+        const children = new Map<string, string[]>();
+        for (const [child, parent] of parents) {
+          const entry = attachments.get(child);
+          if (book.get(child)?.status !== "running" && !entry?.store.isRunning() && entry?.settleTimer === undefined) continue;
+          const list = children.get(parent) ?? [];
+          list.push(child);
+          children.set(parent, list);
+        }
+        for (const id of wanted) for (const child of children.get(id) ?? []) wanted.add(child);
+        for (const id of attachments.keys()) if (!wanted.has(id)) detach(id);
+        for (const id of wanted) if (!attachments.has(id)) attach(id);
+        for (const entry of attachments.values()) entry.stream?.syncWaits();
+      } while (updateAgain);
+    } finally {
+      updating = false;
+    }
+    updateClock();
     notify();
   }
   return {
@@ -246,8 +283,15 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
       book.set(row.id, agent);
       const changed = rememberParent(row.id, agent);
       attachments.get(row.id)?.stream?.snapshot(agent);
-      if ((changed || restored || (parents.has(row.id) && previous?.status !== row.status)) && watchers.size) sync();
-      else if (previous?.title !== row.title && attachments.has(row.id)) notify();
+      const focusChanged = supportsFocus && watchers.size > 0 && (() => {
+        const focused = watchedRoots();
+        return focused.size !== roots.size || [...focused].some(id => !roots.has(id));
+      })();
+      if ((changed || restored || focusChanged || (parents.has(row.id) && previous?.status !== row.status)) && watchers.size) sync();
+      else {
+        if (previous?.title !== row.title && attachments.has(row.id)) notify();
+        updateClock();
+      }
     },
     remove(id: string) {
       book.delete(id);
@@ -275,15 +319,6 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
       watchers.set(id, viewer);
       calibration.load();
       sync();
-      clock ??= setInterval(() => {
-        // Web retains hidden chats in a React freeze boundary, so a pill's
-        // effects can stay mounted after the focused composer changes.
-        if (supportsFocus) {
-          const focused = watchedRoots();
-          if (focused.size !== roots.size || [...focused].some(id => !roots.has(id))) sync();
-        }
-        if (sampleTrends() || [...attachments.values()].some(entry => entry.store.isRunning())) notify();
-      }, 500);
       return () => {
         viewer.listeners.delete(fn);
         if (!viewer.listeners.size) { watchers.delete(id); unavailable.delete(id); }

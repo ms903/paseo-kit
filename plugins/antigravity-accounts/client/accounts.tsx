@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Linking, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useComposer, useRpc, useSettings, useTranslation, type PluginHostProps, type PluginPopoverProps,
@@ -41,6 +41,14 @@ function Action({ text, onPress, theme, disabled = false, primary = false }: {
 }
 
 const actionRow = { flexDirection: "row", flexWrap: "wrap", gap: 6 } as const;
+
+function isHttpsUrl(raw: string): boolean {
+  try {
+    return new URL(raw).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 const SAMPLE_QUOTA = { observedAt: "2026-01-01T00:00:00Z", plan: null,
   windows: [{ id: "gemini-5h", pool: "Gemini", label: "5H", period: "5h", remaining: null, resetAt: null }] };
 
@@ -80,6 +88,19 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
   const [pendingLogin, setPendingLogin] = useState<RpcOutput<typeof startLogin> & { accountId: string }>();
   const [loginCode, setLoginCode] = useState("");
   const [signingIn, setSigningIn] = useState(false);
+  const mountedRef = useRef(true);
+  const pendingLoginIdRef = useRef<string | null>(null);
+  pendingLoginIdRef.current = pendingLogin?.id ?? null;
+  const cancelRef = useRef(cancel);
+  cancelRef.current = cancel;
+  useEffect(() => () => {
+    mountedRef.current = false;
+    const id = pendingLoginIdRef.current;
+    if (id) {
+      pendingLoginIdRef.current = null;
+      void cancelRef.current({ id }).catch(() => {});
+    }
+  }, []);
   const lookup = useRpc(assigned);
   const moveSessions = useRpc(migrate);
   const recoverRpc = useRpc(recover);
@@ -136,7 +157,7 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
           <Action theme={theme} primary text={t("add")} onPress={() => setEdited("new")} />
         </View>
       </View>
-      {params?.agentId && <SwitchOptions host={host} theme={theme} layout={layout} agentId={params.agentId} />}
+      {params?.agentId && <SwitchOptions key={params.agentId ?? "global"} host={host} theme={theme} layout={layout} agentId={params.agentId} />}
       {(data.error ?? quotaPanel.error) && <Text style={caption}>{(data.error ?? quotaPanel.error)?.message}</Text>}
       {edited === "new" && <SettingsCard>
         <View style={{ padding: 14 }}>
@@ -153,8 +174,19 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
             setLoginCode("");
             setCommand(undefined);
             void start({ accountId: account.id }).then(
-              (attempt) => setPendingLogin({ ...attempt, accountId: account.id }), (error) => toast.error(String(error)),
-            ).finally(() => setSigningIn(false));
+              (attempt) => {
+                if (!mountedRef.current) {
+                  void cancelRef.current({ id: attempt.id }).catch(() => {});
+                  return;
+                }
+                setPendingLogin({ ...attempt, accountId: account.id });
+              },
+              (error) => {
+                if (mountedRef.current) toast.error(String(error));
+              },
+            ).finally(() => {
+              if (mountedRef.current) setSigningIn(false);
+            });
           };
           const terminal = () => void loginRpc({ accountId: account.id }).then(
             ({ command }) => setCommand({ accountId: account.id, value: command }), (error) => toast.error(String(error)),
@@ -184,8 +216,13 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
             {pendingLogin?.accountId === account.id && <SettingsCard>
               <View style={{ padding: 12, gap: 9 }}>
                 <View style={actionRow}>
-                  <Action theme={theme} text={t("openGoogle")} onPress={() => void Linking.openURL(pendingLogin.url)
-                    .catch((error) => toast.error(String(error)))} />
+                  <Action theme={theme} text={t("openGoogle")} onPress={() => {
+                    if (!isHttpsUrl(pendingLogin.url)) {
+                      toast.error(t("loginRestart"));
+                      return;
+                    }
+                    void Linking.openURL(pendingLogin.url).catch((error) => toast.error(String(error)));
+                  }} />
                   <Action theme={theme} text={t("copyLoginLink")}
                     onPress={() => copy(pendingLogin.url, t("loginLinkCopied"))} />
                 </View>
@@ -193,24 +230,37 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
                   maxLength={4096} accessibilityLabel={t("loginCode")} placeholder={t("loginCode")} />
                 <View style={actionRow}>
                   <Action theme={theme} text={t("completeLogin")} disabled={signingIn || !loginCode.trim()} onPress={() => {
+                    const attempt = pendingLogin;
+                    const code = loginCode.trim();
                     setSigningIn(true);
                     setLoginCode("");
-                    void finish({ id: pendingLogin.id, code: loginCode.trim() }).then((result) => {
+                    void finish({ id: attempt.id, code }).then((result) => {
+                      if (!mountedRef.current) return;
                       if (!result.ok) {
-                        if (result.issue !== "different-attempt" && result.issue !== "invalid-code") setPendingLogin(undefined);
+                        if (result.issue !== "different-attempt" && result.issue !== "invalid-code") {
+                          pendingLoginIdRef.current = null;
+                          setPendingLogin(undefined);
+                        }
                         toast.error(t(loginMessages[result.issue]));
                         return;
                       }
+                      pendingLoginIdRef.current = null;
                       setPendingLogin(undefined);
-                      quotaPanel.refresh(pendingLogin.accountId);
+                      quotaPanel.refresh(attempt.accountId);
                       void data.refetch();
                     }, (error) => {
+                      if (!mountedRef.current) return;
+                      pendingLoginIdRef.current = null;
                       setPendingLogin(undefined);
                       toast.error(error instanceof Error ? error.message : t("loginRestart"));
-                    }).finally(() => setSigningIn(false));
+                    }).finally(() => {
+                      if (mountedRef.current) setSigningIn(false);
+                    });
                   }} />
                   <Action theme={theme} text={t("cancel")} disabled={signingIn} onPress={() => {
-                    void cancel({ id: pendingLogin.id }).catch(() => {});
+                    const id = pendingLogin.id;
+                    pendingLoginIdRef.current = null;
+                    void cancel({ id }).catch(() => {});
                     setPendingLogin(undefined);
                     setLoginCode("");
                   }} />
@@ -390,7 +440,7 @@ export function SwitchOptions({ host, theme, agentId }: PluginHostProps & { agen
     {next && <Text style={{ color: theme.colors.foregroundMuted }}>{t("next")} · {next.label}</Text>}
     {current.error && <Text style={{ color: theme.colors.statusDanger }}>{current.error.message}</Text>}
     <SettingsCard>
-      <SettingsSelect label={t("choose")} value={choice} options={accounts.data?.entries.filter(selectable).map((entry) => ({
+      <SettingsSelect label={t("choose")} value={choice} disabled={update.isPending} options={accounts.data?.entries.filter(selectable).map((entry) => ({
         label: [entry.label, quotaChoiceLabel(entry.quota?.windows ?? [], current.data?.model, locale)].filter(Boolean).join(" · "), value: entry.id,
       })) ?? []} onValueChange={setTarget} />
     </SettingsCard>
@@ -401,13 +451,13 @@ export function SwitchOptions({ host, theme, agentId }: PluginHostProps & { agen
         onPress={() => update.mutate({ next: choice, when: "on-open" })} />
       <Action text={t("now")} theme={theme} disabled={update.isPending || choice === active?.id || !compatible || current.data?.busy}
         onPress={() => update.mutate({ next: choice, when: "now" })} />
-      {next && <Action text={t("clear")} theme={theme} onPress={() => update.mutate({ next: null, when: "on-open" })} />}
+      {next && <Action text={t("clear")} theme={theme} disabled={update.isPending} onPress={() => update.mutate({ next: null, when: "on-open" })} />}
     </View>
   </View>;
 }
 
 export function AccountPopover(props: PluginButtonContentProps) {
-  return props.context === "agent" ? <SwitchOptions {...props} /> : null;
+  return props.context === "agent" ? <SwitchOptions key={props.agentId ?? "global"} {...props} /> : null;
 }
 
 function QuotaPopover({ theme, host, close, openScreen }: PluginPopoverProps) {

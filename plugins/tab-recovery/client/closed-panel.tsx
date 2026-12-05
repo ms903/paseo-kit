@@ -3,7 +3,7 @@ import { useAgent, useRpc, useSettings, type PluginWorkspacePanelProps } from "@
 import { FlatList, Icon, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, Text, TextInput, View } from "react-native";
 import { historySettings } from "../shared/settings";
 import { closedAgentsRpc, restoreAgentRpc, type ClosedAgent } from "../shared/agents";
 
@@ -31,16 +31,21 @@ function WorkspaceClosedAgents({ theme, host, layout, workspaceId, navigation }:
   const [searchFocused, setSearchFocused] = useState(false);
   const [restoring, setRestoring] = useState<string | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
+  const busyRef = typeof useRef === "function" ? useRef<string | null>(null) : useState<{ current: string | null }>({ current: null })[0];
 
   async function reopen(agent: ClosedAgent) {
-    if (restoring || opening) return;
+    if (busyRef.current || restoring || opening) return;
+    busyRef.current = agent.id;
     setRestoring(agent.id);
+    let opened = false;
     try {
       await restore({ workspaceId, agentId: agent.id });
+      opened = true;
       setOpening(agent.id);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
+      if (!opened) busyRef.current = null;
       setRestoring(null);
       void closed.refetch();
     }
@@ -73,7 +78,10 @@ function WorkspaceClosedAgents({ theme, host, layout, workspaceId, navigation }:
           <TextInput accessibilityLabel={"Search by title, provider or model"} placeholder={"Search by title, provider or model"}
             placeholderTextColor={muted} autoCapitalize="none" autoCorrect={false} returnKeyType="search"
             value={search} onChangeText={setSearch} onFocus={() => setSearchFocused(true)} onBlur={() => setSearchFocused(false)}
-            style={{ outlineWidth: 0, flex: 1, minWidth: 0, minHeight: layout.compact ? 44 : 36, fontSize: 14, color: theme.colors.foreground }} />
+            style={[
+              { flex: 1, minWidth: 0, minHeight: layout.compact ? 44 : 36, fontSize: 14, color: theme.colors.foreground },
+              Platform?.OS === "web" ? ({ outlineWidth: 0, outlineStyle: "none" } as unknown as Record<string, never>) : undefined,
+            ]} />
           {!!search && <Pressable accessibilityRole="button" accessibilityLabel={"Clear search"}
             onPress={() => setSearch("")} style={{ width: layout.compact ? 44 : 36, alignSelf: "stretch",
               alignItems: "center", justifyContent: "center" }}>
@@ -114,6 +122,7 @@ function WorkspaceClosedAgents({ theme, host, layout, workspaceId, navigation }:
           hostId={host.id}
           navigation={navigation}
           onDone={(opened) => {
+            busyRef.current = null;
             setOpening(null);
             if (!opened) toast.show("Agent restored. Open it from the sidebar.", { variant: "success" });
           }}

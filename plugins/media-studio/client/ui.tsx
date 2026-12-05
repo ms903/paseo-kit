@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import type { ReactNode } from "react";
-import { ActivityIndicator, Pressable, Text, View, type PressableStateCallbackType, type StyleProp, type ViewStyle } from "react-native";
+import { ActivityIndicator, Platform, Pressable, Text, View, type PressableStateCallbackType, type StyleProp, type ViewStyle } from "react-native";
 
 // Building blocks shared by the panel, the file panel and the chat cards. Controls are quiet by
 // default (no border, a soft background on hover or press) so the media stays the focus; only the
@@ -315,7 +315,7 @@ export function Message({
 }
 
 /** Removes the browser's focus outline from a text field that draws its own frame (web only). */
-export const NO_OUTLINE = { outlineWidth: 0, outlineStyle: "none" } as unknown as Record<string, never>;
+export const NO_OUTLINE = (Platform.OS === "web" ? { outlineWidth: 0, outlineStyle: "none" } : {}) as unknown as Record<string, never>;
 
 export function kindIcon(kind: string): string {
   if (kind === "video") return "Film";

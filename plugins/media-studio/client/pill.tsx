@@ -122,11 +122,19 @@ export function contributeMediaPills(client: PluginClientContext): () => void {
     agents.clear();
   };
 
+  let unsubscribeAgents: (() => void) | undefined;
+  let agentSubscription: { release?: () => Promise<unknown> | void } | undefined;
+
   // The list subscription delivers the agents, then updates, and a fresh snapshot after a reconnect.
   void client.paseo.agents
     .list({ subscribe: {}, signal: lifetime.signal })
     .then(({ subscription }) => {
-      subscription.subscribe({
+      if (lifetime.signal.aborted) {
+        void Promise.resolve(subscription.release?.()).catch(() => {});
+        return undefined;
+      }
+      agentSubscription = subscription;
+      unsubscribeAgents = subscription.subscribe({
         snapshot: ({ entries }) => {
           removeAll();
           for (const { agent } of entries) register(agent);
@@ -149,7 +157,8 @@ export function contributeMediaPills(client: PluginClientContext): () => void {
     });
 
   // A remote app can change the same host preference while this sidebar stays mounted.
-  client.paseo.observeEvents(["status.plugin_settings_changed"], { signal: lifetime.signal }).subscribe({
+  const eventsFeed = client.paseo.observeEvents(["status.plugin_settings_changed"], { signal: lifetime.signal });
+  const unsubscribeEvents = eventsFeed.subscribe({
     snapshot() {}, // The agent-list snapshot already refreshes on connect and reconnect.
     update(message) {
       if (message.type === "status" && message.payload.status === "plugin_settings_changed"
@@ -160,8 +169,17 @@ export function contributeMediaPills(client: PluginClientContext): () => void {
   const interval = setInterval(() => void refresh(), REFRESH_MS);
   return () => {
     lifetime.abort();
+    if (typeof unsubscribeAgents === "function") unsubscribeAgents();
+    unsubscribeAgents = undefined;
+    void Promise.resolve(agentSubscription?.release?.()).catch(() => {});
+    agentSubscription = undefined;
+    if (typeof unsubscribeEvents === "function") unsubscribeEvents();
+    void Promise.resolve(eventsFeed?.release?.()).catch(() => {});
     clearInterval(interval);
-    if (timer) clearTimeout(timer);
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
     removeAll();
   };
 }

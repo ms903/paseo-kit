@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
+import { transform } from "esbuild";
 import { defaults, parsePreferences } from "../client/preferences.ts";
 import { displayFormula, inlineFormulas, nestedDisplays, projectTable, renderCell } from "../client/project.ts";
 
@@ -63,4 +66,289 @@ test("recovers display math inside lists and quotes without matching fenced sour
     "- `$$also literal$$`", "", "$$unfinished"
   ].join("\n");
   assert.deepEqual([...nestedDisplays(source)], [String.raw`z_t = \big[k_t, (1+\gamma_t)\odot v_t\big]`, "x^2"]);
+});
+
+function createMockDocument() {
+  const toAttr = (prop) => "data-" + prop.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+  const matchesSingle = (el, sel) => {
+    const part = sel.trim();
+    if (!part) return false;
+    if (part.startsWith(".")) {
+      const cls = el.getAttribute("class") ?? "";
+      return cls.split(/\s+/).includes(part.slice(1));
+    }
+    if (part.startsWith("[") && part.endsWith("]")) {
+      const inner = part.slice(1, -1);
+      const eq = inner.indexOf("=");
+      if (eq < 0) return el.hasAttribute(inner);
+      const name = inner.slice(0, eq);
+      const val = inner.slice(eq + 1).replace(/^["']|["']$/g, "");
+      return el.getAttribute(name) === val;
+    }
+    return el.tagName.toLowerCase() === part.toLowerCase();
+  };
+  const detach = (child) => {
+    if (!child.parentNode) return;
+    const list = child.parentNode.childNodes;
+    const idx = list.indexOf(child);
+    if (idx >= 0) list.splice(idx, 1);
+    child.parentNode = null;
+    child.parentElement = null;
+  };
+  const createTextNode = (data = "") => {
+    const text = {
+      nodeType: 3,
+      data: String(data),
+      parentNode: null,
+      parentElement: null,
+      ownerDocument: null,
+      get nodeValue() { return this.data; },
+      set nodeValue(v) { this.data = String(v ?? ""); },
+      get textContent() { return this.data; },
+      set textContent(v) { this.data = String(v ?? ""); },
+      remove() { detach(this); },
+      before(...nodes) {
+        if (!this.parentNode) return;
+        const parent = this.parentNode;
+        const idx = parent.childNodes.indexOf(this);
+        const inserted = [];
+        for (const item of nodes) {
+          if (item == null) continue;
+          const child = typeof item === "string" ? doc.createTextNode(item) : item;
+          if (child.nodeType === 11) {
+            for (const nested of [...child.childNodes]) {
+              detach(nested);
+              nested.parentNode = parent;
+              nested.parentElement = parent.nodeType === 1 ? parent : null;
+              inserted.push(nested);
+            }
+          } else {
+            detach(child);
+            child.parentNode = parent;
+            child.parentElement = parent.nodeType === 1 ? parent : null;
+            inserted.push(child);
+          }
+        }
+        parent.childNodes.splice(idx, 0, ...inserted);
+      },
+    };
+    text.ownerDocument = doc;
+    return text;
+  };
+  const addContainerMethods = (node) => {
+    node.childNodes = [];
+    Object.defineProperty(node, "children", { get: () => node.childNodes.filter((c) => c.nodeType === 1) });
+    Object.defineProperty(node, "firstChild", { get: () => node.childNodes[0] ?? null });
+    Object.defineProperty(node, "lastChild", { get: () => node.childNodes[node.childNodes.length - 1] ?? null });
+    Object.defineProperty(node, "firstElementChild", { get: () => node.childNodes.find((c) => c.nodeType === 1) ?? null });
+    Object.defineProperty(node, "textContent", {
+      get: () => node.childNodes.map((c) => c.textContent).join(""),
+      set: (value) => {
+        for (const c of [...node.childNodes]) detach(c);
+        if (value !== "" && value != null) node.appendChild(doc.createTextNode(String(value)));
+      },
+    });
+    node.appendChild = (child) => {
+      if (child.nodeType === 11) {
+        for (const nested of [...child.childNodes]) node.appendChild(nested);
+        return child;
+      }
+      detach(child);
+      child.parentNode = node;
+      child.parentElement = node.nodeType === 1 ? node : null;
+      node.childNodes.push(child);
+      return child;
+    };
+    node.removeChild = (child) => {
+      detach(child);
+      return child;
+    };
+    node.append = (...items) => {
+      for (const item of items) {
+        if (item == null) continue;
+        node.appendChild(typeof item === "string" ? doc.createTextNode(item) : item);
+      }
+    };
+    node.prepend = (...items) => {
+      const inserted = [];
+      for (const item of items) {
+        if (item == null) continue;
+        const child = typeof item === "string" ? doc.createTextNode(item) : item;
+        if (child.nodeType === 11) {
+          for (const nested of [...child.childNodes]) {
+            detach(nested);
+            nested.parentNode = node;
+            nested.parentElement = node.nodeType === 1 ? node : null;
+            inserted.push(nested);
+          }
+        } else {
+          detach(child);
+          child.parentNode = node;
+          child.parentElement = node.nodeType === 1 ? node : null;
+          inserted.push(child);
+        }
+      }
+      node.childNodes.unshift(...inserted);
+    };
+    node.replaceChildren = (...items) => {
+      for (const c of [...node.childNodes]) detach(c);
+      node.append(...items);
+    };
+    node.querySelectorAll = (selector) => {
+      const out = [];
+      const walk = (parent) => {
+        for (const child of parent.childNodes) {
+          if (child.nodeType !== 1) continue;
+          if (child.matches(selector)) out.push(child);
+          walk(child);
+        }
+      };
+      walk(node);
+      return out;
+    };
+    node.querySelector = (selector) => node.querySelectorAll(selector)[0] ?? null;
+    node.contains = (other) => {
+      for (let cur = other; cur; cur = cur.parentNode) if (cur === node) return true;
+      return false;
+    };
+    return node;
+  };
+  const createElement = (tag) => {
+    const attrs = new Map();
+    const el = addContainerMethods({
+      nodeType: 1,
+      tagName: String(tag).toUpperCase(),
+      parentNode: null,
+      parentElement: null,
+      ownerDocument: doc,
+      style: {},
+      setAttribute(name, value) { attrs.set(name, String(value)); },
+      getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
+      removeAttribute(name) { attrs.delete(name); },
+      hasAttribute(name) { return attrs.has(name); },
+      remove() { detach(this); },
+      matches(selector) {
+        return selector.split(",").some((part) => matchesSingle(this, part));
+      },
+      closest(selector) {
+        for (let cur = this; cur; cur = cur.parentElement) if (cur.matches(selector)) return cur;
+        return null;
+      },
+    });
+    el.dataset = new Proxy({}, {
+      get: (_t, prop) => (typeof prop === "string" ? el.getAttribute(toAttr(prop)) ?? undefined : undefined),
+      set: (_t, prop, value) => {
+        if (typeof prop === "string") el.setAttribute(toAttr(prop), String(value));
+        return true;
+      },
+    });
+    Object.defineProperty(el, "className", {
+      get: () => el.getAttribute("class") ?? "",
+      set: (v) => el.setAttribute("class", String(v)),
+    });
+    Object.defineProperty(el, "title", {
+      get: () => el.getAttribute("title") ?? "",
+      set: (v) => el.setAttribute("title", String(v)),
+    });
+    Object.defineProperty(el, "isConnected", {
+      get: () => {
+        for (let cur = el; cur; cur = cur.parentNode) if (cur === doc.documentElement) return true;
+        return false;
+      },
+    });
+    return el;
+  };
+  const createDocumentFragment = () => addContainerMethods({ nodeType: 11, ownerDocument: doc });
+  class MockMutationObserver {
+    constructor(callback) { this.callback = callback; this.active = false; }
+    observe() { this.active = true; }
+    disconnect() { this.active = false; }
+  }
+  const doc = {
+    compatMode: "CSS1Compat",
+    createElement,
+    createElementNS: (_ns, tag) => createElement(tag),
+    createTextNode,
+    createDocumentFragment,
+    createTreeWalker(root, whatToShow) {
+      const nodes = [];
+      const walk = (parent) => {
+        for (const child of parent.childNodes) {
+          if (whatToShow === 4 && child.nodeType === 3) nodes.push(child);
+          if (child.childNodes) walk(child);
+        }
+      };
+      walk(root);
+      let cursor = 0;
+      return { nextNode: () => (cursor < nodes.length ? nodes[cursor++] : null) };
+    },
+    defaultView: {
+      MutationObserver: MockMutationObserver,
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame() {},
+      addEventListener() {},
+      removeEventListener() {},
+      localStorage: { getItem: () => null, setItem() {} },
+    },
+  };
+  doc.documentElement = createElement("html");
+  doc.head = createElement("head");
+  doc.body = createElement("body");
+  doc.documentElement.append(doc.head, doc.body);
+  return doc;
+}
+
+test("bundled index.client.ts has no $& replacement pollution and renders $$E=mc^2$$ display math", async () => {
+  const bundle = await readFile(new URL("../index.client.ts", import.meta.url), "utf8");
+  assert.equal(bundle.includes("declare function startWebCompanion"), false);
+  assert.equal((bundle.match(/function startWebCompanion/g) ?? []).length, 1);
+
+  const { code } = await transform(bundle, { format: "cjs", loader: "ts", target: "es2020" });
+  const document = createMockDocument();
+  const row = document.createElement("div");
+  row.setAttribute("data-plugin-row", "");
+  row.setAttribute("data-history-row-id", "better-paseo/msg-1");
+  row.setAttribute("data-bctlkind", "assistant_message");
+  row.setAttribute("data-bctlstreaming", "0");
+  const surface = document.createElement("div");
+  surface.setAttribute("data-bcselection", "");
+  const block = document.createElement("div");
+  block.setAttribute("data-bcblock", "");
+  const inner = document.createElement("div");
+  inner.textContent = "$$E=mc^2$$";
+  block.append(inner);
+  block.__reactFiber$test = {
+    memoizedProps: { raw: "$$E=mc^2$$", open: false, first: true, id: "block-1", context: {} },
+  };
+  surface.append(block);
+  row.append(surface);
+  document.body.append(row);
+
+  const module = { exports: {} };
+  const sandbox = {
+    module,
+    document,
+    console,
+    require(id) {
+      if (id === "react-native") return { Platform: { OS: "web" } };
+      return {};
+    },
+  };
+  runInNewContext(code, sandbox, { filename: "index.client.ts", timeout: 5000 });
+  let unregistered = false;
+  const stop = module.exports.default({
+    i18n: { locale: "en-US" },
+    addSettingsScreen() { return () => { unregistered = true; }; },
+  });
+  try {
+    const rendered = block.querySelector('[data-paseo-latex="display"]');
+    assert.ok(rendered, "expected bundled companion to render $$E=mc^2$$ display formula");
+    assert.equal(rendered.getAttribute("data-tex"), "E=mc^2");
+    assert.ok(rendered.querySelector(".katex"), "expected KaTeX output inside rendered formula");
+    assert.ok(rendered.textContent.includes("E") && rendered.textContent.includes("mc"));
+  } finally {
+    stop();
+  }
+  assert.equal(unregistered, true);
+  assert.equal(block.querySelector('[data-paseo-latex="display"]'), null);
 });

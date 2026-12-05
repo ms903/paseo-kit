@@ -474,12 +474,14 @@ function HostDetails({ theme, host, action }: Pick<PluginHostProps, "theme" | "h
   );
 }
 
-function HostPopover({ theme, layout, host, openScreen }: PluginPopoverProps) {
+function HostPopover({ theme, layout, host, openScreen, close }: PluginPopoverProps) {
   return (
-    <View style={{
-      gap: 10, padding: layout.compact ? 12 : 10, minWidth: layout.compact ? 240 : 264,
-      backgroundColor: theme.colors.surface0,
-    }}>
+    <ScrollView
+      style={{ backgroundColor: theme.colors.surface0 }}
+      contentContainerStyle={{
+        gap: 10, padding: layout.compact ? 12 : 10, minWidth: layout.compact ? 240 : 264,
+      }}
+    >
       <HostDetails
         theme={theme}
         host={host}
@@ -487,7 +489,10 @@ function HostPopover({ theme, layout, host, openScreen }: PluginPopoverProps) {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Open host monitor details"
-            onPress={() => openScreen({ screenId: HOST_MONITOR_SCREEN_ID })}
+            onPress={() => {
+              close();
+              openScreen({ screenId: HOST_MONITOR_SCREEN_ID });
+            }}
             style={({ pressed }) => ({
               minHeight: 34, flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8,
               borderWidth: 1, borderColor: theme.colors.border, borderRadius: 7,
@@ -499,7 +504,7 @@ function HostPopover({ theme, layout, host, openScreen }: PluginPopoverProps) {
           </Pressable>
         )}
       />
-    </View>
+    </ScrollView>
   );
 }
 

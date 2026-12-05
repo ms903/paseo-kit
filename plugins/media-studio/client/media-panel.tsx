@@ -456,10 +456,15 @@ export function MediaPanel({ theme, layout, workspaceId, tab }: PluginWorkspaceP
       .catch((error: unknown) => toast.error(error instanceof Error ? error.message : String(error)));
   };
 
+  const startUploadRef = useRef(startUpload);
+  startUploadRef.current = startUpload;
   useEffect(() => {
     if (!isWeb) return;
-    return attachDropTarget(rootRef.current, { onFiles: startUpload, onHover: setDropActive });
-  });
+    return attachDropTarget(rootRef.current, {
+      onFiles: (files) => startUploadRef.current(files),
+      onHover: setDropActive,
+    });
+  }, []);
 
   const chooseLocation = (location: string | null) => {
     const recent = location ? [location, ...state.recentLocations.filter((entry) => entry !== location)].slice(0, 6) : state.recentLocations;

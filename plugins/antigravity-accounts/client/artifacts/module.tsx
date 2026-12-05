@@ -27,7 +27,8 @@ export function contributeArtifacts(client: PluginClientContext) {
   let revision = 0;
   let active = true;
   function mountPanel() {
-    removePanel ??= client.addAgentPanel({ id: "artifacts", title: messages.message("title"), icon: "FileStack", Component: ArtifactsPanel });
+    if (!active || removePanel) return;
+    removePanel = client.addAgentPanel({ id: "artifacts", title: messages.message("title"), icon: "FileStack", Component: ArtifactsPanel });
   }
   async function refresh() {
     const generation = ++revision;

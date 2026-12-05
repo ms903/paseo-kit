@@ -42,13 +42,20 @@ export default function contribute(client: PluginClientContext) {
     }), taskPill]);
   }
 
+  let unsubscribeAgents: (() => void) | undefined;
+  let agentSubscription: { release?: () => Promise<unknown> | void } | undefined;
+
   void Promise.all([client.paseo.agents.list({ subscribe: {}, signal: lifetime.signal }),
     client.rpc(list, {}).then(state => state.providers ?? []).catch(() => []),
   ]).then(([{ subscription }, providers]) => {
     aliases = providers;
-    if (lifetime.signal.aborted) return;
+    if (lifetime.signal.aborted) {
+      void Promise.resolve(subscription.release?.()).catch(() => {});
+      return;
+    }
+    agentSubscription = subscription;
     let updated: Set<string> | undefined;
-    subscription.subscribe({
+    unsubscribeAgents = subscription.subscribe({
       snapshot: ({ entries, pageInfo }) => {
         for (const id of pills.keys()) remove(id);
         for (const { agent } of entries) add(agent);
@@ -130,6 +137,10 @@ export default function contribute(client: PluginClientContext) {
   ];
   return () => {
     lifetime.abort();
+    if (typeof unsubscribeAgents === "function") unsubscribeAgents();
+    unsubscribeAgents = undefined;
+    void Promise.resolve(agentSubscription?.release?.()).catch(() => {});
+    agentSubscription = undefined;
     for (const id of pills.keys()) remove(id);
     for (const stop of cleanup) stop();
   };

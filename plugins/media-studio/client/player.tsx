@@ -16,7 +16,7 @@ import { Timeline } from "./timeline";
 import { downloadFile } from "./transfers";
 import { Badge, Group, IconButton, Kbd, Message, NO_OUTLINE, TextToggle } from "./ui";
 import {
-  StreamPlayer,
+  createStreamPlayer,
   VideoSurface,
   base64ToBytes,
   focusIsFree,
@@ -463,7 +463,7 @@ function Player({ theme, compact, info, workspaceId, workspaceRoot, agentId, var
     if (!video || !streaming) return;
     setError(null);
     setBuffered([]);
-    const player = new StreamPlayer(
+    const player = createStreamPlayer(
       video,
       {
         open: (start) => streamOpen({ path: info.path, start, quality: activeQuality, h264: supportsH264() }),

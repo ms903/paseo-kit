@@ -34,10 +34,16 @@ export function watchManagedAgents(paseo: Paseo, publish: (host: string, agents:
     }
     if (generation === revision) changed = undefined;
   }
+  let unsubscribe: (() => void) | undefined;
+  let subscriptionHandle: { release?: () => Promise<unknown> | void } | undefined;
   void paseo.agents.list({ subscribe: {}, includeBackground: true, page: { limit: 100 }, signal: abort.signal })
     .then(({ subscription }) => {
-      if (abort.signal.aborted) return;
-      subscription.subscribe({
+      if (abort.signal.aborted) {
+        void Promise.resolve(subscription.release?.()).catch(() => {});
+        return;
+      }
+      subscriptionHandle = subscription;
+      unsubscribe = subscription.subscribe({
         snapshot: ({ entries, pageInfo }) => {
           agents.clear();
           changed = new Set();
@@ -53,5 +59,11 @@ export function watchManagedAgents(paseo: Paseo, publish: (host: string, agents:
         },
       });
     }).catch(() => { /* The daemon snapshot also reports managed children. */ });
-  return () => abort.abort();
+  return () => {
+    abort.abort();
+    if (typeof unsubscribe === "function") unsubscribe();
+    unsubscribe = undefined;
+    void Promise.resolve(subscriptionHandle?.release?.()).catch(() => {});
+    subscriptionHandle = undefined;
+  };
 }
