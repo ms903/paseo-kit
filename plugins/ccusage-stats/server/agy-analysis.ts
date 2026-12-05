@@ -69,7 +69,7 @@ async function jsonFile(file: string): Promise<unknown> {
   try { return JSON.parse(await readFilePrefix(file, 4 * 1024 * 1024)); } catch { return null; }
 }
 
-async function parentsOf(sample: UsageObservation) {
+export async function parentsOf(sample: Pick<UsageObservation, "conversation" | "file">) {
   if (!UUID.test(sample.conversation)) return;
   const brain = join(dirname(dirname(sample.file)), "brain");
   const file = join(brain, sample.conversation, ".system_generated", "logs", "transcript.jsonl");
@@ -93,7 +93,7 @@ export async function legacyAgyRates() {
   return saved.data?.overrides ?? {};
 }
 
-async function accountData() {
+export async function accountData() {
   const directory = join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "plugin-data", "antigravity-accounts");
   const [legacy, current, labels] = await Promise.all([
     jsonFile(join(directory, "conversation-accounts.json")),

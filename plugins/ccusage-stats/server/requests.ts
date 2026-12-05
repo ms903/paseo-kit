@@ -1,0 +1,199 @@
+import { createHash } from "node:crypto";
+import { chmod, mkdir } from "node:fs/promises";
+import { hostname } from "node:os";
+import { join } from "node:path";
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import { canonicalRequestSession, nativeRequest, requestFilters, type NativeRequest, type RequestFilters, type RequestPage, type RequestRow } from "../shared/requests";
+import { annotateCacheAnomalies, cacheHit, requestSpeed } from "../shared/request-metrics";
+import type { AgyRates } from "../shared/agy-analysis";
+import { generationCost, hasGenerationPrice } from "./antigravity-prices";
+import { codexRequestCost } from "./codex-prices";
+import { paseoHome } from "./ccusage";
+import { EMPTY_CATALOG, findModelPrice, priceTokens, type PriceCatalog } from "./price-catalog";
+import { discoverRequestSources, readRequestSource, requestAttribution, type RequestSource } from "./request-sources";
+
+const DAY = 86_400_000, PAGE = 40;
+export type RequestBindings = ReadonlyMap<string, { id: string; title: string | null }>;
+export const bindingKey = (provider: string, session: string) => provider + "\0" + session;
+type Indexed = { data: string; anomaly: string | null };
+
+export function requestCost(row: NativeRequest, catalog: PriceCatalog, overrides: AgyRates) {
+  if (row.recordedCost !== null) return { cost: row.recordedCost, costKind: "recorded" as const };
+  if (!row.model || [row.input, row.cached, row.cacheWrite, row.output].some(n => n === null) ||
+    !(row.input! + row.cached! + row.cacheWrite! + row.output!)) return { cost: null, costKind: "unknown" as const };
+  const tokens = { inputTokens: row.input!, cacheReadTokens: row.cached!, cacheCreationTokens: row.cacheWrite!, outputTokens: row.output! };
+  let cost: number | null = null;
+  if (row.provider === "antigravity") {
+    if (hasGenerationPrice(row.model, catalog, overrides[row.model])) cost = generationCost(row.model, tokens.inputTokens,
+      tokens.outputTokens, tokens.cacheReadTokens, tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheCreationTokens,
+      new Date(row.at).toISOString().slice(0, 10), catalog, overrides[row.model]);
+  } else if (row.provider === "codex") cost = codexRequestCost(row.model, tokens, row.at, row.tier, catalog);
+  else {
+    const normalized = row.model.replace(/-build(?=-fast$|$)/, "");
+    const price = [row.model, "xai/" + row.model, "x-ai/" + row.model, normalized, "xai/" + normalized, "x-ai/" + normalized]
+      .map(model => findModelPrice(catalog, model)).find(Boolean);
+    if (price) cost = priceTokens(tokens, row.kind === "turn" ? { ...price, context: [] } : price,
+      tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheCreationTokens);
+  }
+  return { cost, costKind: cost === null ? "unknown" as const : "estimated" as const };
+}
+
+export interface RequestIndexOptions {
+  directory?: string; now?: () => number; catalog?: () => Promise<PriceCatalog>; rates?: () => AgyRates;
+  discover?: typeof discoverRequestSources; read?: typeof readRequestSource;
+}
+
+/** Derived metadata only. Native logs and SQLite databases are opened read-only. */
+export function createRequestIndex(options: RequestIndexOptions = {}) {
+  const now = options.now ?? Date.now, lifetime = new AbortController();
+  const directory = options.directory ?? join(paseoHome(), "cache", "ccusage-stats");
+  const scope = createHash("sha256").update(JSON.stringify([hostname(), process.env.CODEX_HOME,
+    process.env.GROK_HOME, process.env.GEMINI_DIR])).digest("hex").slice(0, 16);
+  let opening: Promise<DatabaseSync> | undefined, active: Promise<void> | undefined, lastAttempt = 0;
+  let scanned = 0, sources = 0, skipped = 0, updatedAt: number | null = null, closed = false;
+  async function open() {
+    if (closed) throw new Error("Request index is closed");
+    opening ??= (async () => {
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      const { DatabaseSync } = await import("node:sqlite");
+      const file = join(directory, "requests-" + scope + "-v1.sqlite");
+      const db = new DatabaseSync(file);
+      await chmod(file, 0o600).catch(() => {});
+      db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=2000;
+        CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY,source TEXT NOT NULL,provider TEXT NOT NULL,
+          session TEXT NOT NULL,at INTEGER NOT NULL,model TEXT,account TEXT,status TEXT NOT NULL,cache REAL,anomaly TEXT,data TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS request_time ON requests(at DESC,id);
+        CREATE INDEX IF NOT EXISTS request_provider_time ON requests(provider,at DESC);
+        CREATE INDEX IF NOT EXISTS request_session ON requests(provider,session,at);
+        CREATE TABLE IF NOT EXISTS request_sources(source TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(source,id));
+        CREATE INDEX IF NOT EXISTS request_source_id ON request_sources(id);
+        CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,signature TEXT NOT NULL,skipped INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value INTEGER);
+        INSERT OR IGNORE INTO request_sources SELECT source,id FROM requests WHERE NOT EXISTS(SELECT 1 FROM metadata WHERE key='source-refs');
+        INSERT OR IGNORE INTO metadata VALUES('source-refs',1);`);
+      updatedAt = Number(db.prepare("SELECT value FROM metadata WHERE key='updated'").get()?.value) || null;
+      return db;
+    })().catch(error => { opening = undefined; throw error; });
+    return opening;
+  }
+  async function scan() {
+    const db = await open(), signal = lifetime.signal, since = now() - 90 * DAY;
+    const discovered = await (options.discover ?? discoverRequestSources)(now(), signal);
+    sources = discovered.sources.length; scanned = 0; skipped = discovered.skipped;
+    const attribute = await requestAttribution();
+    const catalog = await (options.catalog?.() ?? Promise.resolve(EMPTY_CATALOG));
+    const modelKeys = createHash("sha256").update(JSON.stringify([...catalog.keys()].sort())).digest("hex");
+    const insert = db.prepare(`INSERT INTO requests VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+      source=excluded.source,provider=excluded.provider,session=excluded.session,at=excluded.at,model=excluded.model,
+      account=excluded.account,status=excluded.status,cache=excluded.cache,anomaly=excluded.anomaly,data=excluded.data`);
+    const reference = db.prepare("INSERT OR IGNORE INTO request_sources VALUES(?,?)");
+    const present = new Set<string>();
+    for (const source of discovered.sources) {
+      if (signal.aborted) return;
+      const id = createHash("sha256").update(source.file).digest("hex");
+      present.add(id);
+      const signature = source.signature + (source.provider === "antigravity" ? ":" + attribute.revision + ":" + modelKeys : "");
+      const previous = db.prepare("SELECT signature,skipped FROM sources WHERE id=?").get(id);
+      if (previous?.signature === signature) { skipped += Number(previous.skipped); scanned++; continue; }
+      try {
+        const result = await (options.read ?? readRequestSource)(source, since, signal, catalog);
+        if (previous && result.skipped && !result.rows.length) throw new Error("Incomplete request source");
+        const rows = await attribute(source, result.rows, result.parent);
+        const anomalies = annotateCacheAnomalies(rows);
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          db.prepare("DELETE FROM request_sources WHERE source=?").run(id);
+          for (const candidate of rows) {
+            const row = nativeRequest.parse(candidate);
+            if (row.at < since || row.at > now() + 60_000) continue;
+            const anomaly = anomalies.get(row.id);
+            insert.run(row.id, id, row.provider, row.session, Math.trunc(row.at), row.model, row.account,
+              row.status, cacheHit(row), anomaly ? JSON.stringify(anomaly) : null, JSON.stringify(row));
+            reference.run(id, row.id);
+          }
+          db.prepare("DELETE FROM requests WHERE source=? AND NOT EXISTS(SELECT 1 FROM request_sources WHERE request_sources.id=requests.id)").run(id);
+          db.prepare("INSERT OR REPLACE INTO sources VALUES(?,?,?)").run(id, signature, result.skipped);
+          db.exec("COMMIT");
+        } catch (error) { db.exec("ROLLBACK"); throw error; }
+        skipped += result.skipped;
+      } catch (error) {
+        if (signal.aborted) return;
+        skipped++;
+        console.warn("[ccusage-stats] A request source could not be refreshed: " + (error as Error).name);
+      }
+      scanned++;
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    if (signal.aborted) return;
+    if (!discovered.skipped) for (const source of db.prepare("SELECT id FROM sources").all()) {
+      if (!present.has(String(source.id))) {
+        db.prepare("DELETE FROM request_sources WHERE source=?").run(source.id as string);
+        db.prepare("DELETE FROM sources WHERE id=?").run(source.id as string);
+      }
+    }
+    // The same native record can be present in an active log and an archive/mirror.
+    // Removing either source must not hide records still owned by the other one.
+    db.exec("DELETE FROM requests WHERE NOT EXISTS(SELECT 1 FROM request_sources WHERE request_sources.id=requests.id)");
+    db.prepare("DELETE FROM requests WHERE at<?").run(since);
+    db.exec("DELETE FROM request_sources WHERE NOT EXISTS(SELECT 1 FROM requests WHERE requests.id=request_sources.id)");
+    updatedAt = now();
+    db.prepare("INSERT OR REPLACE INTO metadata VALUES('updated',?)").run(updatedAt);
+  }
+  function refresh(force = false) {
+    if (closed || active || !force && lastAttempt > 0 && now() - lastAttempt < 60_000) return active;
+    lastAttempt = now();
+    active = scan().catch(error => {
+      if (!lifetime.signal.aborted) { skipped++; console.warn("[ccusage-stats] Request indexing failed: " + (error as Error).name); }
+    }).finally(() => { active = undefined; });
+    return active;
+  }
+  async function query(input: RequestFilters, bindings: RequestBindings = new Map()): Promise<RequestPage> {
+    const filters = requestFilters.parse(input), db = await open();
+    if (filters.provider && filters.session) filters.session = canonicalRequestSession(filters.provider, filters.session);
+    void refresh(filters.refresh);
+    // Resolve async dependencies before reading a coherent snapshot of rows and scan state.
+    const catalog = await (options.catalog?.() ?? Promise.resolve(EMPTY_CATALOG)), rates = options.rates?.() ?? {};
+    const start = now() - ({ "24h": 1, "7d": 7, "30d": 30, "90d": 90 }[filters.range]) * DAY;
+    const clauses = ["at>=?", "at<=?"], values: SQLInputValue[] = [start, now() + 60_000];
+    if (filters.provider) { clauses.push("provider=?"); values.push(filters.provider); }
+    const base = clauses.join(" AND ");
+    const facets = db.prepare(`SELECT DISTINCT provider,model,account,json_extract(data,'$.accountLabel') AS label,session FROM requests WHERE ${base}`).all(...values);
+    for (const [key, value] of [["model", filters.model], ["account", filters.account], ["session", filters.session]] as const)
+      if (value) { clauses.push(key + "=?"); values.push(value); }
+    if (filters.result === "cache") clauses.push("anomaly IS NOT NULL");
+    else if (filters.result !== "all") { clauses.push("status=?"); values.push(filters.result); }
+    if (filters.search?.trim()) {
+      const search = filters.search.trim().toLowerCase(), like = "%" + search.replace(/[\\%_]/g, "\\$&") + "%";
+      const titles = [...new Set(facets.filter(r => bindings.get(bindingKey(String(r.provider), String(r.session)))?.title?.toLowerCase().includes(search))
+        .map(r => bindingKey(String(r.provider), String(r.session))))].slice(0, 1000).map(key => key.split("\0"));
+      clauses.push(`(lower(coalesce(model,'')) LIKE ? ESCAPE '\\' OR lower(session) LIKE ? ESCAPE '\\'${titles.length ?
+        " OR (provider,session) IN (" + titles.map(() => "(?,?)").join(",") + ")" : ""})`);
+      values.push(like, like, ...titles.flat());
+    }
+    const where = clauses.join(" AND ");
+    const total = Number(db.prepare("SELECT count(*) AS n FROM requests WHERE " + where).get(...values)?.n ?? 0);
+    const offset = Math.min(filters.offset, Math.floor(Math.max(total - 1, 0) / PAGE) * PAGE);
+    const sort = filters.order === "cache" ? "cache IS NULL,cache ASC,at DESC,id" :
+      filters.order === "oldest" ? "at,id" : "at DESC,id";
+    const selected = db.prepare(`SELECT data,anomaly FROM requests WHERE ${where} ORDER BY ${sort} LIMIT ? OFFSET ?`).all(...values, PAGE, offset) as unknown as Indexed[];
+    const rows: RequestRow[] = selected.map(({ data, anomaly }) => {
+      const row = nativeRequest.parse(JSON.parse(data)), agent = bindings.get(bindingKey(row.provider, row.session));
+      return { ...row, ...requestCost(row, catalog, rates), ...requestSpeed(row), cacheHit: cacheHit(row),
+        anomaly: anomaly ? JSON.parse(anomaly) : null, agentId: agent?.id ?? null, title: agent?.title ?? null };
+    });
+    const accounts = new Map<string, string>(), sessions = new Map<string, RequestPage["sessions"][number]>();
+    for (const r of facets) {
+      if (r.account) accounts.set(String(r.account), String(r.label || r.account));
+      const provider = r.provider as NativeRequest["provider"], id = String(r.session);
+      sessions.set(bindingKey(provider, id), { provider, id, label: bindings.get(bindingKey(provider, id))?.title ?? id });
+    }
+    return { rows, total, offset, pageSize: PAGE, indexing: !!active, scanned, sources, skipped, updatedAt,
+      providers: [...new Set(facets.map(r => r.provider as NativeRequest["provider"]))].sort(),
+      models: [...new Set(facets.flatMap(r => r.model ? [String(r.model)] : []))].sort(),
+      accounts: [...accounts].map(([id, label]) => ({ id, label })),
+      sessions: [...sessions.values()].slice(0, 1000) };
+  }
+  return { query, refresh: () => refresh(true), async stop() {
+    closed = true; lifetime.abort(); await active; const db = await opening; db?.close(); opening = undefined;
+  } };
+}

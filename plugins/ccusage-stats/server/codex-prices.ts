@@ -162,6 +162,12 @@ function speedMultiplier(
   return tier === "flex" ? 0.5 : 1;
 }
 
+export function codexRequestCost(model: string, tokens: TokenCounts, at: number, tier: string | null, catalog: PriceCatalog): number | null {
+  const price = gpt62Price(catalog, model) ?? findModelPrice(catalog, model) ?? findModelPrice(catalog, "openai/" + model);
+  return price ? priceTokens(tokens, price, tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheCreationTokens) *
+    speedMultiplier(tier ?? undefined, model, at) : null;
+}
+
 async function readRollout(
   file: string,
   timezone: string,

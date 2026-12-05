@@ -12,7 +12,7 @@
 | [paseo-latex-companion](plugins/paseo-latex-companion) | 在 Better Paseo 接管的 Markdown 正文及表格中排版公式 | 网页或桌面端，同时启用官方 Better Paseo 及其 Markdown 设置 |
 | [host-monitor](plugins/host-monitor) | 在侧边栏查看所选主机的 CPU、内存、磁盘、网络和 GPU 指标 | GPU 指标取决于主机硬件及驱动 |
 | [Colab 状态](plugins/colab-status) | 左下角显示剩余计算单元（CU）和运行中的云端机器，点开查看各账号的余额、消耗速率和机器列表 | Ubuntu daemon 上已安装并授权 colab-ctl |
-| [ccusage-stats](plugins/ccusage-stats) | 按 Agent 来源查看 token 和估算费用趋势、用量日历、模型分布、首 token 延迟、子 Agent 状态与 14 天性能对比 | daemon 使用 npm 安装锁定的 ccusage 运行时依赖 |
+| [ccusage-stats](plugins/ccusage-stats) | 按 Agent 查看用量趋势、首 token 延迟、子 Agent 状态和性能对比；查询 Antigravity、Codex、Grok 的请求记录与缓存异常 | daemon 使用 npm 安装锁定的 ccusage 运行时依赖 |
 | [Antigravity 工作台](plugins/antigravity-accounts) | 多账号、实时额度、自动换号、任务、会话产物和附件 | Ubuntu daemon，Paseo 0.18.1 及以上 |
 
 原 Heartbeat Status 与 Antigravity accounts 分别沿用安装 ID `heartbeat-status` 和 `antigravity-accounts`。升级后可停用独立的 `tab-recovery` 和 `antigravity-artifacts`。[旧面板与设置迁移](docs/plugin-registry.md#两个合并插件的交接)

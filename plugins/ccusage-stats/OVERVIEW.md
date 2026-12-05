@@ -8,6 +8,8 @@ Press the line for a popover. Switch between day, week and month to see the curr
 
 The history chart adapts Tableau’s categorical palette for light and dark Paseo themes. It uses the rounded bars and horizontal guides seen in shadcn/ui’s stacked charts. [D3 categorical palettes](https://d3js.org/d3-scale-chromatic/categorical#schemetableau10) · [shadcn/ui bar charts](https://ui.shadcn.com/charts/bar)
 
+**Request records** lists Antigravity generations, Codex calls and Grok Build model-level turn summaries. Filter by provider, date, model, saved account, conversation or result, and inspect input/cache/output counts, speed, first-token latency, costs and cache anomalies. Select a row for its measurement basis or to open the native conversation. The desktop table and expandable phone rows adapt [Agy Powertools' MIT-licensed Events UI](https://github.com/WhiteBr1ck/agy-powertools/blob/8042a511385aaa97b8b912504720a3bd071d212d/lib/native-panels.js). Missing measurements remain unavailable; Grok turn summaries are labeled explicitly. [Data sources and screenshots](../../docs/request-records.md)
+
 The session panel has three tabs. **Overview** shows first-token latency beside output throughput, **Agents** lists the current session tree or active agents on this daemon, and **Diagnostics** compares like-for-like measurements with the previous 14 complete UTC days. For AGY, select **AGY requests** for timings read from local provider records. The native cards and tabs are adapted from Tremor Blocks. [Source layouts and screenshots](README.md#界面来源)
 
 Open **Token Usage** in an agent’s composer for session tokens, estimated cost, cache hit rate, context, and output speed. On current Paseo the same button shows the speed of the focused conversation during a turn and returns to the session’s token count afterwards. Its details distinguish model output, tool or permission waits, and work delegated to child agents. On older clients without a focused-composer API, opening the panel starts live observation.
@@ -36,7 +38,7 @@ Antigravity database and WAL signatures and Codex rollout signatures identify ch
 
 ## Setup and limits
 
-ccusage is bundled with the plugin, so nothing needs to be on the daemon's `PATH`. The bundled build covers macOS, Linux and Windows on x64 and arm64; elsewhere a `ccusage` on the daemon's `PATH` is used. Requires Paseo 0.11.1 or later.
+ccusage is bundled with the plugin, so nothing needs to be on the daemon's `PATH`. The bundled build covers macOS, Linux and Windows on x64 and arm64; elsewhere a `ccusage` on the daemon's `PATH` is used. Requires Paseo 0.18.1 or later.
 
 Days and weeks use the daemon's timezone, and weeks start on Monday. The daemon reads usage from
 local logs. **Update prices** in Token usage fetches the public Models.dev catalog and recalculates

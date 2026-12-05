@@ -189,6 +189,7 @@ interface Snapshot {
 }
 
 export interface ReportCache {
+  requestPrices(): Promise<PriceCatalog>;
   agyRoster(): { requests: ReturnType<typeof latestRequestMeta>; activities: ReturnType<ReturnType<typeof createAntigravityReport>["activities"]> };
   agyPerformance(session: string): Promise<ReturnType<typeof agyRequestPerformance>>;
   read(refresh?: boolean): Promise<ReportResponse>;
@@ -445,6 +446,7 @@ export function createReportCache(scan = runCcusage, cacheDirectory?: string, ra
     return perfObservations.result;
   }
   return {
+    requestPrices: priceCatalog.read,
     read,
     updatePrices() {
       priceUpdate ??= (async () => {
