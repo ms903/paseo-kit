@@ -1,5 +1,6 @@
-import type { AgyRates } from "../shared/agy-analysis";
-import type { UsageObservation } from "./agy-analysis";
+import { modelOverride } from "./model-normalize";
+import type { AgyRates } from "../shared/pricing";
+import type { UsageObservation } from "./antigravity-attribution";
 import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -226,8 +227,8 @@ export function createAntigravityReport(store?: UsageStore, readBatch = readConv
             requests: bucket.requests ?? 0, decodeSeconds: bucket.decodeSeconds ?? 0, decodedTokens: bucket.decodedTokens ?? 0, decodeSamples: bucket.decodeSamples,
             thinkingTokens: bucket.thinkingTokens, thinkingMs: bucket.thinkingMs, thinkingSamples: bucket.thinkingSamples,
             tier: bucket.tier, tierAt: bucket.tierAt, firstSeconds: bucket.firstSeconds ?? 0, firstSamples: bucket.firstSamples ?? 0,
-            cost: hasGenerationPrice(model, catalog, overrides[model]) ? generationCost(model, bucket.inputTokens, bucket.outputTokens, bucket.cacheReadTokens,
-              bucket.contextSize, bucket.priceDay, catalog, overrides[model]) : null,
+            cost: hasGenerationPrice(model, catalog, modelOverride(overrides, bucket.modelId) ?? modelOverride(overrides, model)) ? generationCost(model, bucket.inputTokens, bucket.outputTokens, bucket.cacheReadTokens,
+              bucket.contextSize, bucket.priceDay, catalog, modelOverride(overrides, bucket.modelId) ?? modelOverride(overrides, model)) : null,
           });
         }
       }
@@ -287,13 +288,13 @@ function sessionRow(
     const name = modelName(bucket.modelId, bucket.label, catalog);
     const model: RawModel = {
       modelName: name,
-      ...(!hasGenerationPrice(name, catalog, overrides[name]) ? { costPending: true as const } : {}),
+      ...(!hasGenerationPrice(name, catalog, modelOverride(overrides, bucket.modelId) ?? modelOverride(overrides, name)) ? { missingPricing: true } : {}),
       inputTokens: bucket.inputTokens,
       outputTokens: bucket.outputTokens,
       cacheCreationTokens: 0,
       cacheReadTokens: bucket.cacheReadTokens,
       cost: generationCost(name, bucket.inputTokens, bucket.outputTokens, bucket.cacheReadTokens,
-        bucket.contextSize, bucket.priceDay, catalog, overrides[name]),
+        bucket.contextSize, bucket.priceDay, catalog, modelOverride(overrides, bucket.modelId) ?? modelOverride(overrides, name)),
     };
     addModelUsage(total, model);
     byDay?.(bucket.day, model);

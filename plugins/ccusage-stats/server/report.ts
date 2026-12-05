@@ -1,10 +1,9 @@
 import { agyRequestPerformance, latestRequestMeta } from "./performance";
-import { summarizeAntigravity } from "./agy-analysis";
-import type { AgyFilters, AgyRates } from "../shared/agy-analysis";
+import type { AgyRates } from "../shared/pricing";
 import { randomUUID } from "node:crypto";
 import { createAntigravityReport, mergeAntigravity } from "./antigravity";
 import {
-  EMPTY_USAGE,
+  EMPTY_USAGE, addUsage,
   SESSION_PAGE_SIZE,
   type AgentUsage,
   type ModelUsage,
@@ -36,16 +35,14 @@ const SERIES_LENGTH = { daily: 30, weekly: 12, monthly: REPORT_MONTHS } as const
 const DAY_MS = 86_400_000;
 
 function usageOf(row: RawAgentRow | RawModel, total?: number, cost?: number): Usage {
+  if (!("modelName" in row) && row.modelBreakdowns.length) return row.modelBreakdowns.map(m => usageOf(m)).reduce(addUsage, EMPTY_USAGE);
   const sum = row.inputTokens + row.outputTokens + row.cacheCreationTokens + row.cacheReadTokens;
-  const pending = "modelName" in row ? row.costPending : row.modelBreakdowns.some((model) => model.costPending);
-  return {
-    inputTokens: row.inputTokens,
-    outputTokens: row.outputTokens,
-    cacheCreationTokens: row.cacheCreationTokens,
-    cacheReadTokens: row.cacheReadTokens,
-    totalTokens: total ?? sum,
-    cost: pending ? null : cost ?? ("cost" in row ? row.cost : 0),
-  };
+  const unknown = "modelName" in row ? row.unpricedTokens ?? (row.missingPricing ? sum : 0) : 0;
+  return { inputTokens: row.inputTokens, outputTokens: row.outputTokens, cacheCreationTokens: row.cacheCreationTokens,
+    cacheReadTokens: row.cacheReadTokens, totalTokens: total ?? sum,
+    cost: "modelName" in row && row.costPending || sum > 0 && unknown >= sum ? null : cost ?? ("cost" in row ? row.cost : 0),
+    ...("modelName" in row && row.costPending ? { costPending: true as const } : {}),
+    ...(unknown > 0 ? { unpricedTokens: unknown, unpricedModels: "modelName" in row ? [row.modelName] : [] } : {}) };
 }
 
 function modelsOf(row: RawAgentRow): ModelUsage[] {
@@ -69,8 +66,7 @@ function agentsOf(row: RawRow): AgentUsage[] {
 
 function periodOf(row: RawRow): UsagePeriod {
   const agents = agentsOf(row);
-  const usage = usageOf(row, row.totalTokens, row.totalCost);
-  if (agents.some((agent) => agent.usage.cost === null)) usage.cost = null;
+  const usage = agents.map(a => a.usage).reduce(addUsage, EMPTY_USAGE);
   return { period: row.period, usage, agents };
 }
 
@@ -157,6 +153,8 @@ function buildReport(
   const byDay = new Map(raw.daily.map((row) => [row.period, row]));
   const total = allDates ? rollupDays(raw.daily.filter((row) => row.period <= today), "total")[0] : undefined;
   return {
+    knownModels: [...new Set(raw.daily.flatMap(r => (r.agents ?? [r]).flatMap(a => a.modelBreakdowns.map(m => m.modelName))))].sort(),
+    unpricedModels: [...new Set(raw.daily.flatMap(r => (r.agents ?? [r]).flatMap(a => a.modelBreakdowns.filter(m => m.missingPricing).map(m => m.modelName))))].sort(),
     generatedAt,
     today,
     timezone,
@@ -189,6 +187,8 @@ interface Snapshot {
 }
 
 export interface ReportCache {
+  invalidatePrices(): void;
+  readonly pricingRevision: number;
   requestPrices(): Promise<PriceCatalog>;
   agyRoster(): { requests: ReturnType<typeof latestRequestMeta>; activities: ReturnType<ReturnType<typeof createAntigravityReport>["activities"]> };
   agyPerformance(session: string): Promise<ReturnType<typeof agyRequestPerformance>>;
@@ -196,7 +196,7 @@ export interface ReportCache {
   read(refresh: boolean | undefined, knownRevision: string | undefined): Promise<UsageRead>;
   updatePrices(): Promise<ReportResponse>;
   sessions(refreshReport?: boolean): Promise<SessionUsage[]>;
-  antigravityAnalysis(filters: AgyFilters, agents: ReadonlyMap<string, { id: string; title: string | null }>): ReturnType<typeof summarizeAntigravity>;
+
   refreshSession(sessionId: string): Promise<SessionUsage | undefined>;
   listSessions(input: SessionListInput): Promise<SessionListResult>;
   stop(): void;
@@ -206,9 +206,15 @@ export function createReportCache(scan = runCcusage, cacheDirectory?: string, ra
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const lifetime = new AbortController();
   const { signal } = lifetime;
-  const store = createUsageStore(timezone, cacheDirectory, signal);
-  const priceCatalog = createPriceCatalog(signal);
-  const preparePrices = createReportPricer(undefined, store);
+  let pricingRevision = 0;
+  const catalogSource = createPriceCatalog(signal);
+  let effectiveCatalog: PriceCatalog = new Map();
+  const priceCatalog = {
+    async read() { effectiveCatalog = await catalogSource.read(); return effectiveCatalog; },
+    async update() { await catalogSource.update(); effectiveCatalog = await catalogSource.read(); return effectiveCatalog; },
+  };
+  const store = createUsageStore(timezone, cacheDirectory, signal, () => JSON.stringify([rates?.() ?? {}, [...effectiveCatalog]]));
+  const preparePrices = createReportPricer(undefined, store, undefined, rates);
   const readAntigravity = createAntigravityReport(store, undefined, rates);
   const sessionList = createSessionList(timezone);
   const history = createUsageHistory(timezone, signal, scan, store, (kind, since, until) => {
@@ -219,6 +225,7 @@ export function createReportCache(scan = runCcusage, cacheDirectory?: string, ra
   let snapshot: Snapshot | undefined;
   const instance = randomUUID();
   let version = 0;
+  let activePricingRevision = 0;
   let rendered: { history: string; antigravity: RawReport; catalog: PriceCatalog } | undefined;
   let startup: Promise<void> | undefined;
   let refreshAfterRestore = false;
@@ -248,6 +255,7 @@ export function createReportCache(scan = runCcusage, cacheDirectory?: string, ra
     today: string, daily: RawRow[], lifetimeSessions: RawRow[], antigravity: RawReport, prices: ReportPrices,
     options: { from?: string; sessionsKnownFrom?: string; sessionError?: string | null; refreshed?: boolean } = {},
   ) {
+    if (activePricingRevision !== pricingRevision) return;
     const sessionsPending = options.sessionsKnownFrom !== undefined;
     const base: RawReport = { daily, weekly: [], monthly: [], session: lifetimeSessions };
     prices(base, options.sessionsKnownFrom);
@@ -279,6 +287,8 @@ export function createReportCache(scan = runCcusage, cacheDirectory?: string, ra
   }
 
   async function refresh(mode: RefreshMode) {
+    const scanPricingRevision = pricingRevision;
+    activePricingRevision = scanPricingRevision;
     const today = localToday(timezone);
     const previousReads = history.dailyReads;
     startStage(mode === "prices" ? "totals" : "recentUsage");
@@ -358,6 +368,7 @@ export function createReportCache(scan = runCcusage, cacheDirectory?: string, ra
     } finally {
       stage = undefined;
       running = false;
+      if (scanPricingRevision !== pricingRevision) { pricesChanged = true; rendered = undefined; }
       if (pricesChanged) schedule();
     }
   }
@@ -386,7 +397,7 @@ export function createReportCache(scan = runCcusage, cacheDirectory?: string, ra
     if (refreshReport) refreshAfterRestore = true;
     startup ??= new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, 100);
-      void store.readReport().then((saved) => {
+      void priceCatalog.read().then(() => store.readReport()).then((saved) => {
         if (!saved || signal.aborted) return;
         const { olderSessions, ...report } = saved;
         const sessions = report.recentSessions.concat(olderSessions ?? []);
@@ -446,6 +457,8 @@ export function createReportCache(scan = runCcusage, cacheDirectory?: string, ra
     return perfObservations.result;
   }
   return {
+    get pricingRevision() { return pricingRevision; },
+    invalidatePrices() { pricingRevision++; pricesChanged = true; rendered = undefined; perfObservations = undefined; schedule(); },
     requestPrices: priceCatalog.read,
     read,
     updatePrices() {
@@ -466,11 +479,6 @@ export function createReportCache(scan = runCcusage, cacheDirectory?: string, ra
     },
     async agyPerformance(session: string) {
       return agyRequestPerformance(await observations(), session, Date.now());
-    },
-    async antigravityAnalysis(filters: AgyFilters, agents: ReadonlyMap<string, { id: string; title: string | null }>) {
-      const budget = pricingDeadline(signal, 55_000);
-      const observations = await readAntigravity.observations(timezone, budget, await priceCatalog.read());
-      return summarizeAntigravity(observations, filters, timezone, agents);
     },
     async refreshSession(sessionId) {
       const budget = pricingDeadline(signal, 10_000);

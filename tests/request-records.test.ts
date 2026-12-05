@@ -533,3 +533,45 @@ test("a legacy source fingerprint regains its path and survives ENOENT below a l
   await index.refresh();
   assert.equal((await index.query(filters)).total, 0);
 });
+
+test("custom prices cover all providers, zero rates, exact names and cache writes", () => {
+  for (const provider of ["codex", "grok", "antigravity"] as const) {
+    const row = record(provider, session, provider, now, { model:"custom-beta", input:100, cached:50, cacheWrite:20, output:10 });
+    assert.equal(requestCost(row,EMPTY_CATALOG,{ custom: { input:2,cached:1,cacheWrite:4,output:10 } }).cost,0.00043);
+    assert.equal(requestCost(row,EMPTY_CATALOG,{ "custom-beta": { input:0,cached:0,output:0 } }).cost,0);
+    assert.equal(requestCost({...row,recordedCost:9},EMPTY_CATALOG,{custom:{input:0,cached:0,output:0}}).cost,9);
+  }
+});
+
+test("scope filters live bindings and summary aggregates before pagination", async () => {
+  const directory = await scratch();
+  const rows = Array.from({length:45}, (_,i) => record("grok",session,String(i),now-i,{ model:"custom",input:10,cached:5,cacheWrite:0,output:5,subagent:i<10,account:"a",accountLabel:"A" }));
+  const index = createRequestIndex({directory,now:()=>now, discover:async()=>({sources:[{file:"fixture",provider:"grok",signature:"1"}],skipped:0}),read:async()=>({rows,skipped:0}),rates:()=>({custom:{input:1,cached:1,output:1}})});
+  try {
+    await index.refresh();
+    const all = await index.query(requestFilters.parse({range:"7d"}));
+    assert.equal(all.rows.length,40); assert.equal(all.summary.totals.requests,45); assert.equal(all.summary.byAccount[0].totalTokens,900);
+    assert.equal((await index.query(requestFilters.parse({range:"7d",scope:"main"}))).total,35);
+    assert.equal((await index.query(requestFilters.parse({range:"7d",scope:"subagent"}))).total,10);
+    assert.equal((await index.query(requestFilters.parse({range:"7d",scope:"subagent"}),new Map([[bindingKey("grok",session),{id:"a",title:null,subagent:true}]]))).total,45);
+  } finally { await index.stop(); await rm(directory,{recursive:true,force:true}); }
+});
+
+test("v1 SQL keeps eleven columns and rescans pre-parser-version JSON", async () => {
+  const directory=await scratch(), source={file:"legacy",provider:"grok" as const,signature:"legacy-signature"};
+  let reads=0;
+  const options={directory,now:()=>now,discover:async()=>({sources:[source],skipped:0}),read:async()=>{reads++;return {rows:[record("grok",session,"old",now,{subagent:true})],skipped:0};}};
+  let index=createRequestIndex(options);
+  try {
+    await index.refresh();await index.stop();
+    const name=(await readdir(directory)).find(n=>n.endsWith("-v1.sqlite"))!;
+    const db=new DatabaseSync(join(directory,name));
+    assert.equal(db.prepare("PRAGMA table_info(requests)").all().length,11);
+    db.prepare("UPDATE sources SET signature=?").run(source.signature);
+    const saved=JSON.parse(String(db.prepare("SELECT data FROM requests").get()!.data));delete saved.subagent;
+    db.prepare("UPDATE requests SET data=?").run(JSON.stringify(saved));db.close();
+    index=createRequestIndex(options);await index.refresh();
+    assert.equal(reads,2);
+    assert.equal((await index.query(requestFilters.parse({range:"7d",scope:"subagent"}))).total,1);
+  } finally {await index.stop();await rm(directory,{recursive:true,force:true});}
+});

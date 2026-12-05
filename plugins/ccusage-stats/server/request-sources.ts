@@ -13,7 +13,7 @@ import { EMPTY_CATALOG, type PriceCatalog } from "./price-catalog";
 import { readCodexRequests } from "./request-codex";
 import { readGrokRequests } from "./request-grok";
 import { record, safeError } from "./request-record";
-import { accountData, parentsOf } from "./agy-analysis";
+import { accountData, parentsOf } from "./antigravity-attribution";
 
 export interface RequestSource { file: string; provider: RequestProvider; signature: string; modifiedAt?: number }
 const retention = 90 * 86_400_000;
@@ -100,6 +100,8 @@ export async function requestAttribution() {
   const apply = async (source: RequestSource, rows: NativeRequest[], parent?: string) => {
     if (source.provider !== "antigravity") return rows;
     let conversation: string | null | undefined = basename(source.file, ".db");
+    if (!parent) parent = await parentsOf({ conversation, file: source.file }) ?? undefined;
+    rows = rows.map(row => ({ ...row, subagent: Boolean(parent) }));
     if (parent) parents.set(conversation, parent);
     const seen = new Set<string>();
     while (conversation && !byId.has(conversation) && !seen.has(conversation) && seen.size < 16) {

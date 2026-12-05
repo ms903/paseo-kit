@@ -24,7 +24,10 @@ function addModel(models: RawModel[], model: RawModel): void {
     models.push({ ...model });
     return;
   }
+  const unknown = (m: RawModel) => m.unpricedTokens ?? (m.missingPricing ? tokenFields.reduce((n, k) => n + m[k], 0) : 0);
+  const unpriced = unknown(existing) + unknown(model);
   for (const key of tokenFields) existing[key] += model[key];
+  if (unpriced) existing.unpricedTokens = unpriced;
   existing.cost += model.cost;
   if (model.missingPricing) existing.missingPricing = true;
   if (model.costPending) existing.costPending = true;

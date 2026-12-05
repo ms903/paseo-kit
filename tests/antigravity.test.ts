@@ -589,6 +589,16 @@ test("unresolved routing records retain measured tokens with an unknown price", 
   assert.equal(session?.usage.totalTokens, 1280);
   assert.equal(session?.usage.cost, null);
   assert.equal(session?.models[0].usage.cost, null);
-  assert.equal(modelName("gemini-5-future", "Gemini 4 Neon"), "gemini-5-future");
+  assert.equal(modelName("gemini-5-future", "Gemini 4 Neon"), "gemini-4-neon");
   assert.equal(modelName("", "Orchestrator (Carbon)"), "gemini-4-carbon");
+});
+
+test("model normalization repeatedly strips permuted modifiers and recognizes Hydrogen labels", async () => {
+  const { normalizeModel } = await import("../plugins/ccusage-stats/server/model-normalize");
+  const { modelName } = await import("../plugins/ccusage-stats/server/antigravity-prices");
+  for (const suffix of ["-trial", "-exp", "-exp-1205", "-preview-12-05-high-trial-fast-20261205", "-beta-build-latest-exp-12-05"]) {
+    assert.equal(normalizeModel("google/gemini-4-argon" + suffix), "gemini-4-argon");
+    assert.equal(modelName("google/gemini-4-argon" + suffix, ""), "gemini-4-argon");
+  }
+  assert.equal(modelName("gemini-unpriced-trial", "Orchestrator (Hydrogen)"), "gemini-4-hydrogen");
 });

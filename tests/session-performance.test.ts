@@ -7,7 +7,7 @@ import { createPerformanceHistory } from "../plugins/ccusage-stats/server/perfor
 import { activityPhase, agyRequestPerformance, dayMs, diagnoseTurn, point, type Row } from "../plugins/ccusage-stats/server/performance";
 import { createAgentRoster, executionMode } from "../plugins/ccusage-stats/server/agent-roster";
 import { observeTurn } from "../plugins/ccusage-stats/server/turn-observation";
-import type { UsageObservation } from "../plugins/ccusage-stats/server/agy-analysis";
+import type { UsageObservation } from "../plugins/ccusage-stats/server/antigravity-attribution";
 import { recordSessionSpeedRpc } from "../plugins/ccusage-stats/shared/speed";
 import { CCUSAGE_SETTINGS } from "../plugins/ccusage-stats/shared/settings";
 

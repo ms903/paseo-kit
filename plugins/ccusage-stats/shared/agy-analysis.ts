@@ -1,4 +1,4 @@
-import { defineRpc, defineSettings } from "@getpaseo/plugin";
+import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const agyFilters = z.object({
@@ -13,6 +13,7 @@ const metrics = z.object({
   decodeSeconds: z.number(), decodedTokens: z.number(), firstSeconds: z.number(), firstSamples: z.number(),
 });
 export type AgyMetrics = z.infer<typeof metrics>;
+/** @deprecated Removed from the server; retained for first-batch client compilation. */
 export const agyAnalysis = defineRpc({
   name: "usage.antigravity.analysis",
   input: agyFilters,
@@ -27,16 +28,4 @@ export const agyAnalysis = defineRpc({
   }),
 });
 
-const rate = z.number().min(0).max(10000);
-export const modelRates = z.object({
-  input: rate, cached: rate, output: rate,
-  longContextThreshold: z.number().int().min(1).max(10_000_000).optional(),
-  longInput: rate.optional(), longCached: rate.optional(), longOutput: rate.optional(),
-});
-export const rateTable = z.record(z.string().regex(/^[a-z0-9][a-z0-9._:/-]{0,159}$/i), modelRates);
-export type AgyRates = z.infer<typeof rateTable>;
-
-export const agyPricing = defineSettings({
-  id: "agy-pricing", scope: "host", version: 1,
-  schema: z.object({ overrides: rateTable.optional() }),
-});
+export { modelRates, rateTable, agyPricing, type AgyRates } from "./pricing";

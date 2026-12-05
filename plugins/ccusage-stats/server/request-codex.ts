@@ -13,6 +13,7 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
   let limited = false;
   const keep = (row: NativeRequest) => {
     if (row.at < Math.max(since, forkAt)) return;
+    row.subagent = forked;
     rows.set(row.id, row);
     if (rows.size > 50000) { rows.delete(rows.keys().next().value!); limited = true; }
   };
@@ -20,6 +21,7 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
     const payload = object(entry.payload), at = stamp(entry.timestamp);
     if (entry.type === "session_meta") {
       if (!sessionEstablished && text(payload.id)) { session = text(payload.id)!; sessionEstablished = true; }
+      if (object(payload.source).subagent || payload.subagent) forked = true;
       if (payload.forked_from_id) { forked = true; forkAt = Math.max(forkAt, at ?? 0); }
       return;
     }

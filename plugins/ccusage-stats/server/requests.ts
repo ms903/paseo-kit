@@ -1,3 +1,4 @@
+import { normalizeModel, modelOverride, overrideCost } from "./model-normalize";
 import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir } from "node:fs/promises";
 import { hostname } from "node:os";
@@ -5,15 +6,16 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { canonicalRequestSession, nativeRequest, requestFilters, type NativeRequest, type RequestFilters, type RequestPage, type RequestRow } from "../shared/requests";
 import { annotateCacheAnomalies, cacheHit, requestSpeed } from "../shared/request-metrics";
-import type { AgyRates } from "../shared/agy-analysis";
+import type { AgyRates } from "../shared/pricing";
 import { generationCost, hasGenerationPrice } from "./antigravity-prices";
 import { codexRequestCost } from "./codex-prices";
 import { paseoHome } from "./ccusage";
 import { EMPTY_CATALOG, findModelPrice, priceTokens, type PriceCatalog } from "./price-catalog";
 import { discoverRequestSources, readRequestSource, requestAttribution, type RequestSource } from "./request-sources";
 
+export const PARSER_VERSION = "rev4-2";
 const DAY = 86_400_000, PAGE = 40;
-export type RequestBindings = ReadonlyMap<string, { id: string; title: string | null }>;
+export type RequestBindings = ReadonlyMap<string, { id: string; title: string | null; subagent?: boolean }>;
 export const bindingKey = (provider: string, session: string) => provider + "\0" + session;
 type Indexed = { data: string; anomaly: string | null };
 
@@ -23,13 +25,15 @@ export function requestCost(row: NativeRequest, catalog: PriceCatalog, overrides
     !(row.input! + row.cached! + row.cacheWrite! + row.output!)) return { cost: null, costKind: "unknown" as const };
   const tokens = { inputTokens: row.input!, cacheReadTokens: row.cached!, cacheCreationTokens: row.cacheWrite!, outputTokens: row.output! };
   let cost: number | null = null;
-  if (row.provider === "antigravity") {
+  const override = modelOverride(overrides, row.model);
+  if (override) cost = overrideCost(tokens, override, tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheCreationTokens);
+  else if (row.provider === "antigravity") {
     if (hasGenerationPrice(row.model, catalog, overrides[row.model])) cost = generationCost(row.model, tokens.inputTokens,
       tokens.outputTokens, tokens.cacheReadTokens, tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheCreationTokens,
       new Date(row.at).toISOString().slice(0, 10), catalog, overrides[row.model]);
-  } else if (row.provider === "codex") cost = codexRequestCost(row.model, tokens, row.at, row.tier, catalog);
+  } else if (row.provider === "codex") cost = codexRequestCost(row.model, tokens, row.at, row.tier, catalog, overrides);
   else {
-    const normalized = row.model.replace(/-build(?=-fast$|$)/, "");
+    const normalized = normalizeModel(row.model);
     const price = [row.model, "xai/" + row.model, "x-ai/" + row.model, normalized, "xai/" + normalized, "x-ai/" + normalized]
       .map(model => findModelPrice(catalog, model)).find(Boolean);
     if (price) cost = priceTokens(tokens, row.kind === "turn" ? { ...price, context: [] } : price,
@@ -112,7 +116,7 @@ export function createRequestIndex(options: RequestIndexOptions = {}) {
       if (signal.aborted) return;
       const id = createHash("sha256").update(source.file).digest("hex");
       present.add(id);
-      const signature = source.signature + (source.provider === "antigravity" ? ":" + attribute.revision + ":" + modelKeys : "");
+      const signature = PARSER_VERSION + ":" + source.signature + (source.provider === "antigravity" ? ":" + attribute.revision + ":" + modelKeys : "");
       const previous = db.prepare("SELECT signature,skipped,file FROM sources LEFT JOIN source_paths USING(id) WHERE id=?").get(id);
       const file = options.discover ? source.file : resolve(source.file);
       if (previous && previous.file === null) rememberPath.run(id, file);
@@ -214,23 +218,37 @@ export function createRequestIndex(options: RequestIndexOptions = {}) {
       values.push(like, like, ...titles.flat());
     }
     const where = clauses.join(" AND ");
-    const total = Number(db.prepare("SELECT count(*) AS n FROM requests WHERE " + where).get(...values)?.n ?? 0);
-    const offset = Math.min(filters.offset, Math.floor(Math.max(total - 1, 0) / PAGE) * PAGE);
     const sort = filters.order === "cache" ? "cache IS NULL,cache ASC,at DESC,id" :
       filters.order === "oldest" ? "at,id" : "at DESC,id";
-    const selected = db.prepare(`SELECT data,anomaly FROM requests WHERE ${where} ORDER BY ${sort} LIMIT ? OFFSET ?`).all(...values, PAGE, offset) as unknown as Indexed[];
-    const rows: RequestRow[] = selected.map(({ data, anomaly }) => {
+    const selected = db.prepare(`SELECT data,anomaly FROM requests WHERE ${where} ORDER BY ${sort}`).all(...values) as unknown as Indexed[];
+    const matches: RequestRow[] = selected.map(({ data, anomaly }) => {
       const row = nativeRequest.parse(JSON.parse(data)), agent = bindings.get(bindingKey(row.provider, row.session));
-      return { ...row, ...requestCost(row, catalog, rates), ...requestSpeed(row), cacheHit: cacheHit(row),
+      return { ...row, subagent: Boolean(row.subagent || agent?.subagent), ...requestCost(row, catalog, rates), ...requestSpeed(row), cacheHit: cacheHit(row),
         anomaly: anomaly ? JSON.parse(anomaly) : null, agentId: agent?.id ?? null, title: agent?.title ?? null };
     });
+    const filtered = matches.filter(row => filters.scope === "all" || Boolean(row.subagent) === (filters.scope === "subagent"));
+    const total = filtered.length, offset = Math.min(filters.offset, Math.floor(Math.max(total - 1, 0) / PAGE) * PAGE);
+    const rows = filtered.slice(offset, offset + PAGE);
+    const average = (values: Array<number | null>) => { const known = values.filter((v): v is number => v !== null); return known.length ? known.reduce((a,b) => a+b, 0) / known.length : null; };
+    const aggregate = (items: RequestRow[]) => {
+      const sum = (key: "input" | "cached" | "cacheWrite" | "output") => items.reduce((n,r) => n + (r[key] ?? 0), 0);
+      const inputTokens = sum("input"), cachedTokens = sum("cached"), cacheWriteTokens = sum("cacheWrite"), outputTokens = sum("output");
+      return { requests: items.length, inputTokens, cachedTokens, cacheWriteTokens, outputTokens,
+        totalTokens: inputTokens + cachedTokens + cacheWriteTokens + outputTokens,
+        cost: items.length && items.every(r => r.cost === null) ? null : items.reduce((n,r) => n + (r.cost ?? 0), 0),
+        unpricedRequests: items.filter(r => r.cost === null).length, avgSpeed: average(items.map(r => r.speed)),
+        avgTtftMs: average(items.map(r => r.ttftMs)), cacheHitRate: inputTokens + cachedTokens + cacheWriteTokens > 0 ? cachedTokens / (inputTokens + cachedTokens + cacheWriteTokens) : null };
+    };
+    const grouped = new Map<string, RequestRow[]>();
+    for (const row of filtered) { const id = row.account ?? "~unknown"; grouped.set(id, [...(grouped.get(id) ?? []), row]); }
+    const summary = { totals: aggregate(filtered), byAccount: [...grouped].map(([id, items]) => ({ id, label: items[0].accountLabel ?? (id === "~unknown" ? "Unattributed" : id), ...aggregate(items) })).sort((a,b) => b.totalTokens - a.totalTokens) };
     const accounts = new Map<string, string>(), sessions = new Map<string, RequestPage["sessions"][number]>();
     for (const r of facets) {
       if (r.account) accounts.set(String(r.account), String(r.label || r.account));
       const provider = r.provider as NativeRequest["provider"], id = String(r.session);
       sessions.set(bindingKey(provider, id), { provider, id, label: bindings.get(bindingKey(provider, id))?.title ?? id });
     }
-    return { rows, total, offset, pageSize: PAGE, indexing: !!active, scanned, sources, skipped, updatedAt,
+    return { summary, rows, total, offset, pageSize: PAGE, indexing: !!active, scanned, sources, skipped, updatedAt,
       providers: [...new Set(facets.map(r => r.provider as NativeRequest["provider"]))].sort(),
       models: [...new Set(facets.flatMap(r => r.model ? [String(r.model)] : []))].sort(),
       accounts: [...accounts].map(([id, label]) => ({ id, label })),

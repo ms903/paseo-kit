@@ -806,3 +806,69 @@ test("a failed file-index write remains dirty and is retried on the next flush",
   const reopened = createUsageStore("UTC", root).fileIndex("antigravity", z.number());
   assert.equal(await reopened.get(file, "v1"), 42);
 });
+
+test("partial usage forms a commutative monoid including free and unknown leaves", async () => {
+  const { addUsage, EMPTY_USAGE, pricedTokensOf, isCostPartial } = await import("../plugins/ccusage-stats/shared/usage");
+  const known = { ...EMPTY_USAGE, inputTokens: 100, totalTokens: 100, cost: 2251.42 };
+  const unknown = { ...EMPTY_USAGE, inputTokens: 20, totalTokens: 20, cost: null, unpricedTokens: 20, unpricedModels: ["gemini-4-argon-trial"] };
+  const free = { ...known, cost: 0 };
+  for (const a of [known, unknown, free, EMPTY_USAGE]) {
+    assert.deepEqual(addUsage(a, EMPTY_USAGE), a);
+    for (const b of [known, unknown, free, EMPTY_USAGE]) {
+      assert.deepEqual(addUsage(a,b), addUsage(b,a));
+      for (const c of [known, unknown, free, EMPTY_USAGE]) assert.deepEqual(addUsage(addUsage(a,b),c), addUsage(a,addUsage(b,c)));
+    }
+  }
+  assert.equal(addUsage(known, unknown).cost, 2251.42);
+  assert.equal(addUsage(free, unknown).cost, 0);
+  assert.equal(addUsage(unknown, unknown).cost, null);
+  assert.equal(pricedTokensOf(addUsage(known,unknown)),100);
+  assert.ok(isCostPartial(addUsage(known,unknown)));
+  assert.equal(addUsage(known,{ ...unknown, costPending:true }).costPending,true);
+});
+
+test("persistent usage report rejects an earlier effective price signature", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "rev4-price-store-"));
+  try {
+    const usage = { inputTokens:1, outputTokens:0, cacheCreationTokens:0, cacheReadTokens:0, totalTokens:1, cost:1 };
+    const period = { period:"2026-12-01", usage, agents:[] };
+    const report = { generatedAt:1, today:"2026-12-01", timezone:"UTC", agents:[], daily:[period], weekly:[period], monthly:[period], recentSessions:[], refreshError:null };
+    await createUsageStore("UTC",directory,undefined,()=>"old").saveReport(report);
+    assert.ok(await createUsageStore("UTC",directory,undefined,()=>"old").readReport());
+    assert.equal(await createUsageStore("UTC",directory,undefined,()=>"new").readReport(),undefined);
+  } finally { await rm(directory,{recursive:true,force:true}); }
+});
+
+test("CLI aggregate overrides use base rates and include cache creation", async () => {
+  const { createReportPricer } = await import("../plugins/ccusage-stats/server/codex-prices");
+  const { EMPTY_CATALOG } = await import("../plugins/ccusage-stats/server/price-catalog");
+  const price = await createReportPricer([],undefined,undefined,()=>({custom:{input:1,cached:2,cacheWrite:3,output:4,longContextThreshold:1,longInput:100}}))([],"UTC",EMPTY_CATALOG,new AbortController().signal);
+  const daily = row("2026-12-01",1,"claude");
+  daily.modelBreakdowns = [{modelName:"custom-trial",inputTokens:1_000_000,cacheReadTokens:1_000_000,cacheCreationTokens:1_000_000,outputTokens:1_000_000,cost:0,missingPricing:true}];
+  price({daily:[daily],weekly:[],monthly:[],session:[]});
+  assert.equal(daily.modelBreakdowns[0].cost,10);
+  assert.equal(daily.modelBreakdowns[0].missingPricing,undefined);
+});
+
+test("price invalidation during an active scan catches up before completion", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(),"rev4-price-race-"));
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let rates = { custom:{input:1,cached:0,output:0} }, blocked = false;
+  const cache = createReportCache(async (kind,tz,_signal,_since,until) => {
+    if (kind === "session" || until) return [];
+    if (!blocked) { blocked = true; entered.resolve(); await release.promise; }
+    const result = row(localToday(tz),1_000_000,"claude");
+    result.modelBreakdowns=[{modelName:"custom",inputTokens:1_000_000,cacheReadTokens:0,cacheCreationTokens:0,outputTokens:0,cost:0,missingPricing:true}];
+    return [result];
+  },directory,()=>rates);
+  try {
+    await cache.read(); await entered.promise;
+    rates={custom:{input:7,cached:0,output:0}}; cache.invalidatePrices(); release.resolve();
+    const report=await complete(cache);
+    assert.equal(cache.pricingRevision,1);
+    assert.equal(report.daily.at(-1)?.usage.cost,7);
+    assert.ok(report.revision);
+    const saved=await createUsageStore(report.timezone,directory,undefined,()=>JSON.stringify([rates,[]])).readReport();
+    assert.equal(saved?.daily.at(-1)?.usage.cost,7);
+  } finally { release.resolve();cache.stop();await rm(directory,{recursive:true,force:true}); }
+});

@@ -1,6 +1,7 @@
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 
@@ -28,6 +29,15 @@ type Control = {
 // the daemon client used by the CLI. Read that snapshot on cold start and reconnect.
 async function connectLocal(serverId: string): Promise<Client | undefined> {
   const runtime = createRequire(resolve(process.argv[1]));
+  let appVersion = "0.0.0";
+  try {
+    let directory = dirname(runtime.resolve("@getpaseo/server/daemon-control"));
+    for (let depth = 0; depth < 10; depth++) {
+      const file = join(directory, "package.json");
+      if (existsSync(file)) { const manifest = JSON.parse(readFileSync(file, "utf8")); if (manifest.name === "@getpaseo/server" && typeof manifest.version === "string") { appVersion = manifest.version; break; } }
+      const parent = dirname(directory); if (parent === directory) break; directory = parent;
+    }
+  } catch { /* Unknown host package: use the protocol-safe fallback. */ }
   const load = (id: string) => import(pathToFileURL(runtime.resolve(id)).href);
   const control: Control = await load("@getpaseo/server/daemon-control");
   const home = process.env.PASEO_HOME || join(homedir(), ".paseo");
@@ -39,7 +49,7 @@ async function connectLocal(serverId: string): Promise<Client | undefined> {
   if (!target) return;
   const { createHostClient: create }: { createHostClient: Connect } = await load("@getpaseo/client/node");
   const client = create(target, {
-    clientId: "workspace-sessions-" + process.pid, clientType: "cli", appVersion: "0.18.1",
+    clientId: "workspace-sessions-" + process.pid, clientType: "cli", appVersion,
     localCredential: () => control.readLocalCredentialForTarget(home, listen) ?? undefined,
     connectTimeoutMs: 2500, reconnect: { enabled: false },
   });

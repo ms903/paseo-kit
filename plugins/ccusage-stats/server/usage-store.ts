@@ -33,12 +33,13 @@ const savedReportSchema = usageReportSchema.extend({ olderSessions: z.array(sess
 type SavedReport = z.infer<typeof savedReportSchema>;
 // Reports from the old AGY parser include the model enum in input totals.
 // Rebuild the rendered report while retaining reusable history and file indexes.
-const currentReportSchema = savedReportSchema.extend({ antigravityFormat: z.literal(5) });
+const currentReportSchema = savedReportSchema.extend({ antigravityFormat: z.literal(6), pricingSignature: z.string() });
 
-export function createUsageStore(timezone: string, directory = path.join(paseoHome(), "cache", "ccusage-stats"), signal?: AbortSignal) {
+export function createUsageStore(timezone: string, directory = path.join(paseoHome(), "cache", "ccusage-stats"), signal?: AbortSignal, pricingSignature?: () => string) {
   const sources = SOURCE_PATHS.map((name) => process.env[name]);
   const scope = createHash("sha256").update(JSON.stringify([1, os.hostname(), timezone, sources])).digest("hex");
   let lastContent = "";
+  let restoredPricing = JSON.stringify([{}, []]);
   let savedRefreshAt: number | undefined;
   let prepared: Promise<void> | undefined;
 
@@ -85,6 +86,7 @@ export function createUsageStore(timezone: string, directory = path.join(paseoHo
       if (signal?.aborted) return false;
       await writeFile(temporary, compressed, { mode: 0o600, flag: "wx" });
       if (signal?.aborted) return false;
+      if (name === "report.json.gz" && pricingSignature && (value as { pricingSignature?: string }).pricingSignature !== pricingSignature()) return false;
       await rename(temporary, target);
       return true;
     } catch (error) {
@@ -175,24 +177,27 @@ export function createUsageStore(timezone: string, directory = path.join(paseoHo
     async readReport() {
       const saved = await read("report.json.gz", REPORT_LIMIT, currentReportSchema);
       if (!saved) return;
-      const { antigravityFormat, ...report } = saved;
+      if (pricingSignature && saved.pricingSignature !== pricingSignature()) return;
+      const { antigravityFormat, pricingSignature: savedPricing, ...report } = saved;
       if (!report || report.timezone !== timezone || !report.daily.length) return;
       if (!report.historyPending && (!report.weekly.length || !report.monthly.length)) return;
-      lastContent = contentOf(report);
+      restoredPricing = savedPricing;
+      lastContent = contentOf(report) + savedPricing;
       const stamp = await read("last-refresh.json.gz", 1024, z.object({ content: z.string(), at: z.number() }));
       if (stamp?.content === lastContent && stamp.at > (report.usageRefreshedAt ?? 0)) report.usageRefreshedAt = stamp.at;
       savedRefreshAt = report.usageRefreshedAt;
       return report;
     },
     async saveReport(report: SavedReport) {
-      let content = contentOf(report);
+      const signature = pricingSignature?.() ?? restoredPricing;
+      let content = contentOf(report) + signature;
       if (content === lastContent) return saveRefreshTime(report.usageRefreshedAt);
-      let saved = await write("report.json.gz", { ...report, antigravityFormat: 5 }, REPORT_LIMIT);
+      let saved = await write("report.json.gz", { ...report, antigravityFormat: 6, pricingSignature: signature }, REPORT_LIMIT);
       if (!saved && report.olderSessions && !signal?.aborted) {
         const { olderSessions, ...overview } = report;
-        content = contentOf(overview);
+        content = contentOf(overview) + signature;
         if (content === lastContent) return saveRefreshTime(report.usageRefreshedAt);
-        saved = await write("report.json.gz", { ...overview, antigravityFormat: 5 }, REPORT_LIMIT);
+        saved = await write("report.json.gz", { ...overview, antigravityFormat: 6, pricingSignature: signature }, REPORT_LIMIT);
       }
       lastContent = saved ? content : "";
       savedRefreshAt = report.usageRefreshedAt;

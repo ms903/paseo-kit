@@ -1,3 +1,5 @@
+import type { AgyRates } from "../shared/pricing";
+import { normalizeModel, modelOverride, overrideCost } from "./model-normalize";
 import { createReadStream, promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -64,10 +66,7 @@ const ULTRAFAST_PRICE_CHANGE = Date.parse("2027-03-01T00:00:00-08:00");
 const PERIODS = ["daily", "weekly", "monthly", "session"] as const;
 
 function gpt62Id(model: string): string {
-  return model
-    .replace(/^openai\//, "")
-    .replace(/-fast$/, "")
-    .replace(/-\d{4}-\d{2}-\d{2}$/, "");
+  return normalizeModel(model);
 }
 
 function gpt62Price(
@@ -162,7 +161,9 @@ function speedMultiplier(
   return tier === "flex" ? 0.5 : 1;
 }
 
-export function codexRequestCost(model: string, tokens: TokenCounts, at: number, tier: string | null, catalog: PriceCatalog): number | null {
+export function codexRequestCost(model: string, tokens: TokenCounts, at: number, tier: string | null, catalog: PriceCatalog, overrides: AgyRates = {}): number | null {
+  const rate = modelOverride(overrides, model);
+  if (rate) return overrideCost(tokens, rate, tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheCreationTokens);
   const price = gpt62Price(catalog, model) ?? findModelPrice(catalog, model) ?? findModelPrice(catalog, "openai/" + model);
   return price ? priceTokens(tokens, price, tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheCreationTokens) *
     speedMultiplier(tier ?? undefined, model, at) : null;
@@ -224,7 +225,7 @@ async function readRollout(
     raw: TokenCounts,
   ): void {
     if (
-      !GPT62_PRICES.has(gpt62Id(model)) ||
+      !model ||
       !TOKEN_FIELDS.some((key) => raw[key] > 0)
     )
       return;
@@ -408,7 +409,7 @@ function periodKey(kind: keyof RawReport, day: string, session: string): string 
 export type ReportPrices = (report: RawReport, sessionsKnownFrom?: string) => void;
 
 /** Reuse the same request-level prices as the calendar grows from recent days to a full year. */
-export function createReportPricer(homes = codexHomes(), store?: UsageStore, readFile = readRollout) {
+export function createReportPricer(homes = codexHomes(), store?: UsageStore, readFile = readRollout, rates: () => AgyRates = () => ({})) {
   const index = store?.fileIndex("codex", z.array(bucketSchema));
   const cached = new Map<string, { signature: string; buckets: Bucket[] }>();
 
@@ -426,7 +427,9 @@ export function createReportPricer(homes = codexHomes(), store?: UsageStore, rea
       monthly: new Map<string, PricedUsage>(),
       session: new Map<string, PricedUsage>(),
     };
+    const overrides = rates();
     const bounds = [
+      ...Object.values(overrides).map(r => r.longContextThreshold ?? 200_000),
       ...new Set(
         [...GPT62_PRICES.keys()].flatMap((model) =>
           gpt62Price(catalog, model)!.context.map((tier) => tier.above),
@@ -437,7 +440,7 @@ export function createReportPricer(homes = codexHomes(), store?: UsageStore, rea
       (row) =>
         row.agent === "codex" &&
         row.modelBreakdowns.some((model) =>
-          gpt62Price(catalog, model.modelName),
+          gpt62Price(catalog, model.modelName) || modelOverride(overrides, model.modelName),
         ),
     );
     sessions.sort((a, b) =>
@@ -477,11 +480,10 @@ export function createReportPricer(homes = codexHomes(), store?: UsageStore, rea
           cached.delete(cached.keys().next().value!);
 
         for (const bucket of buckets) {
-          const price = gpt62Price(catalog, bucket.model);
-          if (!price) continue;
+          const price = gpt62Price(catalog, bucket.model) ?? findModelPrice(catalog, bucket.model);
+          if (!price && !modelOverride(overrides, bucket.model)) continue;
           const cost =
-            priceTokens(bucket.tokens, price, bucket.contextSize) *
-            bucket.multiplier;
+            modelOverride(overrides, bucket.model) ? overrideCost(bucket.tokens, modelOverride(overrides, bucket.model)!, bucket.contextSize) : priceTokens(bucket.tokens, price!, bucket.contextSize) * bucket.multiplier;
           for (const kind of sections) {
             const key = JSON.stringify([periodKey(kind, bucket.day, session.period), bucket.model]);
             const total = tallies[kind].get(key) ?? { ...ZERO_TOKENS, cost: 0 };
@@ -504,14 +506,19 @@ export function createReportPricer(homes = codexHomes(), store?: UsageStore, rea
             if (agent.agent === "antigravity") continue;
             for (const model of agent.modelBreakdowns) {
               const gpt = gpt62Price(catalog, model.modelName);
+              const override = modelOverride(overrides, model.modelName);
               const measured =
-                agent.agent === "codex" && gpt
+                agent.agent === "codex" && (gpt || override)
                   ? tallies[kind].get(
                       JSON.stringify([row.period, model.modelName]),
                     )
                   : undefined;
               let cost = model.cost;
-              if (measured && sameTokens(measured, model)) {
+              if (!measured && sessionsKnownFrom && kind === "daily" && row.period < sessionsKnownFrom && agent.agent === "codex" && gpt) { model.costPending = true; continue; }
+              if (override && !measured) {
+                cost = overrideCost(model, override);
+                delete model.missingPricing; delete model.unpricedTokens;
+              } else if (measured && sameTokens(measured, model)) {
                 cost = measured.cost;
               } else {
                 const missingSessions = sessionsKnownFrom && kind === "daily" && row.period < sessionsKnownFrom;
@@ -529,6 +536,7 @@ export function createReportPricer(homes = codexHomes(), store?: UsageStore, rea
               if (model.costPending) delete model.costPending;
               agent.totalCost += cost - model.cost;
               model.cost = cost;
+              if (override || measured || gpt || findModelPrice(catalog, model.modelName)) { delete model.missingPricing; delete model.unpricedTokens; }
             }
           }
         }

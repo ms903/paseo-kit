@@ -2,7 +2,7 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { AgentPhase, Measures, MetricId, Point, RequestMeta, TurnPerformance } from "../shared/performance";
 import { DEFAULT_CHARS_PER_TOKEN, REASONING_CHARS_PER_TOKEN } from "../shared/token-estimates";
 import { durationMs, recordedTurnSpeeds } from "./speed-history";
-import type { UsageObservation } from "./agy-analysis";
+import type { UsageObservation } from "./antigravity-attribution";
 
 type Handle = ReturnType<PluginHandlerContext["paseo"]["agents"]["ref"]>;
 export type Page = Awaited<ReturnType<Handle["timeline"]["refetch"]>>;

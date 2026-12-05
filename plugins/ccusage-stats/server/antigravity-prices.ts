@@ -1,4 +1,5 @@
-import type { AgyRates } from "../shared/agy-analysis";
+import { normalizeModel } from "./model-normalize";
+import type { AgyRates } from "../shared/pricing";
 import {
   EMPTY_CATALOG,
   findModelPrice,
@@ -83,13 +84,7 @@ export function modelName(
   label: string,
   catalog = EMPTY_CATALOG,
 ): string {
-  const id = modelId
-    .trim()
-    .toLowerCase()
-    .replace(/-tiered$/, "")
-    .replace(/-(minimal|low|medium|high|xhigh|thinking)$/, "")
-    .replace(/-preview(?:-\d{2}-\d{2})?$/, "")
-    .replace(/-\d{8}$/, "");
+  const id = normalizeModel(modelId);
   const gemini =
     /^Gemini\s+(\d+(?:\.\d+)*)\s+(Flash[ -]Lite|[a-z][a-z-]*)\b/i.exec(label);
   const claude =
@@ -104,10 +99,9 @@ export function modelName(
   if (Object.hasOwn(servedModels, id)) return servedModels[id];
   if (Object.hasOwn(ANTIGRAVITY_PRICES, id) || findModelPrice(catalog, id))
     return id;
-  if (/^(?:gemini-\d|claude-(?:opus|sonnet|haiku|fable|mythos)-\d)/.test(id)) return id;
-  if (named) return named;
-  const planner = /^Orchestrator\s*\((Neon|Carbon|Argon)\)$/i.exec(label.trim());
-  if (planner && (!id || /^(?:orchestrator|gemini-default|model_placeholder_)/.test(id))) {
+  if (named && hasGenerationPrice(named, catalog)) return named;
+  const planner = /^Orchestrator\s*\((Neon|Carbon|Argon|Hydrogen)\)$/i.exec(label.trim());
+  if (planner) {
     return "gemini-4-" + planner[1].toLowerCase();
   }
   return id || label || "unknown";

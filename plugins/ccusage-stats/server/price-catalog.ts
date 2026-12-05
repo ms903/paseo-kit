@@ -1,3 +1,4 @@
+import { normalizeModel } from "./model-normalize";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -155,7 +156,7 @@ export function findModelPrice(
     .replace(/^\[[a-z0-9_-]+\]\s+/, "");
   return (
     catalog.get(id) ??
-    catalog.get(id.replace(/-(?:\d{4}-\d{2}-\d{2}|\d{8})$/, ""))
+    catalog.get(normalizeModel(id))
   );
 }
 

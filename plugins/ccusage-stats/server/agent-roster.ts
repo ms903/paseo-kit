@@ -1,7 +1,8 @@
+import { existsSync, readFileSync } from "node:fs";
 import type { ReportCache } from "./report";
 import type { TurnObservation } from "./turn-observation";
 import { createRequire } from "node:module";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { Member } from "../shared/performance";
@@ -26,6 +27,15 @@ type Connect = (address: string, options: { clientId: string; clientType: "cli";
 // public plugin handle currently exposes their events, while the initial list lives on the CLI client.
 async function nativeConnection(serverId: string): Promise<Wire | undefined> {
   const runtime = createRequire(resolve(process.argv[1]));
+  let appVersion = "0.0.0";
+  try {
+    let directory = dirname(runtime.resolve("@getpaseo/server/daemon-control"));
+    for (let depth = 0; depth < 10; depth++) {
+      const file = join(directory, "package.json");
+      if (existsSync(file)) { const manifest = JSON.parse(readFileSync(file, "utf8")); if (manifest.name === "@getpaseo/server" && typeof manifest.version === "string") { appVersion = manifest.version; break; } }
+      const parent = dirname(directory); if (parent === directory) break; directory = parent;
+    }
+  } catch { /* Unknown host package: use the protocol-safe fallback. */ }
   const load = (id: string) => import(pathToFileURL(runtime.resolve(id)).href);
   const control = await load("@getpaseo/server/daemon-control");
   const home = paseoHome();
@@ -36,7 +46,7 @@ async function nativeConnection(serverId: string): Promise<Wire | undefined> {
     : listen.startsWith("/") || listen.startsWith("unix:///") ? listen : undefined;
   if (!local) return;
   const { createHostClient }: { createHostClient: Connect } = await load("@getpaseo/client/node");
-  const wire = createHostClient(local, { clientId: "usage-roster-" + process.pid, clientType: "cli", appVersion: "0.18.2",
+  const wire = createHostClient(local, { clientId: "usage-roster-" + process.pid, clientType: "cli", appVersion,
     localCredential: () => control.readLocalCredentialForTarget(home, listen) ?? undefined, connectTimeoutMs: 2000, reconnect: { enabled: false } });
   try {
     await wire.connect();

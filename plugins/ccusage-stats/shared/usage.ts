@@ -8,6 +8,9 @@ const usageSchema = z.object({
   cacheReadTokens: z.number(),
   totalTokens: z.number(),
   cost: z.number().nullable(),
+  costPending: z.literal(true).optional(),
+  unpricedTokens: z.number().nonnegative().optional(),
+  unpricedModels: z.array(z.string()).max(24).optional(),
 });
 
 const modelUsageSchema = z.object({ model: z.string(), usage: usageSchema });
@@ -47,6 +50,8 @@ export type ScanProgress = z.infer<typeof progressSchema>;
 
 export const usageReportSchema = z.object({
   /** When ccusage last produced this report, in epoch milliseconds. */
+  knownModels: z.array(z.string()).optional(),
+  unpricedModels: z.array(z.string()).optional(),
   generatedAt: z.number(),
   usageRefreshedAt: z.number().optional(),
   revision: z.string().optional(),
@@ -189,14 +194,23 @@ export const EMPTY_USAGE: Usage = {
   cost: 0,
 };
 
+export const pricedTokensOf = (usage: Usage): number => usage.totalTokens - (usage.unpricedTokens ?? (usage.cost === null ? usage.totalTokens : 0));
+export const isCostPartial = (usage: Usage): boolean => !usage.costPending && pricedTokensOf(usage) > 0 && (usage.unpricedTokens ?? 0) > 0;
+
 export function addUsage(a: Usage, b: Usage): Usage {
+  const total = a.totalTokens + b.totalTokens;
+  const unknown = total - pricedTokensOf(a) - pricedTokensOf(b);
+  const names = [...new Set([...(a.unpricedModels ?? []), ...(b.unpricedModels ?? [])])].sort().slice(0, 24);
   return {
     inputTokens: a.inputTokens + b.inputTokens,
     outputTokens: a.outputTokens + b.outputTokens,
     cacheCreationTokens: a.cacheCreationTokens + b.cacheCreationTokens,
     cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
     totalTokens: a.totalTokens + b.totalTokens,
-    cost: a.cost === null || b.cost === null ? null : a.cost + b.cost,
+    cost: a.costPending || b.costPending ? null : total === 0 ? (a.cost === null || b.cost === null ? null : a.cost + b.cost) : total - unknown <= 0 ? null : (a.cost ?? 0) + (b.cost ?? 0),
+    ...(a.costPending || b.costPending ? { costPending: true as const } : {}),
+    ...(unknown > 0 ? { unpricedTokens: unknown } : {}),
+    ...(names.length ? { unpricedModels: names } : {}),
   };
 }
 

@@ -17,6 +17,7 @@ export const nativeRequest = z.object({
   kind: z.enum(["request", "turn", "compaction"]), status: z.enum(["success", "error", "recorded"]),
   input: count, cached: count, cacheWrite: count, output: count,
   ttftMs: time, decodeMs: time, durationMs: time, timing: z.enum(["provider", "turn", "unknown"]),
+  subagent: z.boolean().optional(),
   recordedCost: time, error: z.string().nullable(),
 });
 export type NativeRequest = z.infer<typeof nativeRequest>;
@@ -33,14 +34,21 @@ export const requestRow = nativeRequest.extend({
 });
 export type RequestRow = z.infer<typeof requestRow>;
 export const requestFilters = z.object({
+  scope: z.enum(["all", "main", "subagent"]).default("all"),
   provider: requestProvider.optional(), range: z.enum(["24h", "7d", "30d", "90d"]),
   model: z.string().max(200).optional(), account: z.string().max(200).optional(), session: z.string().max(1024).optional(),
   result: z.enum(["all", "success", "error", "recorded", "cache"]).default("all"),
   search: z.string().max(200).optional(), order: z.enum(["newest", "oldest", "cache"]).default("newest"),
   offset: z.number().int().min(0).default(0), refresh: z.boolean().optional(),
 });
-export type RequestFilters = z.infer<typeof requestFilters>;
+export type RequestFilters = Omit<z.infer<typeof requestFilters>, "scope"> & { scope?: "all" | "main" | "subagent" };
+const accountSummary = z.object({ id: z.string(), label: z.string(), requests: z.number(), totalTokens: z.number(), cost: time,
+  unpricedRequests: z.number(), avgSpeed: time, avgTtftMs: time });
+const requestSummary = z.object({ totals: z.object({ requests: z.number(), inputTokens: z.number(), cachedTokens: z.number(),
+  cacheWriteTokens: z.number(), outputTokens: z.number(), totalTokens: z.number(), cost: time, unpricedRequests: z.number(),
+  avgSpeed: time, avgTtftMs: time, cacheHitRate: time }), byAccount: z.array(accountSummary) });
 export const requestPage = z.object({
+  summary: requestSummary,
   rows: z.array(requestRow), total: z.number(), offset: z.number(), pageSize: z.number(),
   providers: z.array(requestProvider), models: z.array(z.string()),
   accounts: z.array(z.object({ id: z.string(), label: z.string() })),
