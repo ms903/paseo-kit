@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdir } from "node:fs/promises";
+import { chmod, lstat, mkdir } from "node:fs/promises";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { canonicalRequestSession, nativeRequest, requestFilters, type NativeRequest, type RequestFilters, type RequestPage, type RequestRow } from "../shared/requests";
 import { annotateCacheAnomalies, cacheHit, requestSpeed } from "../shared/request-metrics";
@@ -43,6 +43,24 @@ export interface RequestIndexOptions {
   discover?: typeof discoverRequestSources; read?: typeof readRequestSource;
 }
 
+async function isMissingOrExpired(file: string, since: number) {
+  // lstat on the leaf still follows intermediate links, even when it reports ENOENT.
+  let path = file;
+  for (;;) {
+    const parent = dirname(path);
+    try {
+      const info = await lstat(path);
+      if (path === file) {
+        if (!info.isFile() || info.mtimeMs >= since) return false;
+      } else if (!info.isDirectory()) return false;
+      if (parent === path) return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || parent === path) return false;
+    }
+    path = parent;
+  }
+}
+
 /** Derived metadata only. Native logs and SQLite databases are opened read-only. */
 export function createRequestIndex(options: RequestIndexOptions = {}) {
   const now = options.now ?? Date.now, lifetime = new AbortController();
@@ -68,6 +86,7 @@ export function createRequestIndex(options: RequestIndexOptions = {}) {
         CREATE TABLE IF NOT EXISTS request_sources(source TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(source,id));
         CREATE INDEX IF NOT EXISTS request_source_id ON request_sources(id);
         CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,signature TEXT NOT NULL,skipped INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS source_paths(id TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,file TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value INTEGER);
         INSERT OR IGNORE INTO request_sources SELECT source,id FROM requests WHERE NOT EXISTS(SELECT 1 FROM metadata WHERE key='source-refs');
         INSERT OR IGNORE INTO metadata VALUES('source-refs',1);`);
@@ -87,13 +106,16 @@ export function createRequestIndex(options: RequestIndexOptions = {}) {
       source=excluded.source,provider=excluded.provider,session=excluded.session,at=excluded.at,model=excluded.model,
       account=excluded.account,status=excluded.status,cache=excluded.cache,anomaly=excluded.anomaly,data=excluded.data`);
     const reference = db.prepare("INSERT OR IGNORE INTO request_sources VALUES(?,?)");
+    const rememberPath = db.prepare("INSERT OR IGNORE INTO source_paths(id,file) VALUES(?,?)");
     const present = new Set<string>();
     for (const source of discovered.sources) {
       if (signal.aborted) return;
       const id = createHash("sha256").update(source.file).digest("hex");
       present.add(id);
       const signature = source.signature + (source.provider === "antigravity" ? ":" + attribute.revision + ":" + modelKeys : "");
-      const previous = db.prepare("SELECT signature,skipped FROM sources WHERE id=?").get(id);
+      const previous = db.prepare("SELECT signature,skipped,file FROM sources LEFT JOIN source_paths USING(id) WHERE id=?").get(id);
+      const file = options.discover ? source.file : resolve(source.file);
+      if (previous && previous.file === null) rememberPath.run(id, file);
       if (previous?.signature === signature) { skipped += Number(previous.skipped); scanned++; continue; }
       try {
         const result = await (options.read ?? readRequestSource)(source, since, signal, catalog);
@@ -111,7 +133,10 @@ export function createRequestIndex(options: RequestIndexOptions = {}) {
             reference.run(id, row.id);
           }
           db.prepare("DELETE FROM requests WHERE source=? AND NOT EXISTS(SELECT 1 FROM request_sources WHERE request_sources.id=requests.id)").run(id);
-          if (!result.skipped) db.prepare("INSERT OR REPLACE INTO sources VALUES(?,?,?)").run(id, signature, 0);
+          if (!result.skipped) {
+            db.prepare("INSERT OR REPLACE INTO sources VALUES(?,?,?)").run(id, signature, 0);
+            rememberPath.run(id, file);
+          }
           const affected = new Map(rows.map(row => [bindingKey(row.provider, row.session), row]));
           const updateAnomaly = db.prepare("UPDATE requests SET anomaly=? WHERE id=?");
           for (const { provider, session } of affected.values()) {
@@ -132,11 +157,22 @@ export function createRequestIndex(options: RequestIndexOptions = {}) {
       await new Promise<void>(resolve => setImmediate(resolve));
     }
     if (signal.aborted) return;
-    if (!discovered.skipped) for (const source of db.prepare("SELECT id FROM sources").all()) {
-      if (!present.has(String(source.id))) {
-        db.prepare("DELETE FROM request_sources WHERE source=?").run(source.id as string);
-        db.prepare("DELETE FROM sources WHERE id=?").run(source.id as string);
-      }
+    const removed: string[] = [];
+    for (const source of db.prepare("SELECT id,file FROM sources LEFT JOIN source_paths USING(id)").all()) {
+      if (signal.aborted) return;
+      const id = String(source.id);
+      if (present.has(id)) continue;
+      // Legacy fingerprints have no recoverable path until their source is rediscovered.
+      if (typeof source.file !== "string") { skipped++; continue; }
+      if (options.discover && !isAbsolute(source.file)) {
+        if (discovered.skipped) continue;
+      } else if (!await isMissingOrExpired(source.file, since)) { skipped++; continue; }
+      removed.push(id);
+    }
+    if (signal.aborted) return;
+    for (const id of removed) {
+      db.prepare("DELETE FROM request_sources WHERE source=?").run(id);
+      db.prepare("DELETE FROM sources WHERE id=?").run(id);
     }
     // The same native record can be present in an active log and an archive/mirror.
     // Removing either source must not hide records still owned by the other one.

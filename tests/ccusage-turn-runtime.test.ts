@@ -157,3 +157,59 @@ test("a retained tab stops observing when host focus changes without React clean
     assert.equal(runtime.read("first", 5)!.summary.partial, true);
   } finally { runtime.dispose(); }
 });
+
+test("two retained idle tabs stop polling after a streamed turn and keep its final trend", t => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 0 });
+  const schedule = globalThis.setInterval;
+  let polls = 0;
+  const intervals = t.mock.method(globalThis, "setInterval", (fn: () => void, ms: number) =>
+    schedule(() => { polls++; fn(); }, ms));
+  const clear = t.mock.method(globalThis, "clearInterval");
+  const streams = new Map<string, (message: unknown) => void>();
+  const runtime = createTurnSpeedRuntime({
+    composers: (selector: { agentId?: string }) => [selector.agentId ?? "first"],
+    paseo: { agents: { ref: (id: string) => ({
+      refresh: async () => ({}),
+      timeline: { subscribe(listener: (message: unknown) => void) {
+        streams.set(id, listener);
+        return { ready: Promise.resolve(), release: async () => { streams.delete(id); } };
+      } },
+    }) } },
+    rpc: async () => ({ recorded: true, status: "ready", values: { calibration: {} } }),
+  } as any);
+  t.after(() => runtime.dispose());
+  const event = (data: object) => streams.get("first")!({ event: data, timestamp: new Date().toISOString() });
+  for (const id of ["first", "second"]) {
+    runtime.upsert({ id, status: "idle" });
+    runtime.watch(id, () => {});
+  }
+  t.mock.timers.tick(5_000);
+  assert.equal(intervals.mock.callCount(), 0);
+  assert.equal(polls, 0);
+
+  const turnId = "streamed";
+  event({ type: "turn_started", turnId });
+  runtime.upsert({ id: "first", status: "running", activeTurn: { turnId, startedAt: new Date().toISOString() } });
+  for (const length of [40, 120]) {
+    t.mock.timers.tick(100);
+    event({ type: "timeline", turnId, item: { type: "assistant_message", messageId: "m", text: "x".repeat(length) } });
+    t.mock.timers.tick(400);
+  }
+  t.mock.timers.tick(500);
+  assert.equal(polls, 3);
+  const trend = [...runtime.read("first", 5)!.trend];
+  assert.ok(trend.some(point => point !== null && point > 0));
+  event({ type: "turn_completed", turnId });
+  runtime.upsert({ id: "first", status: "idle", activeTurn: null });
+  const completed = polls;
+  t.mock.timers.tick(500);
+  assert.ok(polls - completed <= 1);
+  assert.equal(intervals.mock.callCount(), 1);
+  assert.ok(clear.mock.calls.some(call => call.arguments[0] === intervals.mock.calls[0].result));
+  const drained = polls;
+  for (const ms of [5_000, 10_000]) {
+    t.mock.timers.tick(ms);
+    assert.equal(polls, drained);
+    assert.deepEqual(runtime.read("first", 5)!.trend, trend);
+  }
+});

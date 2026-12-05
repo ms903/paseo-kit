@@ -35,7 +35,7 @@ export async function discoverRequestSources(now: number, signal: AbortSignal) {
     const entries = await opendir(root).catch(unavailable);
     if (!entries) return;
     for await (const entry of entries) {
-      if (entry.isSymbolicLink()) continue;
+      if (entry.isSymbolicLink()) { skipped++; continue; }
       const file = join(root, entry.name);
       if (entry.isDirectory()) await walk(file, provider, depth + 1);
       else if (entry.isFile() && (provider === "codex" ? /^rollout-.*\.jsonl(?:\.zst)?$/.test(entry.name) : entry.name === "updates.jsonl")) {
@@ -45,7 +45,7 @@ export async function discoverRequestSources(now: number, signal: AbortSignal) {
         const summary = provider === "grok" ? await stat(join(root, "summary.json")).catch(() => null) : null;
         sources.push({ file, provider, modifiedAt: current.mtimeMs, signature: JSON.stringify([current.dev, current.ino, current.size, current.mtimeMs,
           current.ctimeMs, summary?.size, summary?.mtimeMs]) });
-      }
+      } else if (!(entry.isFile() && provider === "grok" && entry.name === "summary.json")) skipped++;
     }
   }
   for (const root of codexHomes()) {

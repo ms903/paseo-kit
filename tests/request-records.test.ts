@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, mkdir, writeFile, readFile, rm, rename, symlink } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, rename, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -432,4 +432,104 @@ test("obscured source directories preserve indexed requests through real discove
       assert.deepEqual(after.rows.map(row => row.id), before.rows.map(row => row.id));
     } finally { await index.stop(); }
   });
+});
+
+test("nested session directories can be obscured while an unrelated deleted log is pruned", async t => {
+  for (const provider of ["codex", "grok"] as const) {
+    for (const kind of ["file", "symlink"]) await t.test(`${provider} directory replaced by ${kind}`, async t => {
+      const root = await scratch();
+      const homes = { CODEX_HOME: join(root, "codex"), GROK_HOME: join(root, "grok"),
+        GEMINI_DIR: join(root, "gemini"), PASEO_HOME: join(root, "daemon") };
+      const previous = Object.fromEntries(Object.keys(homes).map(key => [key, process.env[key]]));
+      Object.assign(process.env, homes);
+      const options = { directory: join(root, "index"), now: () => now };
+      let index = createRequestIndex(options);
+      t.after(async () => {
+        await index.stop();
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete process.env[key]; else process.env[key] = value;
+        }
+        await rm(root, { recursive: true, force: true });
+      });
+      const codex = join(homes.CODEX_HOME, "sessions", "2026", `rollout-${session}.jsonl`);
+      const grok = join(homes.GROK_HOME, "sessions", "project", "updates.jsonl");
+      for (const file of [codex, grok]) await mkdir(dirname(file), { recursive: true });
+      await writeFile(codex, jsonl([{ type: "event_msg", timestamp: now, payload: {
+        type: "token_count", info: { last_token_usage: tokens(100, 0, 10) },
+      } }]));
+      await writeFile(grok, jsonl([{ params: { sessionId: session, _meta: { agentTimestampMs: now, eventId: "g1" },
+        update: { sessionUpdate: "turn_completed", usage: { inputTokens: 100, outputTokens: 10 } } } }]));
+      await writeFile(join(dirname(grok), "summary.json"), "{}");
+      const filters = requestFilters.parse({ range: "24h" });
+      await index.refresh();
+      const before = await index.query(filters);
+      assert.equal(before.total, 2);
+      assert.equal(before.skipped, 0);
+      await index.stop();
+      index = createRequestIndex(options);
+
+      const folder = dirname(provider === "codex" ? codex : grok);
+      const saved = join(root, "saved");
+      await rename(folder, saved);
+      if (kind === "file") await writeFile(folder, "obscured");
+      else await symlink(saved, folder, "dir");
+      const discovery = await discoverRequestSources(now, signal());
+      assert.ok(discovery.skipped > 0);
+      assert.equal(discovery.sources.length, 1);
+      await index.refresh();
+      const page = await index.query(filters);
+      assert.ok(page.skipped > 0);
+      assert.equal(page.total, 2);
+      assert.deepEqual(page.rows.map(row => row.id), before.rows.map(row => row.id));
+
+      await rm(provider === "codex" ? grok : codex);
+      await index.refresh();
+      const remaining = await index.query(filters);
+      assert.equal(remaining.total, 1);
+      assert.equal(remaining.rows[0].provider, provider);
+    });
+  }
+});
+
+test("a legacy source fingerprint regains its path and survives ENOENT below a linked ancestor", async t => {
+  const root = await scratch(), directory = join(root, "index");
+  const folder = join(root, "sessions"), saved = join(root, "saved");
+  const file = join(folder, "project", "updates.jsonl");
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, "");
+  const source = { file, provider: "grok" as const, signature: "one" };
+  let visible = true, reads = 0;
+  const options = { directory, now: () => now,
+    discover: async () => ({ sources: visible ? [source] : [], skipped: 0 }),
+    read: async () => { reads++; return { rows: [record("grok", session, "one", now)], skipped: 0 }; } };
+  let index = createRequestIndex(options);
+  t.after(async () => { await index.stop(); await rm(root, { recursive: true, force: true }); });
+  const filters = requestFilters.parse({ range: "24h" });
+  await index.refresh();
+  await index.stop();
+  const filename = (await readdir(directory)).find(name => name.endsWith(".sqlite"))!;
+  const db = new DatabaseSync(join(directory, filename));
+  try { db.exec("DROP TABLE source_paths"); } finally { db.close(); }
+
+  index = createRequestIndex(options);
+  visible = false;
+  await index.refresh();
+  const legacy = await index.query(filters);
+  assert.equal(legacy.total, 1);
+  assert.ok(legacy.skipped > 0);
+  visible = true;
+  await index.refresh();
+  assert.equal(reads, 1);
+
+  await rename(folder, saved);
+  await symlink(saved, folder, "dir");
+  await rm(file);
+  visible = false;
+  await index.refresh();
+  const obscured = await index.query(filters);
+  assert.equal(obscured.total, 1);
+  assert.ok(obscured.skipped > 0);
+  await rm(folder);
+  await index.refresh();
+  assert.equal((await index.query(filters)).total, 0);
 });

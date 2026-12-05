@@ -95,7 +95,7 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
   function needsClock() {
     if (disposed || !watchers.size) return false;
     for (const entry of attachments.values()) {
-      if (entry.store.isRunning() || entry.trend !== undefined) return true;
+      if (entry.store.isRunning()) return true;
     }
     if (supportsFocus) {
       for (const id of watchers.keys()) {
@@ -132,7 +132,7 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
     for (const id of roots) {
       const entry = attachments.get(id);
       const viewer = watchers.get(id);
-      if (!entry || !viewer || entry.trend?.second === second) continue;
+      if (!entry?.store.isRunning() || !viewer || entry.trend?.second === second) continue;
       const rate = entry.store.liveTokPerSec(viewer.windowSeconds, DEFAULT_MAX_TOK_PER_SEC);
       const trend = sampleTrend(entry.trend, second, rate);
       if (trend !== entry.trend) {
