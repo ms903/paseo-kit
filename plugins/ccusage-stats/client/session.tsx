@@ -20,6 +20,7 @@ import { useSpeedMessages } from "./speed-messages";
 import { UsagePillIcon, type SpeedPillLabel } from "./speed-pill";
 import { createTurnSpeedRuntime, type TurnSpeedRuntime } from "./turn-speed";
 import { useRequestText } from "./request-messages";
+import { kit } from "./ui-kit";
 
 const PILL_ID = "session-usage";
 const PILL_REFRESH_MS = 60_000;
@@ -94,7 +95,7 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
   const additional = <>
     {session?.models.length ? <ModelRows theme={theme} models={session.models} /> : null}
     {!usage && !refresh.isError && !query.isError && <Text style={muted}>{t(query.isPending ? "loadingUsage" : match?.status === "unknown" ? "noSession" : "emptyUsage")}</Text>}
-    {(refresh.isError || (query.isError && !data)) && <Text accessibilityLiveRegion="polite" style={{ ...muted, color: theme.colors.statusWarning }}>{t("refreshFailed")}</Text>}
+    {(refresh.isError || (query.isError && !data)) && <Text accessibilityLiveRegion="polite" style={{ ...muted, color: kit(theme).tone("warning").fg }}>{t("refreshFailed")}</Text>}
     {(targetLabel || checkedAt !== undefined) && <View style={{ gap: 3 }}>
       {targetLabel && <Text style={muted}>{targetLabel}{Number.isFinite(lastActivity) ? " · " + t("activeAgo", { value: stamp(lastActivity) }) : ""}</Text>}
       {checkedAt !== undefined && <Text style={muted}>{t("checked", { value: stamp(checkedAt) })}</Text>}

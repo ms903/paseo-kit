@@ -9,6 +9,7 @@ import { invalidateUsagePricingQueries, USAGE_REPORT_KEY, useReadUsage } from ".
 import { formatTokens } from "./format";
 import { useUsageMessages, type UsageMessageKey } from "./messages";
 import { toneColors } from "./tremor/blocks";
+import { kit } from "./ui-kit";
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
 
@@ -163,12 +164,13 @@ export function ModelPricingSettings({
     minHeight: 36,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 7,
+    borderRadius: 8,
     borderWidth: 1,
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface0,
+    borderColor: kit(theme).c.lineSoft,
+    backgroundColor: kit(theme).c.well,
     color: theme.colors.foreground,
     fontSize: compact ? 16 : 13,
+    fontVariant: ["tabular-nums" as const],
   };
   const trimmedModel = model.trim();
 
@@ -185,10 +187,10 @@ export function ModelPricingSettings({
             style={{
               gap: 8,
               padding: 12,
-              borderRadius: 10,
+              borderRadius: 12,
               borderWidth: 1,
-              borderColor: theme.colors.border,
-              backgroundColor: theme.colors.surface1,
+              borderColor: kit(theme).tone("warning").line,
+              backgroundColor: kit(theme).tone("warning").soft,
             }}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -216,12 +218,10 @@ export function ModelPricingSettings({
                       paddingVertical: 4,
                       borderRadius: 999,
                       borderWidth: 1,
-                      borderColor: active ? theme.colors.accent : amberInk,
+                      borderColor: active ? theme.colors.accent : kit(theme).tone("warning").line,
                       backgroundColor: active
-                        ? theme.colors.surface2
-                        : hovered || pressed
-                          ? theme.colors.surface0
-                          : amberTint,
+                        ? kit(theme).tone("accent").soft
+                        : pressed ? kit(theme).c.press : hovered ? kit(theme).c.hover : kit(theme).c.raised,
                     })}
                   >
                     <Text style={{ fontSize: 12, fontWeight: "500", color: active ? theme.colors.foreground : amberInk }}>
@@ -254,7 +254,7 @@ export function ModelPricingSettings({
                 testID="usage-pricing-model-id"
                 accessibilityLabel={t("modelIdLabel")}
                 placeholder={t("modelIdPlaceholder")}
-                placeholderTextColor={theme.colors.foregroundMuted}
+                placeholderTextColor={kit(theme).c.faint}
                 autoCapitalize="none"
                 autoCorrect={false}
                 value={model}
@@ -276,7 +276,7 @@ export function ModelPricingSettings({
                       testID={`usage-pricing-${key}`}
                       accessibilityLabel={label}
                       placeholder="0.00"
-                      placeholderTextColor={theme.colors.foregroundMuted}
+                      placeholderTextColor={kit(theme).c.faint}
                       keyboardType="decimal-pad"
                       value={inputs[key] ?? ""}
                       onChangeText={(value) => {
@@ -314,7 +314,7 @@ export function ModelPricingSettings({
                         testID={`usage-pricing-${key}`}
                         accessibilityLabel={label}
                         placeholder={isThreshold ? "200000" : "0.00"}
-                        placeholderTextColor={theme.colors.foregroundMuted}
+                        placeholderTextColor={kit(theme).c.faint}
                         keyboardType={isThreshold ? "number-pad" : "decimal-pad"}
                         value={inputs[key] ?? ""}
                         onChangeText={(value) => {
@@ -330,7 +330,7 @@ export function ModelPricingSettings({
             ) : null}
 
             {error ? (
-              <Text accessibilityLiveRegion="polite" style={{ fontSize: 12, color: theme.colors.statusDanger }}>
+              <Text accessibilityLiveRegion="polite" style={{ fontSize: 12, color: kit(theme).tone("danger").fg }}>
                 {error}
               </Text>
             ) : null}
@@ -368,10 +368,10 @@ export function ModelPricingSettings({
                     paddingHorizontal: 12,
                     borderRadius: 7,
                     borderWidth: 1,
-                    borderColor: theme.colors.border,
+                    borderColor: kit(theme).c.lineSoft,
                     alignItems: "center",
                     justifyContent: "center",
-                    backgroundColor: hovered || pressed ? theme.colors.surface2 : theme.colors.surface0,
+                    backgroundColor: pressed ? kit(theme).c.press : hovered ? kit(theme).c.hover : kit(theme).c.well,
                     opacity: settings.saving ? 0.45 : 1,
                   })}
                 >
@@ -408,7 +408,7 @@ export function ModelPricingSettings({
                       gap: 8,
                       paddingTop: index > 0 ? 10 : 0,
                       borderTopWidth: index > 0 ? 1 : 0,
-                      borderTopColor: theme.colors.border,
+                      borderTopColor: kit(theme).c.lineSoft,
                     }}
                   >
                     <View style={{ flex: 1, minWidth: 160, gap: 2 }}>
@@ -427,10 +427,10 @@ export function ModelPricingSettings({
                           paddingHorizontal: 10,
                           borderRadius: 6,
                           borderWidth: 1,
-                          borderColor: theme.colors.border,
+                          borderColor: kit(theme).c.lineSoft,
                           alignItems: "center",
                           justifyContent: "center",
-                          backgroundColor: hovered || pressed ? theme.colors.surface2 : theme.colors.surface0,
+                          backgroundColor: pressed ? kit(theme).c.press : hovered ? kit(theme).c.hover : kit(theme).c.well,
                         })}
                       >
                         <Text style={{ fontSize: 11, fontWeight: "500", color: theme.colors.foreground }}>
@@ -446,10 +446,10 @@ export function ModelPricingSettings({
                           paddingHorizontal: 10,
                           borderRadius: 6,
                           borderWidth: 1,
-                          borderColor: theme.colors.border,
+                          borderColor: kit(theme).c.lineSoft,
                           alignItems: "center",
                           justifyContent: "center",
-                          backgroundColor: hovered || pressed ? theme.colors.surface2 : theme.colors.surface0,
+                          backgroundColor: pressed ? kit(theme).c.press : hovered ? kit(theme).c.hover : kit(theme).c.well,
                         })}
                       >
                         <Text style={{ fontSize: 11, color: theme.colors.foregroundMuted }}>

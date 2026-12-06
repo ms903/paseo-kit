@@ -6,6 +6,7 @@ import { formatHistoryReading, formatMetric, METRIC_LABEL_KEYS, periodMetricValu
 import { agentSeriesKey, agentSwatch, foldAgents, type Swatch } from "./data";
 import { agentLabel, formatPeriodLong, formatPeriodShort } from "./format";
 import { useUsageMessages, type UsageMessageKey } from "./messages";
+import { font, kit, mix, Segmented as KitSegmented, tabular } from "./ui-kit";
 
 // Thin marks with a hairline of surface between neighbours, so segments read apart without outlines.
 const SEGMENT_GAP = 2;
@@ -40,55 +41,7 @@ export function Segmented<Value extends string>({
   onChange(value: Value): void;
   accessibilityLabel: string;
 }) {
-  return (
-    <View
-      accessibilityRole="tablist"
-      accessibilityLabel={accessibilityLabel}
-      style={{
-        flexDirection: "row",
-        padding: 2,
-        gap: 2,
-        borderRadius: 8,
-        backgroundColor: theme.colors.surface2,
-      }}
-    >
-      {options.map((option) => {
-        const selected = option.value === value;
-        return (
-          <Pressable
-            key={option.value}
-            accessibilityRole="tab"
-            accessibilityState={{ selected }}
-            aria-selected={selected}
-            accessibilityLabel={option.label}
-            onPress={() => onChange(option.value)}
-            style={({ hovered }: HoverState) => ({
-              minWidth: 28,
-              paddingVertical: 6,
-              paddingHorizontal: 10,
-              borderRadius: 6,
-              alignItems: "center" as const,
-              backgroundColor: selected
-                ? theme.colors.surface0
-                : hovered
-                  ? theme.colors.surface1
-                  : undefined,
-            })}
-          >
-            <Text
-              style={{
-                fontSize: 12,
-                color: selected ? theme.colors.foreground : theme.colors.foregroundMuted,
-                fontWeight: selected ? "600" : "400",
-              }}
-            >
-              {option.label}
-            </Text>
-          </Pressable>
-        );
-      })}
-    </View>
-  );
+  return <KitSegmented theme={theme} options={options} value={value} onChange={onChange} accessibilityLabel={accessibilityLabel} size="md" />;
 }
 
 export const PERIOD_OPTIONS: readonly SegmentedOption<UsageView>[] = [
@@ -148,7 +101,7 @@ export function ShareBar({
         gap: visible.length > 1 ? SEGMENT_GAP : 0,
         borderRadius: safeHeight / 2,
         overflow: "hidden",
-        backgroundColor: safeTotal === 0 ? theme.colors.surface2 : undefined,
+        backgroundColor: safeTotal === 0 ? kit(theme).c.track : undefined,
       }}
     >
       {safeTotal > 0 ? visible.map((segment) => (
@@ -181,7 +134,7 @@ export function PaceBar({
   segments,
   typical,
   estimated = false,
-  height = 6,
+  height = 4,
 }: {
   theme: PluginTheme;
   segments: readonly ShareSegment[];
@@ -189,7 +142,7 @@ export function PaceBar({
   estimated?: boolean;
   height?: number;
 }) {
-  const safeHeight = finiteDimension(height, 6);
+  const safeHeight = finiteDimension(height, 4);
   const rawTotal = segments.reduce((sum, segment) => sum + (Number.isFinite(segment.value) ? Math.max(segment.value, 0) : 0), 0);
   const total = Number.isFinite(rawTotal) ? rawTotal : 0;
   const reference = typical !== undefined && Number.isFinite(typical) && typical > 0 ? typical : null;
@@ -204,7 +157,7 @@ export function PaceBar({
           height: safeHeight,
           borderRadius: safeHeight / 2,
           overflow: "hidden",
-          backgroundColor: theme.colors.surface2,
+          backgroundColor: kit(theme).c.track,
         }}
       >
         {total > 0 ? (
@@ -222,7 +175,7 @@ export function PaceBar({
           height: tickHeight,
           marginLeft: -1,
           borderRadius: 1,
-          backgroundColor: estimated ? theme.colors.foregroundMuted : theme.colors.foreground,
+          backgroundColor: estimated ? kit(theme).c.faint : kit(theme).c.fg,
         }}
       /> : null}
     </View>
@@ -309,12 +262,13 @@ export function PeriodBars({
   const detail = periods[detailIndex];
   const detailPoint = detailIndex >= 0 ? points[detailIndex] : undefined;
   const metricLabel = t(METRIC_LABEL_KEYS[metric]);
+  const k = kit(theme);
   const chart = (
     <View style={{ flexDirection: "row", gap: 10, paddingTop: showScale ? 5 : 0 }}>
       {showScale ? (
         <View style={{ height: safeHeight + 12, marginTop: -6, alignItems: "flex-end", justifyContent: "space-between" }}>
           {ticks.map((tick) => (
-            <Text key={tick} style={{ fontSize: 10, lineHeight: 12, fontVariant: ["tabular-nums"], color: theme.colors.foregroundMuted }}>
+            <Text key={tick} style={{ fontSize: 10, lineHeight: 12, fontVariant: ["tabular-nums"], color: k.c.faint }}>
               {formatMetric(tick, metric)}
             </Text>
           ))}
@@ -325,7 +279,7 @@ export function PeriodBars({
           {(showScale ? ticks : [0]).map((tick) => (
             <View key={tick} pointerEvents="none" style={{
               position: "absolute", top: `${(1 - finiteRatio(tick, max)) * 100}%`, left: 0, right: 0,
-              height: 1, backgroundColor: theme.colors.border, opacity: tick === 0 ? 1 : 0.55,
+              height: 1, backgroundColor: tick === 0 ? k.c.line : k.c.lineSoft, opacity: tick === 0 ? 0.9 : 0.6,
             }} />
           ))}
           {periods.map((period, index) => {
@@ -333,7 +287,7 @@ export function PeriodBars({
             const { value, partial } = points[index];
             const barHeight = finiteRatio(value ?? 0, max) * safeHeight;
             const segments = !value || value <= 0 ? [] : metric === "cache"
-              ? [{ key: "cache", value, swatch: { color: theme.colors.accent, opacity: 1 } }]
+              ? [{ key: "cache", value, swatch: { color: k.c.accent, opacity: 1 } }]
               : agentSegments(theme, order, period, measure, swatchOrder).filter((segment) => Number.isFinite(segment.value) && segment.value > 0);
             return (
               <Pressable
@@ -351,18 +305,20 @@ export function PeriodBars({
                   minWidth: 0,
                   justifyContent: "flex-end" as const,
                   alignItems: "center" as const,
-                  borderRadius: 4,
-                  backgroundColor: hovered || pressed ? theme.colors.surface2 : undefined,
+                  borderRadius: 6,
+                  backgroundColor: pressed ? k.c.press : hovered ? k.c.hover : undefined,
                 })}
               >
                 {title && detail?.period === period.period && <View pointerEvents="none" style={{
-                  position: "absolute", top: 0, bottom: 0, width: 1, backgroundColor: theme.colors.foregroundMuted, opacity: 0.55,
+                  position: "absolute", top: 0, bottom: 0, width: 1, backgroundColor: k.c.faint, opacity: 0.7,
                 }} />}
                 {segments.length ? (
                   <View style={{
                     width: barWidth, maxWidth: 42, height: Math.max(barHeight, 2), flexDirection: "column-reverse",
                     gap: barHeight > segments.length * 4 ? 1 : 0,
-                    borderTopLeftRadius: 4, borderTopRightRadius: 4, overflow: "hidden",
+                    borderTopLeftRadius: 3, borderTopRightRadius: 3, overflow: "hidden",
+                    // Focus the selected or pointed period; the rest step back without losing their colors.
+                    opacity: isSelected || detail?.period === period.period ? 1 : 0.62,
                   }}>
                     {segments.map((segment) => (
                       <View key={segment.key} style={{
@@ -374,7 +330,7 @@ export function PeriodBars({
                 ) : null}
                 {isSelected ? (
                   <View pointerEvents="none" style={{ position: "absolute", bottom: -3, height: 2,
-                    width: "48%", maxWidth: 16, borderRadius: 1, backgroundColor: theme.colors.accent }} />
+                    width: "48%", maxWidth: 18, borderRadius: 1, backgroundColor: k.c.accent }} />
                 ) : null}
               </Pressable>
             );
@@ -395,7 +351,7 @@ export function PeriodBars({
                   <Text numberOfLines={1} style={{
                     width: labelWidth, maxWidth: labelWidth, textAlign: position, fontSize: 10,
                     fontWeight: index === selected ? "600" : "400",
-                    color: index === selected ? theme.colors.foreground : theme.colors.foregroundMuted,
+                    color: index === selected ? k.c.fg : k.c.faint,
                   }}>
                     {formatPeriodShort(kind, period.period, locale)}
                   </Text>
@@ -411,9 +367,9 @@ export function PeriodBars({
   return (
     <>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", justifyContent: "space-between", gap: 4 }}>
-        <Text accessibilityRole="header" style={{ fontSize: 12, fontWeight: "600", color: theme.colors.foreground }}>{title}</Text>
-        <Text testID="usage-history-reading" style={{ fontSize: 11, color: theme.colors.foregroundMuted, fontVariant: ["tabular-nums"] }}>
-          {formatPeriodLong(kind, detail.period, today, locale)} · <Text style={{ fontWeight: "600", color: theme.colors.foreground }}>{formatHistoryReading(detailPoint?.value ?? null, metric, { partial: detailPoint?.partial, locale })}</Text>
+        <Text accessibilityRole="header" style={[font.micro, { color: k.c.muted }]}>{title}</Text>
+        <Text testID="usage-history-reading" style={[font.small, tabular, { color: k.c.muted }]}>
+          {formatPeriodLong(kind, detail.period, today, locale)} · <Text style={{ fontWeight: "600", color: k.c.fg }}>{formatHistoryReading(detailPoint?.value ?? null, metric, { partial: detailPoint?.partial, locale })}</Text>
         </Text>
       </View>
       {chart}
@@ -441,11 +397,12 @@ export function Legend({
   ];
   if (keys.length < 2) return null;
   return (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 12, rowGap: 4 }}>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
       {keys.map((agent) => (
-        <View key={agentSeriesKey(agent)} style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+        <View key={agentSeriesKey(agent)} style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 22, paddingHorizontal: 8,
+          borderRadius: 999, backgroundColor: kit(theme).c.well, borderWidth: 1, borderColor: kit(theme).c.lineSoft }}>
           <SwatchDot swatch={agentSwatch(theme, order, agent)} />
-          <Text style={{ fontSize: 11, color: theme.colors.foregroundMuted }}>
+          <Text style={{ fontSize: 11, color: kit(theme).c.fg }}>
             {agent === null ? t("otherAgents") : agentLabel(agent, locale)}
           </Text>
         </View>

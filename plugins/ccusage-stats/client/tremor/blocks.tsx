@@ -1,32 +1,35 @@
 // React Native port of Tremor Blocks' KPI cards 06/24, Grid List 06 and line/solid Tabs.
 // Copyright (c) 2025 Tremor Labs, Inc. MIT. See LICENSE and the pinned examples in the plugin README.
+// Restyled on the shared Paseo Kit tokens (client/ui-kit.tsx): every tone is derived from the theme.
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/react-native";
 import type { ComponentProps, ReactNode } from "react";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
-import { isDarkSurface } from "../data";
+import { font, kit, mix, motion, tabular, type PressState, type Tone as KitTone } from "../ui-kit";
 
 type IconName = ComponentProps<typeof Icon>["name"];
 type Tone = "blue" | "violet" | "green" | "amber" | "red" | "gray";
 
-// Tailwind tones used by Tremor. The two entries are foreground and tinted surface.
-const light = {
-  blue: ["#1D4ED8", "#EFF6FF"], violet: ["#6D28D9", "#F5F3FF"], green: ["#047857", "#ECFDF5"],
-  amber: ["#92400E", "#FFFBEB"], red: ["#BE123C", "#FFF1F2"], gray: ["#475569", "#F1F5F9"],
-} as const;
-const dark = {
-  blue: ["#93C5FD", "#172944"], violet: ["#C4B5FD", "#2C2143"], green: ["#6EE7B7", "#12342B"],
-  amber: ["#FCD34D", "#392D16"], red: ["#FDA4AF", "#3D1E2B"], gray: ["#CBD5E1", "#252B36"],
-} as const;
+const kitTone: Record<Exclude<Tone, "violet">, KitTone> = {
+  blue: "accent", green: "success", amber: "warning", red: "danger", gray: "neutral",
+};
 
-export function toneColors(theme: PluginTheme, tone: Tone) {
-  return (isDarkSurface(theme) ? dark : light)[tone];
+/** Foreground ink and tinted surface for a tone, derived from the active theme. */
+export function toneColors(theme: PluginTheme, tone: Tone): readonly [string, string] {
+  const k = kit(theme);
+  if (tone === "violet") {
+    const base = k.series(2);
+    return [mix(base, k.c.fg, k.dark ? 0.86 : 0.8), mix(base, k.c.raised, k.dark ? 0.16 : 0.1)];
+  }
+  const t = k.tone(kitTone[tone]);
+  return [tone === "gray" ? k.c.muted : t.fg, t.soft];
 }
 
-export const cardGrid: ViewStyle = { flexDirection: "row", flexWrap: "wrap", gap: 8 };
+export const cardGrid: ViewStyle = { flexDirection: "row", flexWrap: "wrap", gap: 10 };
 
 export function cardSurface(theme: PluginTheme): ViewStyle {
-  return { backgroundColor: theme.colors.surface0, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 10 };
+  const k = kit(theme);
+  return { backgroundColor: k.c.raised, borderColor: k.c.lineSoft, borderWidth: 1, borderRadius: 12 };
 }
 
 export function StatusBadge({ theme, tone, label, icon, dot = false }: {
@@ -34,64 +37,76 @@ export function StatusBadge({ theme, tone, label, icon, dot = false }: {
 }) {
   const [ink, bg] = toneColors(theme, tone);
   return <View style={{ alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 4,
-    paddingHorizontal: 7, paddingVertical: 3, borderRadius: 5, backgroundColor: bg }}>
-    {icon && <Icon name={icon} size={12} color={ink} />}
+    paddingHorizontal: 7, minHeight: 20, borderRadius: 999, backgroundColor: bg }}>
+    {icon && <Icon name={icon} size={11} color={ink} />}
     {dot && <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: ink }} />}
-    <Text style={{ color: ink, fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{label}</Text>
+    <Text style={[font.caption, tabular, { color: ink, fontWeight: "600" }]}>{label}</Text>
   </View>;
 }
 
-export function KpiCard({ theme, label, value, note, icon, tone = "blue", badge, footer, testID, valueID, dense = false }: {
+export function KpiCard({ theme, label, value, note, icon, tone = "blue", badge, footer, testID, valueID, dense = false, selected, onPress }: {
   theme: PluginTheme; label: string; value: string; note?: string; icon?: IconName; tone?: Tone;
-  badge?: ReactNode; footer?: string; testID?: string; valueID?: string; dense?: boolean;
+  badge?: ReactNode; footer?: string; testID?: string; valueID?: string; dense?: boolean; selected?: boolean; onPress?(): void;
 }) {
+  const k = kit(theme);
   const [ink, bg] = toneColors(theme, tone);
   const [number, ...suffix] = value.split(" ");
-  const valueText = <Text testID={valueID} style={{ color: theme.colors.foreground, fontSize: dense ? 20 : icon ? 27 : 22, fontWeight: "600",
-    letterSpacing: -0.65, fontVariant: ["tabular-nums"] }}>
-    {number}{suffix.length > 0 && <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "500", letterSpacing: 0 }}> {suffix.join(" ")}</Text>}
+  const valueText = <Text testID={valueID} numberOfLines={1} style={[tabular, { color: k.c.fg, fontSize: dense ? 20 : 26, lineHeight: dense ? 25 : 31,
+    fontWeight: "600", letterSpacing: dense ? -0.5 : -0.8 }]}>
+    {number}{suffix.length > 0 && <Text style={{ color: k.c.muted, fontSize: 12, fontWeight: "500", letterSpacing: 0 }}> {suffix.join(" ")}</Text>}
   </Text>;
-  const noteText = note && <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, lineHeight: 16 }}>{note}</Text>;
-  return <View testID={testID} style={[cardSurface(theme), {
-    flexBasis: "45%", flexGrow: 1, minWidth: 118, paddingHorizontal: dense ? 9 : 12, paddingVertical: dense ? 6 : 12, gap: dense ? 3 : 8,
-  }]}>
-    <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-      {icon && <View style={{ backgroundColor: bg, borderRadius: 6, padding: dense ? 2 : 5 }}>
-        <Icon name={icon} size={dense ? 12 : 14} color={ink} />
+  const noteText = note && <Text style={[font.caption, tabular, { color: k.c.muted }]}>{note}</Text>;
+  const body = <>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+      {icon && <View style={{ backgroundColor: bg, borderRadius: 6, width: dense ? 18 : 22, height: dense ? 18 : 22, alignItems: "center", justifyContent: "center" }}>
+        <Icon name={icon} size={dense ? 11 : 12} color={ink} />
       </View>}
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "500", flexShrink: 1 }}>{label}</Text>
+      <Text numberOfLines={1} style={[font.micro, { color: k.c.muted, flexShrink: 1 }]}>{label}</Text>
     </View>
     {dense ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: 6, rowGap: 2 }}>
       {valueText}{badge}{noteText}
-    </View> : <>{valueText}{badge}{noteText}</>}
-    {footer && <View style={{ borderTopWidth: 1, borderColor: theme.colors.border, paddingTop: dense ? 3 : 6 }}>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, lineHeight: 16 }}>{footer}</Text>
+    </View> : <View style={{ gap: 4 }}>{valueText}{badge}{noteText}</View>}
+    {footer && <View style={{ borderTopWidth: 1, borderColor: k.c.lineSoft, paddingTop: dense ? 4 : 8, marginTop: "auto" }}>
+      <Text style={[font.caption, tabular, { color: k.c.muted }]}>{footer}</Text>
     </View>}
-  </View>;
+  </>;
+  const frame: ViewStyle = {
+    flexBasis: "45%", flexGrow: 1, minWidth: 128, paddingHorizontal: dense ? 10 : 14, paddingVertical: dense ? 8 : 14, gap: dense ? 4 : 10,
+  };
+  if (!onPress) return <View testID={testID} style={[cardSurface(theme), frame]}>{body}</View>;
+  return <Pressable testID={testID} accessibilityRole="tab" accessibilityState={{ selected: !!selected }} aria-selected={!!selected} onPress={onPress}
+    style={({ hovered, pressed }: PressState) => [cardSurface(theme), frame, {
+      borderColor: selected ? mix(k.c.accent, k.c.raised, 0.7) : k.c.lineSoft,
+      backgroundColor: pressed ? k.c.press : selected ? k.tone("accent").soft : hovered ? mix(k.c.fg, k.c.raised, 0.03) : k.c.raised,
+    }, motion()]}>
+    {selected ? <View pointerEvents="none" style={{ position: "absolute", left: 14, right: 14, top: -1, height: 2, borderRadius: 1, backgroundColor: k.c.accent }} /> : null}
+    {body}
+  </Pressable>;
 }
 
 export function Tabs<K extends string>({ theme, items, selected, onSelect, label, solid = false, dense = false }: {
   theme: PluginTheme; items: readonly { key: K; text: string; id?: string; icon?: IconName }[];
   selected: K; onSelect(tab: K): void; label: string; solid?: boolean; dense?: boolean;
 }) {
-  const ink = toneColors(theme, "blue")[0];
+  const k = kit(theme);
   return <View accessibilityRole="tablist" accessibilityLabel={label} style={{
-    flexDirection: "row", flexWrap: "wrap", alignItems: "stretch", gap: solid ? 3 : 4,
-    borderBottomWidth: solid ? 0 : 1, borderColor: theme.colors.border, borderRadius: solid ? 8 : 0,
-    padding: solid ? 3 : 0, backgroundColor: solid ? theme.colors.surface2 : undefined,
+    flexDirection: "row", flexWrap: "wrap", alignItems: "stretch", gap: solid ? 2 : 4,
+    borderBottomWidth: solid ? 1 : 1, borderColor: solid ? k.c.lineSoft : k.c.lineSoft, borderTopWidth: solid ? 1 : 0, borderLeftWidth: solid ? 1 : 0, borderRightWidth: solid ? 1 : 0,
+    borderRadius: solid ? 10 : 0, padding: solid ? 2 : 0, backgroundColor: solid ? k.c.well : undefined,
   }}>
     {items.map(item => {
       const on = item.key === selected;
-      const color = on ? solid ? theme.colors.foreground : ink : theme.colors.foregroundMuted;
+      const color = on ? solid ? k.c.fg : k.c.accent : k.c.muted;
       return <Pressable key={item.key} accessibilityRole="tab" accessibilityState={{ selected: on }} aria-selected={on}
-        testID={item.id} onPress={() => onSelect(item.key)} style={({ pressed }) => ({
-          flexGrow: 1, flexBasis: 0, minWidth: 68, paddingHorizontal: 4, paddingVertical: dense ? 3 : 6, minHeight: dense ? 30 : solid ? 36 : 42,
-          alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 5,
-          borderRadius: solid ? 6 : 0, borderBottomWidth: solid ? 0 : 2,
-          borderColor: !solid && on ? ink : "transparent", backgroundColor: solid && on ? theme.colors.surface0 : pressed ? theme.colors.surface1 : undefined,
-        })}>
+        testID={item.id} onPress={() => onSelect(item.key)} style={({ pressed, hovered }: PressState) => [{
+          flexGrow: 1, flexBasis: 0, minWidth: 68, paddingHorizontal: 10, paddingVertical: dense ? 4 : 6, minHeight: dense ? 30 : solid ? 34 : 40,
+          alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 6,
+          borderRadius: solid ? 8 : 0, borderBottomWidth: solid ? 1 : 2, borderTopWidth: solid ? 1 : 0, borderLeftWidth: solid ? 1 : 0, borderRightWidth: solid ? 1 : 0,
+          borderColor: solid ? (on ? k.c.lineSoft : "transparent") : on ? k.c.accent : "transparent",
+          backgroundColor: solid && on ? k.c.raised : pressed ? k.c.press : hovered ? k.c.hover : undefined,
+        }, motion()]}>
         {item.icon && <Icon name={item.icon} size={13} color={color} />}
-        <Text style={{ color, fontSize: 12, fontWeight: on ? "600" : "500", flexShrink: 1 }}>{item.text}</Text>
+        <Text numberOfLines={1} style={[font.small, { color, fontWeight: on ? "600" : "500", flexShrink: 1 }]}>{item.text}</Text>
       </Pressable>;
     })}
   </View>;

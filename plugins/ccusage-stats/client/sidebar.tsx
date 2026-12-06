@@ -20,7 +20,7 @@ import { formatAgo, formatCost, formatPercent, formatPeriodLong, formatTokens, f
 import { useUsageMessages } from "./messages";
 import { RefreshUsageButton, UsageRefreshStatus } from "./refresh";
 import { AgentList, FONT, Headline, TodayUsage } from "./summary";
-import { FOOTER, FooterItem, kit, tabular } from "./ui-kit";
+import { Button, FOOTER, FooterItem, kit, Notice, PanelHeader, tabular } from "./ui-kit";
 
 // Geometry follows the built-in usage summary and host-monitor in the same footer.
 const ICON_SIZE = 14;
@@ -119,10 +119,10 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
       : []
   ), [data, t]);
   const rootStyle = {
-    gap: 8,
+    gap: 12,
     padding: layout.compact ? 12 : 4,
     paddingTop: 4,
-    width: layout.compact ? undefined : 336,
+    width: layout.compact ? undefined : 352,
     backgroundColor: layout.compact ? theme.colors.surface0 : theme.colors.surface1,
   };
 
@@ -131,13 +131,11 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
   if (!data) {
     return (
       <View style={rootStyle}>
-        <Text style={{ fontSize: FONT.title, color: theme.colors.foreground }}>{t("tokenUsage")}</Text>
+        <PanelHeader theme={theme} icon="Coins" title={t("tokenUsage")} />
         {isPending ? (
           <UsageRefreshStatus theme={theme} progress={progress} />
         ) : (
-          <Text style={{ fontSize: FONT.body, color: theme.colors.statusDanger }}>
-            {error?.message ?? t("usageIsUnavailable")}
-          </Text>
+          <Notice theme={theme} tone="danger" body={error?.message ?? t("usageIsUnavailable")} />
         )}
         {error ? refresh : null}
       </View>
@@ -156,12 +154,7 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
 
   return (
     <View style={rootStyle}>
-      {!layout.compact ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Text style={{ flex: 1, fontSize: FONT.title, color: theme.colors.foreground }}>
-          {t("tokenUsage")}
-        </Text>
-        {refresh}
-      </View> : null}
+      {!layout.compact ? <PanelHeader theme={theme} icon="Coins" title={t("tokenUsage")} trailing={refresh} /> : null}
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
         {periodOptions.length > 1 ? <Segmented
           theme={theme}
@@ -186,8 +179,8 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
           today={data.today}
         />
       ) : null}
-      <View style={{ gap: 4, paddingTop: 10, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
-        <Text style={{ fontSize: FONT.body, fontWeight: "600", color: theme.colors.foreground }}>{t("byAgent")}</Text>
+      <View style={{ gap: 4, paddingTop: 12, borderTopWidth: 1, borderTopColor: kit(theme).c.lineSoft }}>
+        <Text style={{ fontSize: 10, letterSpacing: 0.6, textTransform: "uppercase", fontWeight: "600", color: kit(theme).c.muted }}>{t("byAgent")}</Text>
         {kind === "total" && !data.total ? (
           <Text style={{ fontSize: FONT.body, color: theme.colors.foregroundMuted }}>
             {data.refreshing ? t("collectingAllTime") : t("allTimeUnavailable")}
@@ -223,7 +216,7 @@ function Footer({
           <Icon name="TriangleAlert" size={12} color={theme.colors.statusWarning} />
           <Text
             numberOfLines={2}
-            style={{ flex: 1, fontSize: FONT.caption, color: theme.colors.statusWarning }}
+            style={{ flex: 1, fontSize: FONT.caption, color: kit(theme).tone("warning").fg }}
           >
             {report.refreshError
               ? t("refreshFailedBanner", { error: report.refreshError })
@@ -237,24 +230,8 @@ function Footer({
             ? t("updatedAgo", { time: updated })
             : t("typicalAndUpdated", { cost: formatCost(reference), time: updated })}
         </Text>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("openUsageDetails")}
-          onPress={onMore}
-          style={({ hovered }: HoverState) => ({
-            flexDirection: "row" as const,
-            alignItems: "center" as const,
-            gap: 2,
-            paddingVertical: 3,
-            paddingLeft: 8,
-            paddingRight: 4,
-            borderRadius: 6,
-            backgroundColor: hovered ? theme.colors.surface2 : undefined,
-          })}
-        >
-          <Text style={{ fontSize: FONT.body, fontWeight: "500", color: theme.colors.accent }}>{t("details")}</Text>
-          <Icon name="ArrowUpRight" size={14} color={theme.colors.accent} />
-        </Pressable>
+        <Button theme={theme} size="sm" variant="ghost" label={t("details")} accessibilityLabel={t("openUsageDetails")}
+          trailingIcon="ArrowUpRight" onPress={onMore} />
       </View>
     </View>
   );

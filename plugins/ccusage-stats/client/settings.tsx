@@ -4,6 +4,7 @@ import { Text, View } from "react-native";
 import { CCUSAGE_SETTINGS, SPEED_WINDOWS } from "../shared/settings";
 import { ModelPricingSettings } from "./model-pricing";
 import { useSpeedMessages } from "./speed-messages";
+import { kit } from "./ui-kit";
 
 const windows = SPEED_WINDOWS.map((seconds) => String(seconds));
 const bases = { first: "firstLatency", live: "liveBasis", decode: "decodeBasis", "whole-turn": "adjustedTurn" } as const;
@@ -58,7 +59,7 @@ export function UsageSettings({ theme, host, layout }: PluginSurfaceProps) {
             />
           </SettingsCard>
           {settings.saveError ? (
-            <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.statusWarning }}>
+            <Text accessibilityLiveRegion="polite" style={{ color: kit(theme).tone("warning").fg }}>
               {t("settingsSaveFailed")} {settings.saveError}
             </Text>
           ) : null}

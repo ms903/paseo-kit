@@ -6,6 +6,7 @@ import { SwatchDot } from "./charts";
 import { agentSeriesKey, agentSwatch } from "./data";
 import { agentLabel } from "./format";
 import { FONT } from "./summary";
+import { kit } from "./ui-kit";
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
 
@@ -46,8 +47,8 @@ export function AgentFilterButton({ theme, agent, open, toggle, clear }: {
         onPress={toggle}
         style={({ hovered, pressed }: HoverState) => ({
           flexDirection: "row", alignItems: "center", gap: 7, minHeight: 44, minWidth: 0, flexShrink: 1,
-          paddingHorizontal: 10, borderRadius: 7, borderWidth: 1, borderColor: theme.colors.border,
-          backgroundColor: agent !== null || hovered || pressed ? theme.colors.surface2 : theme.colors.surface1,
+          paddingHorizontal: 10, borderRadius: 7, borderWidth: 1, borderColor: kit(theme).c.lineSoft,
+          backgroundColor: agent !== null || pressed ? kit(theme).c.press : hovered ? kit(theme).c.hover : theme.colors.surface1,
         })}
       >
         <Icon name="Filter" size={14} color={theme.colors.foregroundMuted} />
@@ -58,7 +59,7 @@ export function AgentFilterButton({ theme, agent, open, toggle, clear }: {
         <Pressable accessibilityRole="button" accessibilityLabel={t("clear")} onPress={clear}
           style={({ hovered, pressed }: HoverState) => ({
             minWidth: 44, minHeight: 44, borderRadius: 7, alignItems: "center", justifyContent: "center",
-            backgroundColor: hovered || pressed ? theme.colors.surface2 : undefined,
+            backgroundColor: pressed ? kit(theme).c.press : hovered ? kit(theme).c.hover : undefined,
           })}>
           <Icon name="X" size={15} color={theme.colors.foregroundMuted} />
         </Pressable>
@@ -78,7 +79,7 @@ export function AgentFilterOptions({ theme, options, order, agent, onSelect }: {
   return (
     <View accessibilityRole="radiogroup" accessibilityLabel={t("group")} style={{
       flexDirection: "row", flexWrap: "wrap", gap: 6, padding: 8, borderRadius: 8, borderWidth: 1,
-      borderColor: theme.colors.border, backgroundColor: theme.colors.surface1,
+      borderColor: kit(theme).c.lineSoft, backgroundColor: theme.colors.surface1,
     }}>
       {[null, ...options].map((option) => {
         const checked = agent === option;
@@ -90,7 +91,7 @@ export function AgentFilterOptions({ theme, options, order, agent, onSelect }: {
               flexDirection: "row", alignItems: "center", gap: 6, minHeight: 44, minWidth: 44, maxWidth: "100%",
               paddingHorizontal: 9, borderRadius: 6, borderWidth: 1,
               borderColor: checked ? theme.colors.accent : theme.colors.border,
-              backgroundColor: checked || hovered || pressed ? theme.colors.surface2 : theme.colors.surface0,
+              backgroundColor: checked || pressed ? kit(theme).c.press : hovered ? kit(theme).c.hover : theme.colors.surface0,
             })}>
             {option === null ? null : <SwatchDot swatch={agentSwatch(theme, order, option)} />}
             <Text style={{ flexShrink: 1, fontSize: FONT.body, color: theme.colors.foreground, fontWeight: checked ? "600" : "400" }}>

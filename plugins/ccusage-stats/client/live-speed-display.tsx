@@ -6,6 +6,7 @@ import { formatRate } from "./speed-format";
 import type { useSpeedMessages } from "./speed-messages";
 import { FONT } from "./summary";
 import type { useLiveSpeed } from "./turn-speed";
+import { kit } from "./ui-kit";
 
 type Copy = ReturnType<typeof useSpeedMessages>;
 export type ObservedTurn = NonNullable<ReturnType<typeof useLiveSpeed>>;
@@ -105,7 +106,7 @@ export function LiveTurnDetails({ turn, theme, copy, dense = false }: {
   if (summary.steps > 0) add("steps", String(summary.steps));
 
   return (
-    <View testID="usage-live-turn-details" style={{ gap: 6, borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: 8 }}>
+    <View testID="usage-live-turn-details" style={{ gap: 6, borderTopWidth: 1, borderTopColor: kit(theme).c.lineSoft, paddingTop: 8 }}>
       {summary.partial ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.caption }}>{t("partial")}</Text> : null}
       {lines.length > 0 ? (
         <View style={dense ? { flexDirection: "row", flexWrap: "wrap", columnGap: 16, rowGap: 4 } : { gap: 6 }}>

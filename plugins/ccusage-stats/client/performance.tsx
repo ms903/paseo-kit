@@ -10,6 +10,7 @@ import type { SessionSpeedSample } from "../shared/speed";
 import { formatDuration, outputRate, type ObservedTurn } from "./live-speed-display";
 import { useSpeedMessages } from "./speed-messages";
 import { cardGrid, cardSurface, KpiCard, StatusBadge, Tabs } from "./tremor/blocks";
+import { kit } from "./ui-kit";
 
 type Copy = ReturnType<typeof useSpeedMessages>;
 type Key = Parameters<Copy["t"]>[0];
@@ -74,7 +75,7 @@ function Roster({ hostId, agentId, theme, copy, dense }: { hostId: string; agent
       </View>
       <Text style={{ fontSize: 15, lineHeight: 21, color: theme.colors.foreground, fontWeight: "600" }}>{m.title}</Text>
       <Text style={muted}>{[m.model || m.provider, m.mode, m.effort, m.thinking && t("thinkingAt", { value: reading("thinking", m.thinking, copy) })].filter(Boolean).join(" · ")}</Text>
-      {m.request && <View style={{ borderTopWidth: 1, borderColor: theme.colors.border, paddingTop: dense ? 4 : 7 }}>
+      {m.request && <View style={{ borderTopWidth: 1, borderColor: kit(theme).c.lineSoft, paddingTop: dense ? 4 : 7 }}>
         <Text style={muted}>{[t("lastRequestMeta"), m.request.model, m.request.mode,
           m.request.thinking && t("thinkingAt", { value: reading("thinking", m.request.thinking, copy) })].filter(Boolean).join(" · ")}</Text>
       </View>}

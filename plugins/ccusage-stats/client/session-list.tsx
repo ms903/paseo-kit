@@ -11,6 +11,7 @@ import { agentLabel, formatTokens, formatUsageCost, shortSessionId } from "./for
 import { useUsageMessages } from "./messages";
 import { SessionSpeed } from "./speed";
 import { Composition, FONT, ModelRows, UsageAmounts, UsageTableHeader, usageColumns } from "./summary";
+import { kit } from "./ui-kit";
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
 
@@ -32,8 +33,8 @@ function SessionControl({ theme, icon, label, onPress, active, expanded, disable
       style={({ hovered, pressed }: HoverState) => ({
         flexDirection: "row", alignItems: "center", gap: 6, minHeight: 38,
         paddingHorizontal: 9, borderRadius: 6, borderWidth: 1,
-        borderColor: theme.colors.border,
-        backgroundColor: active || hovered || pressed ? theme.colors.surface2 : theme.colors.surface0,
+        borderColor: kit(theme).c.lineSoft,
+        backgroundColor: active || pressed ? kit(theme).c.press : hovered ? kit(theme).c.hover : theme.colors.surface0,
         opacity: disabled ? 0.5 : 1,
       })}
     >
@@ -112,13 +113,13 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
         <View style={{
           flexDirection: "row", alignItems: "center", gap: 7, minHeight: 38,
           flexBasis: narrow ? "100%" : 220, flexGrow: 1, minWidth: 0, paddingHorizontal: 9,
-          borderRadius: 6, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface0,
+          borderRadius: 6, borderWidth: 1, borderColor: kit(theme).c.lineSoft, backgroundColor: theme.colors.surface0,
         }}>
           <Icon name="Search" size={14} color={theme.colors.foregroundMuted} />
           <TextInput
             accessibilityLabel={t("searchSessionsA11y")}
             placeholder={t("searchSessionsPlaceholder")}
-            placeholderTextColor={theme.colors.foregroundMuted}
+            placeholderTextColor={kit(theme).c.faint}
             value={text}
             onChangeText={(next) => { setText(next); setExpanded(null); }}
             autoCapitalize="none"
@@ -155,7 +156,7 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
         </View>
       ) : null}
       {report.sessionRefreshError ? (
-        <Text style={[muted, { color: theme.colors.statusWarning }]}>{t("sessionRefreshFailedBanner", { error: report.sessionRefreshError })}</Text>
+        <Text style={[muted, { color: kit(theme).tone("warning").fg }]}>{t("sessionRefreshFailedBanner", { error: report.sessionRefreshError })}</Text>
       ) : null}
       {rows.length ? (
         <View>
@@ -170,7 +171,7 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
             const model = session.models[0]?.model;
             const caption = model && date ? `${model} · ${date}` : model ?? date;
             return (
-              <View key={key} style={{ borderTopWidth: index > 0 ? 1 : 0, borderTopColor: theme.colors.border }}>
+              <View key={key} style={{ borderTopWidth: index > 0 ? 1 : 0, borderTopColor: kit(theme).c.lineSoft }}>
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`${name} ${t("sessionHeader")} ${id}, ${t("tokensUnit", { value: formatTokens(session.usage.totalTokens) })}, ${formatUsageCost(session.usage)}`}
@@ -180,7 +181,7 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
                   style={({ hovered, pressed }: HoverState) => ({
                     flexDirection: "row", alignItems: "center", gap: 10, minHeight: 46, paddingVertical: 8,
                     marginHorizontal: -6, paddingHorizontal: 6, borderRadius: 6,
-                    backgroundColor: open || hovered || pressed ? theme.colors.surface2 : undefined,
+                    backgroundColor: open || pressed ? kit(theme).c.press : hovered ? kit(theme).c.hover : undefined,
                   })}
                 >
                   <SwatchDot swatch={agentSwatch(theme, swatchOrder, session.agent)} />

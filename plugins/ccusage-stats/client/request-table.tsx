@@ -7,6 +7,7 @@ import { copyText, Icon, useToast } from "@getpaseo/plugin/client/ui";
 import type { RequestRow } from "../shared/requests";
 import { formatCost, formatTokens } from "./format";
 import { useRequestText, type RequestText } from "./request-messages";
+import { Button, font, kit, mix, mono, motion, tabular } from "./ui-kit";
 
 type Hover = PressableStateCallbackType & { hovered?: boolean };
 const number = (value: number | null) => value === null || !Number.isFinite(value) ? "—" : formatTokens(value);
@@ -25,32 +26,38 @@ export const REQUEST_TABLE_MIN_WIDTH =
 const providerNames = { antigravity: "Antigravity", codex: "Codex", grok: "Grok" };
 
 function tone(theme: PluginTheme, row: RequestRow) {
-  return row.anomaly ? theme.colors.statusWarning : row.cacheHit !== null && Number.isFinite(row.cacheHit) && row.cacheHit >= 80 ? theme.colors.statusSuccess : theme.colors.foregroundMuted;
+  const k = kit(theme);
+  return row.anomaly ? k.tone("warning").fg : row.cacheHit !== null && Number.isFinite(row.cacheHit) && row.cacheHit >= 80 ? k.tone("success").fg : k.c.muted;
 }
 function Tag({ theme, label, color }: { theme: PluginTheme; label: string; color?: string }) {
-  return <View style={{ borderWidth: 1, borderColor: color ?? theme.colors.border, borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1 }}>
-    <Text style={{ color: color ?? theme.colors.foregroundMuted, fontSize: 10, lineHeight: 13 }}>{label}</Text>
+  const k = kit(theme);
+  return <View style={{ borderRadius: 999, paddingHorizontal: 6, minHeight: 16, justifyContent: "center",
+    backgroundColor: color ? mix(color, k.c.raised, k.dark ? 0.18 : 0.12) : k.c.well, borderWidth: 1, borderColor: color ? mix(color, k.c.raised, 0.35) : k.c.lineSoft }}>
+    <Text style={{ color: color ?? k.c.muted, fontSize: 10, lineHeight: 13, fontWeight: "600" }}>{label}</Text>
   </View>;
 }
 function Model({ theme, row, t }: { theme: PluginTheme; row: RequestRow; t: RequestText }) {
   return <View style={{ flex: 1, gap: 3, minWidth: 0 }}>
     <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-      <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "500", flexShrink: 1 }}>
+      <Text numberOfLines={1} style={{ color: kit(theme).c.fg, fontSize: 12, fontWeight: "500", flexShrink: 1 }}>
         {row.model ?? t("unknown")}{row.effort ? " · " + row.effort : ""}
       </Text>
       {row.kind !== "request" && <Tag theme={theme} label={t(row.kind === "turn" ? "turn" : "compaction")} />}
       {row.subagent && <Tag theme={theme} label={t("subagentTag")} />}
     </View>
-    <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: 10, lineHeight: 13 }}>
+    <Text numberOfLines={1} style={{ color: kit(theme).c.muted, fontSize: 11, lineHeight: 14 }}>
       {[providerNames[row.provider], row.accountLabel, row.title].filter(Boolean).join(" · ")}
     </Text>
   </View>;
 }
 function Status({ theme, row, t }: { theme: PluginTheme; row: RequestRow; t: RequestText }) {
-  const color = row.status === "error" ? theme.colors.statusDanger : row.status === "success" ? theme.colors.statusSuccess : theme.colors.foregroundMuted;
-  return <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-    <View style={{ width: 5, height: 5, borderRadius: 3, backgroundColor: color }} />
-    <Text style={{ color, fontSize: 11 }}>{t(row.status)}</Text>
+  const k = kit(theme);
+  const toneName = row.status === "error" ? "danger" : row.status === "success" ? "success" : "neutral";
+  const tone = k.tone(toneName);
+  return <View style={{ flexDirection: "row", alignItems: "center", gap: 5, alignSelf: "flex-start", paddingHorizontal: 7, minHeight: 20,
+    borderRadius: 999, backgroundColor: tone.soft }}>
+    <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: toneName === "neutral" ? k.c.faint : tone.solid }} />
+    <Text style={{ color: toneName === "neutral" ? k.c.muted : tone.fg, fontSize: 11, fontWeight: "500" }}>{t(row.status)}</Text>
   </View>;
 }
 function Cache({ theme, row, t }: { theme: PluginTheme; row: RequestRow; t: RequestText }) {
@@ -58,7 +65,7 @@ function Cache({ theme, row, t }: { theme: PluginTheme; row: RequestRow; t: Requ
     <Text style={{ color: tone(theme, row), fontSize: 12, fontWeight: row.anomaly ? "600" : "500", fontVariant: ["tabular-nums"] }}>
       {percent(row.cacheHit)}
     </Text>
-    {row.anomaly && <Tag theme={theme} color={theme.colors.statusWarning} label={t(row.anomaly.kind)} />}
+    {row.anomaly && <Tag theme={theme} color={kit(theme).tone("warning").solid} label={t(row.anomaly.kind)} />}
   </View>;
 }
 function Details({ theme, row, locale, t, openAgent }: { theme: PluginTheme; row: RequestRow; locale: string; t: RequestText; openAgent(id: string): void | Promise<unknown> }) {
@@ -73,36 +80,32 @@ function Details({ theme, row, locale, t, openAgent }: { theme: PluginTheme; row
     [t("costBasis"), t(row.costKind === "recorded" ? "invoice" : row.costKind === "estimated" ? "estimate" : "unknown")],
     [t("input"), number(row.input)], [t("cached"), number(row.cached)], [t("cacheWrite"), number(row.cacheWrite)], [t("output"), number(row.output)],
   ];
-  return <View testID="request-details" style={{ padding: 12, gap: 10, backgroundColor: theme.colors.surface0,
-    borderTopWidth: 1, borderColor: theme.colors.border }}>
-    <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 24, rowGap: 8 }}>
+  const k = kit(theme);
+  return <View testID="request-details" style={{ padding: 14, gap: 12, backgroundColor: k.c.well,
+    borderTopWidth: 1, borderColor: k.c.lineSoft }}>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 24, rowGap: 10 }}>
       {cells.map(([label, value]) => <View key={label} style={{ minWidth: 130, maxWidth: "100%", flexBasis: "21%", flexGrow: 1, gap: 2 }}>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10 }}>{label}</Text>
-        <Text selectable style={{ color: theme.colors.foreground, fontSize: 12, lineHeight: 17 }}>{value}</Text>
+        <Text style={[font.micro, { color: k.c.muted }]}>{label}</Text>
+        <Text selectable style={[tabular, { color: k.c.fg, fontSize: 12, lineHeight: 17 }]}>{value}</Text>
       </View>)}
     </View>
-    {row.anomaly && <View style={{ borderLeftWidth: 2, borderColor: theme.colors.statusWarning, paddingLeft: 9, gap: 2 }}>
-      <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>{t("anomaly")} · {t(row.anomaly.kind)}</Text>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+    {row.anomaly && <View style={{ borderLeftWidth: 2, borderColor: k.tone("warning").solid, paddingLeft: 10, paddingVertical: 6, gap: 2,
+      backgroundColor: k.tone("warning").soft, borderRadius: 6 }}>
+      <Text style={{ color: k.tone("warning").fg, fontSize: 12, fontWeight: "600" }}>{t("anomaly")} · {t(row.anomaly.kind)}</Text>
+      <Text style={[tabular, { color: k.c.muted, fontSize: 11 }]}>
         {t("before")} {percent(row.anomaly.previousHit)} → {t("after")} {percent(row.anomaly.hit)} · {t("gap")} {requestTime(row.anomaly.gapMs)}
       </Text>
     </View>}
-    {row.error && <Text selectable style={{ color: theme.colors.statusDanger, fontSize: 12, lineHeight: 18 }}>{row.error}</Text>}
-    <View style={{ flexDirection: "row", gap: 14 }}>
-      {row.agentId && <Pressable accessibilityRole="button" onPress={() => {
+    {row.error && <Text selectable style={[mono(), { color: k.tone("danger").fg, fontSize: 12, lineHeight: 18, padding: 10, borderRadius: 6,
+      backgroundColor: k.tone("danger").soft }]}>{row.error}</Text>}
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+      {row.agentId && <Button theme={theme} size="sm" icon="MessagesSquare" label={t("open")} onPress={() => {
         void Promise.resolve()
           .then(() => openAgent(row.agentId!))
           .catch((error) => toast.show(error instanceof Error && error.message ? error.message : t("unknown")));
-      }} style={{ minHeight: 32, flexDirection: "row", alignItems: "center", gap: 4 }}>
-        <Icon name="MessagesSquare" size={13} color={theme.colors.accent} />
-        <Text style={{ color: theme.colors.accent, fontSize: 12 }}>{t("open")}</Text>
-      </Pressable>}
-      <Pressable accessibilityRole="button" onPress={() => { void copyText(JSON.stringify({ ...row, session: row.session }, null, 2))
-        .then(() => toast.show(t("copied")), error => toast.error(String(error))); }}
-        style={{ minHeight: 32, flexDirection: "row", alignItems: "center", gap: 4 }}>
-        <Icon name="Copy" size={13} color={theme.colors.foregroundMuted} />
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{t("copy")}</Text>
-      </Pressable>
+      }} />}
+      <Button theme={theme} size="sm" variant="ghost" icon="Copy" label={t("copy")} onPress={() => { void copyText(JSON.stringify({ ...row, session: row.session }, null, 2))
+        .then(() => toast.show(t("copied")), error => toast.error(String(error))); }} />
     </View>
   </View>;
 }
@@ -114,14 +117,15 @@ export function RequestTable({ theme, rows, compact, openAgent }: {
   const smallTime = (at: number) => Number.isFinite(at)
     ? new Date(at).toLocaleString(locale, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })
     : "—";
-  const ink = { color: theme.colors.foreground, fontSize: 12, fontVariant: ["tabular-nums"] as "tabular-nums"[] };
-  const muted = { color: theme.colors.foregroundMuted, fontSize: 10 };
+  const k = kit(theme);
+  const ink = { color: k.c.fg, fontSize: 12, fontVariant: ["tabular-nums"] as "tabular-nums"[] };
+  const muted = { color: k.c.muted, fontSize: 11, fontVariant: ["tabular-nums"] as "tabular-nums"[] };
   const headers = ["time", "model", "result", "speedLatency", "input", "cached", "cache", "output", "cost"] as const;
-  return <View testID={compact ? "request-cards" : "request-table"} style={{ overflow: "hidden", borderRadius: 10,
-    borderWidth: TABLE_BORDER, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1, minWidth: compact ? 0 : REQUEST_TABLE_MIN_WIDTH }}>
+  return <View testID={compact ? "request-cards" : "request-table"} style={{ overflow: "hidden", borderRadius: 14,
+    borderWidth: TABLE_BORDER, borderColor: k.c.lineSoft, backgroundColor: k.c.raised, minWidth: compact ? 0 : REQUEST_TABLE_MIN_WIDTH }}>
     {!compact && <View style={{ flexDirection: "row", alignItems: "center", columnGap: COLUMN_GAP, paddingHorizontal: ROW_PADDING_X, minHeight: 34,
-      backgroundColor: theme.colors.surface0, borderBottomWidth: 1, borderColor: theme.colors.border }}>
-      {headers.map((key, index) => <View key={key} style={columns[index]}><Text style={{ ...muted, textAlign: index >= 3 ? "right" : "left" }}>{t(key)}</Text></View>)}
+      backgroundColor: k.c.well, borderBottomWidth: 1, borderColor: k.c.lineSoft }}>
+      {headers.map((key, index) => <View key={key} style={columns[index]}><Text numberOfLines={1} style={[font.micro, { color: k.c.muted, textAlign: index >= 3 ? "right" : "left" }]}>{t(key)}</Text></View>)}
     </View>}
     {rows.map(row => {
       const open = row.id === expanded;
@@ -130,18 +134,21 @@ export function RequestTable({ theme, rows, compact, openAgent }: {
       const label = [row.model ?? t("unknown"), t(row.status), smallTime(row.at), speed, t("cache"),
         percent(row.cacheHit), t("cost"), cost].join(" · ");
       const cell = (index: number, content: React.ReactNode) => <View key={index} style={[columns[index], index >= 3 ? { alignItems: "flex-end" } : {}]}>{content}</View>;
-      return <View key={row.id} style={{ borderBottomWidth: 1, borderColor: theme.colors.border }}>
+      return <View key={row.id} style={{ borderBottomWidth: 1, borderColor: k.c.lineSoft }}>
         <Pressable testID="request-row" accessibilityRole="button" accessibilityLabel={label}
           accessibilityHint={t(open ? "collapse" : "details")} accessibilityState={{ expanded: open }}
-          onPress={() => setExpanded(open ? null : row.id)} style={({ hovered, pressed }: Hover) => ({
-            paddingHorizontal: ROW_PADDING_X, paddingVertical: compact ? 10 : 8, minHeight: compact ? 74 : 50,
-            backgroundColor: open || hovered || pressed ? theme.colors.surface2 : theme.colors.surface1,
-            ...(compact ? { gap: 7 } : { flexDirection: "row", alignItems: "center", columnGap: COLUMN_GAP }),
-          })}>
+          onPress={() => setExpanded(open ? null : row.id)} style={({ hovered, pressed }: Hover) => [{
+            paddingHorizontal: ROW_PADDING_X, paddingVertical: compact ? 12 : 8, minHeight: compact ? 78 : 50,
+            // Cache anomalies and errors carry a left rail so they stand out while scanning.
+            borderLeftWidth: 2, borderLeftColor: row.status === "error" ? k.tone("danger").solid : row.anomaly ? k.tone("warning").solid : "transparent",
+            backgroundColor: pressed ? k.c.press : open ? k.c.overlay : hovered ? k.c.hover
+              : row.anomaly ? mix(k.tone("warning").solid, k.c.raised, k.dark ? 0.06 : 0.04) : k.c.raised,
+            ...(compact ? { gap: 8 } : { flexDirection: "row", alignItems: "center", columnGap: COLUMN_GAP }),
+          }, motion()]}>
           {compact ? <>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <Model theme={theme} row={row} t={t} /><Status theme={theme} row={row} t={t} />
-              <Icon name={open ? "ChevronUp" : "ChevronDown"} size={12} color={theme.colors.foregroundMuted} />
+              <Icon name={open ? "ChevronUp" : "ChevronDown"} size={12} color={k.c.faint} />
             </View>
             <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 7 }}>
               <Text style={muted}>{smallTime(row.at)}</Text><Text style={{ ...ink, fontSize: 11 }}>{speed}</Text>

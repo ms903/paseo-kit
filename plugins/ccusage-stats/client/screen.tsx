@@ -20,10 +20,11 @@ import { AgentList, Composition, FONT, TodayUsage } from "./summary";
 import { RefreshUsageButton, UsageRefreshStatus } from "./refresh";
 import { SessionList } from "./session-list";
 import { Tabs } from "./tremor/blocks";
+import { Button, EmptyState, font, IconButton, IconTile, kit, Notice, tabular } from "./ui-kit";
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
 
-const MAX_CONTENT_WIDTH = 1_080;
+const MAX_CONTENT_WIDTH = 1_120;
 const historyTitleKeys: Record<UsageMetric, UsageMessageKey> = {
   tokens: "tokenHistory", cost: "costHistory", output: "outputHistory", cache: "cacheHistory",
 };
@@ -41,17 +42,18 @@ function Panel({
   style?: ViewStyle;
   children: ReactNode;
 }) {
+  const k = kit(theme);
   return (
     <View style={[{
-      gap: 12, padding: 16, borderRadius: 12, borderWidth: 1,
-      borderColor: theme.colors.border, backgroundColor: theme.colors.surface1,
+      gap: 14, padding: 18, borderRadius: 14, borderWidth: 1,
+      borderColor: k.c.lineSoft, backgroundColor: k.c.raised,
     }, style]}>
       {title ? (
-        <View style={{ flexDirection: "row", alignItems: "baseline", flexWrap: "wrap", gap: 6 }}>
-          <Text accessibilityRole="header" style={{ flexGrow: 1, fontSize: 15, fontWeight: "600", color: theme.colors.foreground }}>
+        <View style={{ flexDirection: "row", alignItems: "baseline", flexWrap: "wrap", gap: 8 }}>
+          <Text accessibilityRole="header" style={[font.title, { flexGrow: 1, color: k.c.fg }]}>
             {title}
           </Text>
-          {detail ? <Text style={{ fontSize: FONT.caption, color: theme.colors.foregroundMuted }}>{detail}</Text> : null}
+          {detail ? <Text style={[font.caption, tabular, { color: k.c.muted }]}>{detail}</Text> : null}
         </View>
       ) : null}
       {children}
@@ -79,12 +81,14 @@ function PeriodOverview({
   narrow: boolean;
 }) {
   const { t, locale } = useUsageMessages();
-  const muted = { fontSize: FONT.body, color: theme.colors.foregroundMuted };
+  const k = kit(theme);
+  const muted = { fontSize: FONT.body, color: k.c.muted };
   return (
     <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
       <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+        <Text style={[font.micro, { color: k.c.muted }]}>{t(PERIOD_LABEL_KEYS[kind])}</Text>
         <Text accessibilityRole="header" style={{
-          fontSize: narrow ? 21 : 25, fontWeight: "600", color: theme.colors.foreground,
+          fontSize: narrow ? 21 : 26, lineHeight: narrow ? 27 : 32, letterSpacing: -0.6, fontWeight: "600", color: k.c.fg,
         }}>
           {formatPeriodLong(kind, period.period, today, locale)}
         </Text>
@@ -98,22 +102,8 @@ function PeriodOverview({
           ].map(({ label, icon, index }) => {
             const disabled = index < 0 || index >= count;
             return (
-              <Pressable
-                key={icon}
-                accessibilityRole="button"
-                accessibilityLabel={label}
-                accessibilityState={{ disabled }}
-                disabled={disabled}
-                onPress={() => onSelect(index)}
-                style={({ hovered, pressed }: HoverState) => ({
-                  minWidth: 34, minHeight: 34, alignItems: "center", justifyContent: "center",
-                  borderRadius: 7, borderWidth: 1, borderColor: theme.colors.border,
-                  backgroundColor: hovered || pressed ? theme.colors.surface2 : theme.colors.surface0,
-                  opacity: disabled ? 0.4 : 1,
-                })}
-              >
-                <Icon name={icon} size={16} color={theme.colors.foreground} />
-              </Pressable>
+              <IconButton key={icon} theme={theme} icon={icon} label={label} disabled={disabled} variant="outline"
+                size={narrow ? 36 : 32} onPress={() => onSelect(index)} />
             );
           })}
         </View>
@@ -198,7 +188,7 @@ function Body({
   const refreshClock = useMemo(() => reportTimeFormatter(timezone, true, locale), [timezone, locale]);
   const refreshedTime = report.usageRefreshedAt === undefined ? "—" : refreshClock.format(report.usageRefreshedAt);
   const updated = (
-    <Text style={{ fontSize: FONT.caption, color: theme.colors.foregroundMuted }}>
+    <Text style={[font.caption, tabular, { color: kit(theme).c.muted }]}>
       {t("lastRefreshed", { time: refreshedTime, timezone })}
     </Text>
   );
@@ -220,12 +210,7 @@ function Body({
         agent={agent} onSelect={selectAgent} /> : null}
       {report.refreshing ? <UsageRefreshStatus theme={theme} progress={report.progress} /> : null}
       {report.refreshError && !report.refreshing ? (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <Icon name="TriangleAlert" size={14} color={theme.colors.statusWarning} />
-          <Text style={{ flex: 1, fontSize: FONT.body, color: theme.colors.statusWarning }}>
-            {t("refreshFailedBanner", { error: report.refreshError })}
-          </Text>
-        </View>
+        <Notice theme={theme} tone="warning" body={t("refreshFailedBanner", { error: report.refreshError })} />
       ) : null}
 
       {period ? (
@@ -245,8 +230,8 @@ function Body({
               history={history} narrow={narrow} selected={metric} onSelect={setMetric} onOpenSettings={onOpenSettings} />
             {history.length ? (
               <View style={{
-                gap: 10, marginTop: 2, paddingTop: 12,
-                borderTopWidth: 1, borderTopColor: theme.colors.border,
+                gap: 12, marginTop: 2, paddingTop: 16,
+                borderTopWidth: 1, borderTopColor: kit(theme).c.lineSoft,
               }}>
                 <PeriodBars
                   title={t(historyTitleKeys[metric]) + (kind === "total" ? t("last12MonthsSuffix") : "")}
@@ -300,9 +285,8 @@ function Body({
 
       {kind === "total" && !period ? (
         <Panel theme={theme} title={t("allTime")}>
-          <Text style={{ fontSize: FONT.body, color: theme.colors.foregroundMuted }}>
-            {report.refreshing ? t("collectingAllTime") : t("allTimeUnavailable")}
-          </Text>
+          <EmptyState theme={theme} compact icon={report.refreshing ? "Hourglass" : "CalendarX"}
+            title={report.refreshing ? t("collectingAllTime") : t("allTimeUnavailable")} />
         </Panel>
       ) : null}
 
@@ -351,33 +335,26 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
   const actions = (
     <View style={{ alignSelf: layout.compact ? "flex-start" : "flex-end", flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
       <RefreshUsageButton theme={theme} hostId={host.id} refreshing={!error && (isPending || !!data?.refreshing)} />
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ busy: priceUpdate.isPending, disabled: priceUpdate.isPending }}
-        disabled={priceUpdate.isPending}
-        onPress={() => priceUpdate.mutate(host.id)}
-        style={({ hovered, pressed }: HoverState) => ({
-          alignSelf: "flex-end", flexDirection: "row", alignItems: "center", gap: 6,
-          minHeight: 34, paddingHorizontal: 10, borderRadius: 7,
-          borderWidth: 1, borderColor: theme.colors.border,
-          backgroundColor: hovered || pressed ? theme.colors.surface2 : theme.colors.surface1,
-        })}
-      >
-        <Icon name="Tags" size={14} color={theme.colors.foregroundMuted} />
-        <Text style={{ fontSize: FONT.body, color: theme.colors.foreground }}>
-          {priceUpdate.isPending ? t("updatingPrices") : t("updatePrices")}
-        </Text>
-      </Pressable>
+      <Button theme={theme} icon="Tags" busy={priceUpdate.isPending} onPress={() => priceUpdate.mutate(host.id)}
+        label={priceUpdate.isPending ? t("updatingPrices") : t("updatePrices")} />
     </View>
   );
   return (
     <ScrollView
       keyboardShouldPersistTaps="handled"
-      style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
-      contentContainerStyle={{ padding: layout.compact ? 12 : 24, alignItems: "center" }}
+      style={{ flex: 1, backgroundColor: kit(theme).c.bg }}
+      contentContainerStyle={{ padding: layout.compact ? 12 : 28, alignItems: "center" }}
     >
-      <View style={{ width: "100%", maxWidth: MAX_CONTENT_WIDTH, gap: 12 }}>
-        <View style={{ alignSelf: "flex-start", width: "100%", maxWidth: 340 }}>
+      <View style={{ width: "100%", maxWidth: MAX_CONTENT_WIDTH, gap: 16 }}>
+        <View style={{ flexDirection: layout.compact ? "column" : "row", alignItems: layout.compact ? "stretch" : "center", gap: 12 }}>
+          <View style={{ flex: layout.compact ? undefined : 1, flexDirection: "row", alignItems: "center", gap: 10, minWidth: 0 }}>
+            <IconTile theme={theme} icon="Coins" tone="accent" size={34} />
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text accessibilityRole="header" numberOfLines={1} style={[font.heading, { color: kit(theme).c.fg }]}>{t("tokenUsage")}</Text>
+              <Text numberOfLines={1} style={[font.caption, { color: kit(theme).c.muted }]}>{host.label}</Text>
+            </View>
+          </View>
+          <View style={{ width: layout.compact ? "100%" : 300 }}>
           <Tabs<"overview" | "requests">
             theme={theme}
             label={t("usageViews")}
@@ -390,6 +367,7 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
             selected={view}
             onSelect={setView}
           />
+          </View>
         </View>
         {view === "requests" ? (
           <RequestRecords key={`${host.id}:${params.provider ?? ""}:${params.session ?? ""}`} {...props} />
@@ -418,17 +396,7 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
             {isPending ? (
               <UsageRefreshStatus theme={theme} progress={progress} />
             ) : (
-              <View style={{ gap: 12, paddingVertical: 48, alignItems: "center" }}>
-                <Icon name="CircleAlert" size={20} color={theme.colors.statusDanger} />
-                <Text style={{ fontSize: FONT.title, color: theme.colors.foreground, textAlign: "center" }}>
-                  {t("readUsageFailed")}
-                </Text>
-                {error ? (
-                  <Text style={{ fontSize: FONT.body, color: theme.colors.foregroundMuted, textAlign: "center" }}>
-                    {error.message}
-                  </Text>
-                ) : null}
-              </View>
+              <EmptyState theme={theme} icon="CircleAlert" title={t("readUsageFailed")} body={error?.message ?? null} />
             )}
           </>
         )}

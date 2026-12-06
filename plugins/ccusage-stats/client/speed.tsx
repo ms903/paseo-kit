@@ -16,6 +16,7 @@ import { useSpeedMessages } from "./speed-messages";
 import { FONT } from "./summary";
 import { useLiveSpeed, type TurnSpeedRuntime } from "./turn-speed";
 import { TREND_SECONDS } from "./turn-speed/trend";
+import { kit } from "./ui-kit";
 
 type SpeedTarget = { agentId: string } | { sessionId: string; provider: string };
 type Copy = ReturnType<typeof useSpeedMessages>;
@@ -191,7 +192,7 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
           <>
             <SpeedExpander dense={dense} label={t("recentTurns")} expanded={expanded} onChange={setExpanded} theme={theme} testID="usage-session-speed-history" />
             {expanded ? history.map((turn) => (
-              <View key={turn[0]!.turnId} style={{ borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: 6, gap: 3 }}>
+              <View key={turn[0]!.turnId} style={{ borderTopWidth: 1, borderTopColor: kit(theme).c.lineSoft, paddingTop: 6, gap: 3 }}>
                 <SpeedNote sample={turn[0]!} copy={copy} clock={clockFormat} style={muted} />
                 {turn.map((sample) => <SpeedRow key={`${sample.basis}:${sample.source}`} sample={sample} copy={copy} theme={theme}
                   chartMaximum={chartSeries.includes(sample) ? chartMaximum : 0} />)}

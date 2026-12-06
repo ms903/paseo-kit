@@ -8,6 +8,7 @@ import { REQUEST_TABLE_MIN_WIDTH, RequestTable, requestTime } from "./request-ta
 import { useRequestText } from "./request-messages";
 import { Tabs, toneColors } from "./tremor/blocks";
 import { agentLabel, formatCost, formatPercent, formatTokens } from "./format";
+import { Badge, Button, EmptyState, font, IconButton, kit, mix, motion, Notice, Skeleton, tabular } from "./ui-kit";
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
 
@@ -21,6 +22,7 @@ export function RequestRecords({ theme, host, layout, navigation, params }: Plug
   const { t, locale } = useRequestText(), rpc = useRpc(requestsRpc), force = useRef(false);
   const [width, setWidth] = useState(layout.compact ? 360 : 1080);
   const [text, setText] = useState("");
+  const [showFilters, setShowFilters] = useState(false);
   const initialSession = params.session ? canonicalRequestSession(params.provider ?? "", params.session) : undefined;
   const [filters, setFilters] = useState<RequestFilters>({
     scope: "all",
@@ -43,6 +45,10 @@ export function RequestRecords({ theme, host, layout, navigation, params }: Plug
     refetchInterval: ({ state }) => state.data?.indexing ? 2_000 : 30_000,
   });
   const data = query.data, compact = layout.compact || width < 720;
+  const k = kit(theme);
+  const activeFilters = [filters.scope !== "all", filters.model, filters.account, filters.session, filters.result !== "all", filters.order !== "newest", filters.range !== "7d"]
+    .filter(Boolean).length;
+  const filtersOpen = !compact || showFilters;
   const refresh = () => { force.current = true; void query.refetch(); };
   const shortSession = (id: string) => (id.length > 14 ? id.slice(0, 6) + "…" + id.slice(-4) : id);
   const options = (
@@ -57,19 +63,15 @@ export function RequestRecords({ theme, host, layout, navigation, params }: Plug
       : []),
     ...entries,
   ];
-  const controls = (result: RequestPage) => <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, marginRight: 5, fontVariant: ["tabular-nums"] }}>
+  const controls = (result: RequestPage) => <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+    <Text style={[font.caption, tabular, { color: k.c.muted, marginRight: 6 }]}>
       {result.total ? `${result.offset + 1}–${Math.min(result.offset + result.pageSize, result.total)} / ${result.total.toLocaleString(locale)}` : "0"}
     </Text>
     {([false, true] as const).map(next => {
       const offset = result.offset + (next ? result.pageSize : -result.pageSize);
       const disabled = query.isFetching || offset < 0 || offset >= result.total;
-      return <Pressable key={String(next)} accessibilityRole="button" accessibilityLabel={t(next ? "next" : "previous")}
-        accessibilityState={{ disabled }} disabled={disabled} onPress={() => setFilters(old => ({ ...old, offset }))}
-        style={{ padding: 6, minWidth: 32, minHeight: 32, alignItems: "center", justifyContent: "center", borderWidth: 1,
-          borderColor: theme.colors.border, borderRadius: 6, opacity: disabled ? 0.35 : 1, backgroundColor: theme.colors.surface1 }}>
-        <Icon name={next ? "ChevronRight" : "ChevronLeft"} size={14} color={theme.colors.foreground} />
-      </Pressable>;
+      return <IconButton key={String(next)} theme={theme} icon={next ? "ChevronRight" : "ChevronLeft"} label={t(next ? "next" : "previous")}
+        disabled={disabled} variant="outline" size={compact ? 36 : 30} onPress={() => setFilters(old => ({ ...old, offset }))} />;
     })}
   </View>;
 
@@ -94,30 +96,43 @@ export function RequestRecords({ theme, host, layout, navigation, params }: Plug
     },
   ] : null;
 
-  return <View testID="request-ledger" style={{ gap: 12 }} onLayout={event => setWidth(event.nativeEvent.layout.width)}>
+  return <View testID="request-ledger" style={{ gap: 14 }} onLayout={event => setWidth(event.nativeEvent.layout.width)}>
     <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-      <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8 }}>
-        <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontSize: 19, fontWeight: "600", letterSpacing: -0.4 }}>{t("requests")}</Text>
-        {data && <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{data.total.toLocaleString(locale)} {t("entries")}</Text>}
+      <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8, flexShrink: 1 }}>
+        <Text accessibilityRole="header" style={[font.heading, { color: k.c.fg }]}>{t("requests")}</Text>
+        {data && <Text style={[font.small, tabular, { color: k.c.muted }]}>{data.total.toLocaleString(locale)} {t("entries")}</Text>}
       </View>
-      <Pressable accessibilityRole="button" accessibilityLabel={t("refresh")} accessibilityState={{ busy: query.isFetching || !!data?.indexing }}
-        disabled={query.isFetching || data?.indexing} onPress={refresh}
-        style={{ width: 34, height: 34, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 7, alignItems: "center", justifyContent: "center" }}>
-        {query.isFetching ? <ActivityIndicator size="small" color={theme.colors.accent} /> : <Icon name="RefreshCw" size={15} color={theme.colors.foregroundMuted} />}
-      </Pressable>
+      <IconButton theme={theme} icon="RefreshCw" label={t("refresh")} busy={query.isFetching} disabled={data?.indexing}
+        variant="outline" size={compact ? 40 : 32} onPress={refresh} />
     </View>
-    <View style={{ alignSelf: "flex-start", maxWidth: "100%" }}>
+    <View style={{ alignSelf: compact ? "stretch" : "flex-start", maxWidth: "100%" }}>
       <Tabs theme={theme} label={t("all")} solid dense selected={filters.provider ?? "all"}
         items={[{ key: "all", text: t("all") }, { key: "antigravity", text: "Antigravity" }, { key: "codex", text: "Codex" }, { key: "grok", text: "Grok" }]}
         onSelect={value => change({ provider: value === "all" ? undefined : value as RequestFilters["provider"], model: undefined, account: undefined, session: undefined })} />
     </View>
     <View testID="request-filters" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flexGrow: 1, minWidth: compact ? "100%" : 220,
-        borderWidth: 1, borderColor: theme.colors.border, borderRadius: 7, backgroundColor: theme.colors.surface1, paddingHorizontal: 10, height: 36 }}>
-        <Icon name="Search" size={14} color={theme.colors.foregroundMuted} />
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexGrow: 1, flexBasis: compact ? 0 : 240, minWidth: compact ? 0 : 220,
+        borderWidth: 1, borderColor: k.c.lineSoft, borderRadius: 8, backgroundColor: k.c.well, paddingHorizontal: 10, height: compact ? 40 : 34 }}>
+        <Icon name="Search" size={14} color={k.c.muted} />
         <TextInput accessibilityLabel={t("search")} value={text} maxLength={200} onChangeText={setText} placeholder={t("search")}
-          placeholderTextColor={theme.colors.foregroundMuted} style={{ flex: 1, minWidth: 0, color: theme.colors.foreground, fontSize: 12, padding: 0 }} />
+          placeholderTextColor={k.c.faint} style={{ flex: 1, minWidth: 0, color: k.c.fg, fontSize: compact ? 15 : 12, padding: 0 }} />
+        {text ? <Pressable accessibilityRole="button" accessibilityLabel={t("clearSearch")} onPress={() => setText("")} hitSlop={8}>
+          <Icon name="CircleX" size={14} color={k.c.muted} />
+        </Pressable> : null}
       </View>
+      {compact ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: showFilters }} accessibilityLabel={t("filters")}
+        onPress={() => setShowFilters(open => !open)}
+        style={({ pressed }) => [{ height: 40, paddingHorizontal: 12, borderRadius: 8, flexDirection: "row", alignItems: "center", gap: 6, borderWidth: 1,
+          borderColor: showFilters || activeFilters ? mix(k.c.accent, k.c.raised, 0.5) : k.c.line,
+          backgroundColor: pressed ? k.c.press : showFilters ? k.tone("accent").soft : k.c.raised }, motion()]}>
+        <Icon name="SlidersHorizontal" size={14} color={activeFilters ? k.c.accent : k.c.muted} />
+        <Text style={[font.small, { fontWeight: "600", color: k.c.fg }]}>{t("filters")}</Text>
+        {activeFilters ? <View style={{ minWidth: 18, height: 18, paddingHorizontal: 5, borderRadius: 9, alignItems: "center", justifyContent: "center", backgroundColor: k.c.accent }}>
+          <Text style={[font.caption, tabular, { color: k.c.onAccent, fontWeight: "700" }]}>{activeFilters}</Text>
+        </View> : null}
+      </Pressable> : null}
+    </View>
+    {filtersOpen ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: compact ? -4 : -6 }}>
       <Select title={t("range")} icon="Calendar" value={filters.range} options={[
         { value: "24h", label: t("day") }, { value: "7d", label: t("week") }, { value: "30d", label: t("month") }, { value: "90d", label: t("quarter") },
       ]} onValueChange={({ value }) => change({ range: value })} />
@@ -165,47 +180,47 @@ export function RequestRecords({ theme, host, layout, navigation, params }: Plug
       <Select title={t("order")} icon="ArrowDownUp" value={filters.order} options={[
         { value: "newest", label: t("newest") }, { value: "oldest", label: t("oldest") }, { value: "cache", label: t("lowestCache") },
       ]} onValueChange={({ value }) => change({ order: value })} />
-    </View>
+    </View> : null}
 
     {summaryCells ? (
       <View
         testID="request-summary"
-        style={{
-          gap: 10,
-          padding: compact ? 10 : 12,
-          borderRadius: 10,
-          borderWidth: 1,
-          borderColor: theme.colors.border,
-          backgroundColor: theme.colors.surface1,
-        }}
+        style={{ borderRadius: 14, borderWidth: 1, borderColor: k.c.lineSoft, backgroundColor: k.c.raised, overflow: "hidden" }}
       >
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          {summaryCells.map((cell) => (
+        <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
+          {summaryCells.map((cell, index) => (
             <View
               key={cell.key}
               style={{
                 flexBasis: cellBasis,
                 flexGrow: 1,
                 minWidth: 0,
-                paddingHorizontal: 10,
-                paddingVertical: 8,
-                borderRadius: 8,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                backgroundColor: theme.colors.surface0,
-                gap: 3,
+                paddingHorizontal: compact ? 12 : 16,
+                paddingVertical: compact ? 10 : 14,
+                gap: 4,
+                borderLeftWidth: index > 0 && !compact ? 1 : 0,
+                borderTopWidth: compact && index >= (width < 440 ? 2 : 3) ? 1 : 0,
+                borderColor: k.c.lineSoft,
               }}
             >
-              <Text numberOfLines={1} style={{ fontSize: 11, color: theme.colors.foregroundMuted }}>
+              <Text numberOfLines={1} style={[font.micro, { color: k.c.muted }]}>
                 {cell.label}
               </Text>
               <Text
                 adjustsFontSizeToFit
                 numberOfLines={1}
-                style={{ fontSize: compact ? 16 : 18, fontWeight: "600", color: theme.colors.foreground, fontVariant: ["tabular-nums"] }}
+                style={[tabular, { fontSize: compact ? 17 : 20, lineHeight: compact ? 22 : 25, letterSpacing: -0.4, fontWeight: "600",
+                  color: cell.key === "cost" && (totals?.unpricedRequests ?? 0) > 0 ? k.tone("warning").fg : k.c.fg }]}
               >
                 {cell.value}
               </Text>
+              {cell.key === "cost" && (totals?.unpricedRequests ?? 0) > 0 ? <Badge theme={theme} size="xs" tone="warning" label={t("partialCost")} /> : null}
+              {cell.key === "cache" && totals?.cacheHitRate !== null && totals?.cacheHitRate !== undefined && Number.isFinite(totals.cacheHitRate) ? (
+                <View style={{ height: 3, borderRadius: 2, backgroundColor: k.c.track, overflow: "hidden", marginTop: 2 }}>
+                  <View style={{ height: 3, width: `${Math.max(0, Math.min(1, totals.cacheHitRate)) * 100}%`, borderRadius: 2,
+                    backgroundColor: totals.cacheHitRate < 0.5 ? k.tone("warning").solid : k.tone("success").solid }} />
+                </View>
+              ) : null}
             </View>
           ))}
         </View>
@@ -218,11 +233,14 @@ export function RequestRecords({ theme, host, layout, navigation, params }: Plug
               flexWrap: "wrap",
               alignItems: "center",
               gap: 6,
-              paddingTop: 8,
+              paddingHorizontal: compact ? 12 : 16,
+              paddingVertical: 10,
               borderTopWidth: 1,
-              borderTopColor: theme.colors.border,
+              borderTopColor: k.c.lineSoft,
+              backgroundColor: k.c.well,
             }}
           >
+            <Text style={[font.micro, { color: k.c.muted, marginRight: 4 }]}>{t("byAccount")}</Text>
             {byAccount.map((item) => {
               const isUnattributed = item.id === "~unknown";
               const active = filters.account === item.id;
@@ -237,30 +255,26 @@ export function RequestRecords({ theme, host, layout, navigation, params }: Plug
                   accessibilityState={{ selected: active, disabled: !canFilter }}
                   disabled={!canFilter}
                   onPress={() => change({ account: active ? undefined : item.id })}
-                  style={({ hovered, pressed }: HoverState) => ({
+                  style={({ hovered, pressed }: HoverState) => [{
                     flexDirection: "row",
                     alignItems: "center",
-                    gap: 5,
-                    minHeight: 30,
+                    gap: 6,
+                    minHeight: compact ? 34 : 28,
                     paddingHorizontal: 10,
-                    paddingVertical: 4,
                     borderRadius: 999,
                     borderWidth: 1,
-                    borderColor: active ? accentInk : theme.colors.border,
+                    borderColor: active ? accentInk : k.c.lineSoft,
                     backgroundColor: active
                       ? accentTint
-                      : canFilter && (hovered || pressed)
-                        ? theme.colors.surface2
-                        : theme.colors.surface0,
-                  })}
+                      : canFilter && pressed ? k.c.press : canFilter && hovered ? k.c.hover : k.c.raised,
+                  }, motion()]}
                 >
-                  <Icon name="UserRound" size={12} color={active ? accentInk : theme.colors.foregroundMuted} />
-                  <Text numberOfLines={1} style={{ fontSize: 12, fontWeight: active ? "600" : "500", color: theme.colors.foreground }}>
+                  <Icon name={isUnattributed ? "CircleHelp" : "UserRound"} size={12} color={active ? accentInk : k.c.muted} />
+                  <Text numberOfLines={1} style={{ fontSize: 12, fontWeight: active ? "600" : "500", color: isUnattributed ? k.c.muted : k.c.fg }}>
                     {displayLabel}
                   </Text>
-                  <Text style={{ fontSize: 11, color: theme.colors.foregroundMuted, fontVariant: ["tabular-nums"] }}>
-                    {`· ${item.requests.toLocaleString(locale)} · ${costText}`}
-                  </Text>
+                  <Text style={[tabular, { fontSize: 11, color: k.c.muted }]}>{item.requests.toLocaleString(locale)}</Text>
+                  <Text style={[tabular, { fontSize: 11, fontWeight: "600", color: item.unpricedRequests > 0 ? k.tone("warning").fg : k.c.fg }]}>{costText}</Text>
                   {active ? <Icon name="X" size={12} color={accentInk} /> : null}
                 </Pressable>
               );
@@ -268,32 +282,32 @@ export function RequestRecords({ theme, host, layout, navigation, params }: Plug
           </View>
         ) : null}
       </View>
+    ) : query.isPending ? (
+      <View style={{ flexDirection: "row", gap: 10 }}>
+        {[0, 1, 2].map(i => <View key={i} style={{ flex: 1, gap: 6, padding: 14, borderRadius: 12, backgroundColor: k.c.raised, borderWidth: 1, borderColor: k.c.lineSoft }}>
+          <Skeleton theme={theme} width="50%" height={9} /><Skeleton theme={theme} width="70%" height={18} />
+        </View>)}
+      </View>
     ) : null}
 
-    {query.error && <Pressable accessibilityRole="button" onPress={refresh} style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 36 }}>
-      <Icon name="CircleAlert" size={14} color={theme.colors.statusDanger} />
-      <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{t("failed")} · {t("retry")}</Text>
-    </Pressable>}
+    {query.error && <Notice theme={theme} tone="danger" body={t("failed")}
+      action={<Button theme={theme} size="sm" icon="RefreshCw" label={t("retry")} onPress={refresh} />} />}
     {data && <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
       <View style={{ flex: 1, gap: 3 }}>
-        {data.indexing && <Text accessibilityLiveRegion="polite" style={{ color: theme.colors.accent, fontSize: 11 }}>
+        {data.indexing && <Text accessibilityLiveRegion="polite" style={[font.caption, tabular, { color: k.c.accent, fontWeight: "500" }]}>
           {t("indexing")}{data.sources ? ` · ${data.scanned} / ${data.sources} ${t("sources")}` : "…"}
         </Text>}
-        {!!data.skipped && <Text style={{ color: theme.colors.statusWarning, fontSize: 11 }}>{t("skipped")} · {data.skipped}</Text>}
+        {!!data.skipped && <Text style={[font.caption, tabular, { color: k.tone("warning").fg }]}>{t("skipped")} · {data.skipped}</Text>}
       </View>
       {controls(data)}
     </View>}
-    {query.isPending ? <View style={{ alignItems: "center", padding: 32 }}><ActivityIndicator color={theme.colors.accent} /></View> :
+    {query.isPending ? <View style={{ gap: 8 }}>{[0, 1, 2, 3, 4].map(i => <Skeleton key={i} theme={theme} height={compact ? 54 : 34} />)}</View> :
       data?.rows.length ? compact ? <RequestTable key={host.id + ":" + JSON.stringify(filters)} theme={theme} rows={data.rows} compact
         openAgent={agentId => navigation?.openAgent({ agentId, serverId: host.id })} /> :
         <ScrollView horizontal contentContainerStyle={{ flexGrow: 1 }} style={{ maxWidth: "100%" }}>
           <View style={{ flex: 1, minWidth: Math.max(width, REQUEST_TABLE_MIN_WIDTH) }}><RequestTable key={host.id + ":" + JSON.stringify(filters)} theme={theme} rows={data.rows}
             compact={false} openAgent={agentId => navigation?.openAgent({ agentId, serverId: host.id })} /></View>
-        </ScrollView> : data && !data.indexing ? <View style={{ paddingVertical: 42, gap: 6, alignItems: "center" }}>
-          <Icon name="ListFilter" size={22} color={theme.colors.foregroundMuted} />
-          <Text style={{ color: theme.colors.foreground, fontSize: 14 }}>{t("empty")}</Text>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{t("noSource")}</Text>
-        </View> : null}
+        </ScrollView> : data && !data.indexing ? <EmptyState theme={theme} icon="ListFilter" title={t("empty")} body={t("noSource")} /> : null}
     {data && data.total > data.pageSize && <View style={{ alignItems: "flex-end" }}>{controls(data)}</View>}
   </View>;
 }

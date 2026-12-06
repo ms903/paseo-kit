@@ -18,6 +18,7 @@ import {
 import { formatCost, formatPercent, formatPeriodLong, formatPeriodShort, formatTokens, formatUsageCost } from "./format";
 import { useUsageMessages } from "./messages";
 import { FONT, TokenChange } from "./summary";
+import { Button, font, IconButton, kit, mix, motion, tabular } from "./ui-kit";
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
 const metricTones = { tokens: "blue", cost: "green", output: "violet", cache: "amber" } as const;
@@ -54,9 +55,10 @@ export function MetricCards({ theme, period, previous, history, kind, narrow, se
         ? t("excludesManyModels", { count: unpricedModelCount, tokens: unpricedTokenText })
         : t("excludesUnpricedTokens", { tokens: unpricedTokenText }))
     : null;
-  const caption = { color: colors.foregroundMuted, fontSize: FONT.caption };
+  const k = kit(theme);
+  const caption = { color: k.c.muted, fontSize: FONT.caption };
   return (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
       {metrics.map((metric) => {
         const active = selected === metric;
         const [ink, tint] = toneColors(theme, metricTones[metric]);
@@ -68,20 +70,21 @@ export function MetricCards({ theme, period, previous, history, kind, narrow, se
           <Pressable key={metric} accessibilityRole="button" accessibilityState={{ selected: active }}
             accessibilityLabel={t("showHistoryA11y", { metric: label, value })}
             onPress={() => onSelect(metric)}
-            style={({ hovered, pressed }: HoverState) => ({
-              ...cardSurface(theme), flexBasis: narrow ? "45%" : 125, flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 7,
-              padding: narrow ? 10 : 13, borderColor: active ? ink : colors.border,
-              backgroundColor: hovered || pressed ? colors.surface1 : colors.surface0,
-            })}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-              <View style={{ borderRadius: 6, padding: 5, backgroundColor: tint }}>
-                <Icon name={metricIcons[metric]} size={14} color={ink} />
+            style={({ hovered, pressed }: HoverState) => [{
+              ...cardSurface(theme), flexBasis: narrow ? "45%" : 150, flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 8,
+              padding: narrow ? 12 : 14, borderColor: active ? mix(ink, k.c.raised, 0.55) : k.c.lineSoft,
+              backgroundColor: pressed ? k.c.press : active ? mix(tint, k.c.raised, 0.55) : hovered ? mix(k.c.fg, k.c.raised, 0.03) : k.c.raised,
+            }, motion()]}>
+            {active ? <View pointerEvents="none" style={{ position: "absolute", left: 14, right: 14, top: -1, height: 2, borderRadius: 1, backgroundColor: ink }} /> : null}
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+              <View style={{ borderRadius: 6, width: 22, height: 22, alignItems: "center", justifyContent: "center", backgroundColor: tint }}>
+                <Icon name={metricIcons[metric]} size={12} color={ink} />
               </View>
-              <Text style={[caption, { flexShrink: 1 }]}>{label}</Text>
+              <Text numberOfLines={1} style={[font.micro, { color: active ? k.c.fg : k.c.muted, flexShrink: 1 }]}>{label}</Text>
             </View>
-            <Text adjustsFontSizeToFit numberOfLines={1} style={{
-              fontSize: narrow ? 24 : 28, fontWeight: "600", color: colors.foreground, fontVariant: ["tabular-nums"],
-            }}>{value}</Text>
+            <Text adjustsFontSizeToFit numberOfLines={1} style={[tabular, {
+              fontSize: narrow ? 24 : 28, lineHeight: narrow ? 29 : 33, letterSpacing: -0.8, fontWeight: "600", color: k.c.fg,
+            }]}>{value}</Text>
             {metric === "tokens" ? <TokenChange theme={theme} kind={kind} current={usage.totalTokens} previous={previous} /> : null}
             {metric === "cost" && unpricedHint ? (
               onOpenSettings ? (
@@ -95,21 +98,22 @@ export function MetricCards({ theme, period, previous, history, kind, narrow, se
                   }}
                   style={{ gap: 2 }}
                 >
-                  <Text style={{ fontSize: FONT.caption, color: colors.statusWarning }}>{unpricedHint}</Text>
-                  <Text style={{ fontSize: FONT.caption, fontWeight: "500", color: colors.accent }}>{t("setCustomPrice")}</Text>
+                  <Text style={{ fontSize: FONT.caption, color: k.tone("warning").fg }}>{unpricedHint}</Text>
+                  <Text style={{ fontSize: FONT.caption, fontWeight: "600", color: k.c.accent }}>{t("setCustomPrice")} →</Text>
                 </Pressable>
               ) : (
-                <Text style={{ fontSize: FONT.caption, color: colors.statusWarning }}>{unpricedHint}</Text>
+                <Text style={{ fontSize: FONT.caption, color: k.tone("warning").fg }}>{unpricedHint}</Text>
               )
             ) : metric === "cost" && perMillion !== null ? (
               <Text style={caption}>{t("perMillionTokens", { cost: formatCost(perMillion) })}</Text>
             ) : null}
             {trend.some((entry) => entry !== null && entry > 0) ? (
-              <View accessible={false} style={{ marginTop: "auto", paddingTop: 4, flexDirection: "row", alignItems: "flex-end", gap: 2 }}>
+              <View accessible={false} style={{ marginTop: "auto", paddingTop: 6, height: 24, flexDirection: "row", alignItems: "flex-end", gap: 2 }}>
                 {trend.map((point, index) => (
                   <View key={cardPeriods[index].period} style={{
-                    flex: 1, minWidth: 0, height: Math.max(1, 14 * ((point ?? 0) / peak)), borderRadius: 1,
-                    backgroundColor: point === null ? "transparent" : point ? ink : colors.border, opacity: active ? 0.88 : 0.62,
+                    flex: 1, minWidth: 0, height: Math.max(2, 18 * ((point ?? 0) / peak)), borderRadius: 1.5,
+                    backgroundColor: point === null ? "transparent" : point ? ink : k.c.track,
+                    opacity: (active ? 0.5 : 0.3) + (active ? 0.45 : 0.35) * ((index + 1) / trend.length),
                   }} />
                 ))}
               </View>
@@ -121,7 +125,8 @@ export function MetricCards({ theme, period, previous, history, kind, narrow, se
   );
 }
 
-const intensities = [0.24, 0.43, 0.65, 1];
+// Five-step heat ramp blended from the accent into the sunken well (see design-system §7).
+const intensities = [0.2, 0.4, 0.64, 0.9];
 
 export function ActivityCalendar({ theme, report, width }: { theme: PluginTheme; report: Pick<UsageReport, "activity" | "daily">; width: number }) {
   const { t, locale } = useUsageMessages();
@@ -149,7 +154,9 @@ export function ActivityCalendar({ theme, report, width }: { theme: PluginTheme;
   const visibleDays = visibleWeeks.flat().filter((day) => day.tokens !== null);
   const peak = Math.max(1, ...days.map((day) => day.tokens ?? 0));
   const detail = visibleDays.find(({ day }) => day === (hovered ?? selected)) ?? visibleDays.at(-1);
-  const caption = { color: colors.foregroundMuted, fontSize: FONT.caption };
+  const k = kit(theme);
+  const heat = (level: number) => mix(k.c.accent, k.c.well, intensities[level] ?? 1);
+  const caption = { color: k.c.muted, fontSize: FONT.caption };
   const cellSize = Math.min(14, Math.floor(gridWidth / visibleWeeks.length) - 3);
   const firstDay = visibleDays[0]?.day ?? visibleWeeks[0][0].day;
   const lastDay = visibleDays.at(-1)?.day ?? visibleWeeks.at(-1)![6].day;
@@ -167,19 +174,15 @@ export function ActivityCalendar({ theme, report, width }: { theme: PluginTheme;
           const next = current + delta;
           const disabled = next < 0 || next > lastPage;
           return (
-            <Pressable key={title} accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ disabled }}
-              disabled={disabled} onPress={() => { setPage(next); setHovered(null); }}
-              style={{ width: 34, height: 33, alignItems: "center", justifyContent: "center", opacity: disabled ? 0.35 : 1,
-                borderWidth: 1, borderColor: colors.border, borderRadius: 6, backgroundColor: colors.surface0 }}>
-              <Icon name={icon} size={15} color={colors.foreground} />
-            </Pressable>
+            <IconButton key={title} theme={theme} icon={icon} label={title} disabled={disabled} variant="outline" size={30}
+              onPress={() => { setPage(next); setHovered(null); }} />
           );
         }) : null}
       </View>
       <View style={{ flexDirection: "row", gap: 7, alignItems: "flex-end" }}>
         <View style={{ gap: 3 }}>
           {weekdayLabels.map((label, index) => (
-            <Text key={index} style={{ height: cellSize, lineHeight: cellSize, fontSize: 9, color: colors.foregroundMuted }}>{label}</Text>
+            <Text key={index} style={{ height: cellSize, lineHeight: cellSize, fontSize: 9, color: k.c.faint }}>{label}</Text>
           ))}
         </View>
         <View style={{ gap: 3 }}>
@@ -188,7 +191,7 @@ export function ActivityCalendar({ theme, report, width }: { theme: PluginTheme;
               const monthStart = week.find(({ day, tokens }) => tokens !== null && day.endsWith("-01"));
               return monthStart ? (
                 <Text key={monthStart.day} pointerEvents="none" style={{
-                  position: "absolute", top: 0, left: index * (cellSize + 3), fontSize: 9, color: colors.foregroundMuted,
+                  position: "absolute", top: 0, left: index * (cellSize + 3), fontSize: 9, color: k.c.faint,
                 }}>{monthName.format(new Date(monthStart.day))}</Text>
               ) : null;
             })}
@@ -204,10 +207,10 @@ export function ActivityCalendar({ theme, report, width }: { theme: PluginTheme;
                       accessibilityLabel={`${formatPeriodLong("daily", day, undefined, locale)}, ${t("tokensUnit", { value: formatTokens(tokens) })}`}
                       onPress={() => setSelected(day)} onHoverIn={() => setHovered(day)} onHoverOut={() => setHovered(null)}
                       onFocus={() => setHovered(day)} onBlur={() => setHovered(null)}
-                      style={{ height: cellSize, borderRadius: 2, borderWidth: detail?.day === day ? 1 : 0,
-                        borderColor: colors.foreground, justifyContent: "center", alignItems: "center" }}>
-                      <View style={{ width: "100%", height: "100%", borderRadius: 2,
-                        backgroundColor: tokens ? colors.accent : colors.surface2, opacity: tokens ? intensities[intensity] : 1 }} />
+                      style={{ height: cellSize, borderRadius: 3, borderWidth: detail?.day === day ? 1.5 : 0,
+                        borderColor: k.c.fg, justifyContent: "center", alignItems: "center" }}>
+                      <View style={{ width: "100%", height: "100%", borderRadius: 2.5,
+                        backgroundColor: tokens ? heat(intensity) : k.c.track }} />
                     </Pressable>
                   );
                 })}
@@ -217,10 +220,11 @@ export function ActivityCalendar({ theme, report, width }: { theme: PluginTheme;
         </View>
       </View>
       <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6, justifyContent: "space-between" }}>
-        {detail ? <Text style={caption}>{formatPeriodLong("daily", detail.day, undefined, locale)} · {t("tokensUnit", { value: formatTokens(detail.tokens ?? 0) })}</Text> : null}
+        {detail ? <Text style={[caption, tabular]}>{formatPeriodLong("daily", detail.day, undefined, locale)} · <Text style={{ color: k.c.fg, fontWeight: "600" }}>{t("tokensUnit", { value: formatTokens(detail.tokens ?? 0) })}</Text></Text> : null}
         <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
           <Text style={caption}>{t("less")}</Text>
-          {intensities.map((opacity) => <View key={opacity} style={{ width: 9, height: 9, borderRadius: 2, backgroundColor: colors.accent, opacity }} />)}
+          <View style={{ width: 10, height: 10, borderRadius: 2.5, backgroundColor: k.c.track }} />
+          {intensities.map((level, index) => <View key={level} style={{ width: 10, height: 10, borderRadius: 2.5, backgroundColor: heat(index) }} />)}
           <Text style={caption}>{t("more")}</Text>
         </View>
       </View>
@@ -250,7 +254,8 @@ export function ModelBreakdown({ theme, period, narrow }: { theme: PluginTheme; 
     return b.usage.totalTokens - a.usage.totalTokens || a.model.localeCompare(b.model);
   });
   const visible = expanded ? matches : matches.slice(0, 6);
-  const caption = { fontSize: FONT.caption, color: colors.foregroundMuted };
+  const k = kit(theme);
+  const caption = { fontSize: FONT.caption, color: k.c.muted };
   if (!models.length) return <Text style={caption}>{t("noModelBreakdown")}</Text>;
   const knownPeriodCost = periodMetricValue(period, "cost").value;
   const sharePeriod = period.usage.cost === null && knownPeriodCost !== null
@@ -260,10 +265,10 @@ export function ModelBreakdown({ theme, period, narrow }: { theme: PluginTheme; 
     <View style={{ gap: 8 }}>
       <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 36,
-          flexBasis: 160, flexGrow: 1, paddingHorizontal: 8, borderRadius: 6, borderWidth: 1,
-          borderColor: colors.border, backgroundColor: colors.surface0 }}>
-          <Icon name="Search" size={14} color={colors.foregroundMuted} />
-          <TextInput accessibilityLabel={t("filterModels")} placeholder={t("filterModels")} placeholderTextColor={colors.foregroundMuted}
+          flexBasis: 160, flexGrow: 1, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1,
+          borderColor: k.c.lineSoft, backgroundColor: k.c.well }}>
+          <Icon name="Search" size={14} color={k.c.muted} />
+          <TextInput accessibilityLabel={t("filterModels")} placeholder={t("filterModels")} placeholderTextColor={k.c.faint}
             value={search} onChangeText={(value) => { setSearch(value); setExpanded(false); }} maxLength={120}
             autoCorrect={false} autoCapitalize="none" style={{ flex: 1, minWidth: 0, minHeight: 36,
               fontSize: narrow ? 16 : FONT.body, color: colors.foreground }} />
@@ -280,32 +285,30 @@ export function ModelBreakdown({ theme, period, narrow }: { theme: PluginTheme; 
           : "";
         return (
           <View key={model} accessible accessibilityLabel={`${model}, ${t(METRIC_LABEL_KEYS[sort])} ${primary}, ${alternate}${shareA11y}`}
-            style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 36 }}>
-            <View style={{ flex: 1, minWidth: 0, justifyContent: "center", paddingVertical: 6, paddingHorizontal: 8 }}>
+            style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 38 }}>
+            <View style={{ flex: 1, minWidth: 0, justifyContent: "center", paddingVertical: 7, paddingHorizontal: 10 }}>
               {share !== null && share > 0 ? (
-                <View pointerEvents="none" style={{ position: "absolute", top: 0, bottom: 0, left: 0, borderRadius: 4,
-                  width: `${Math.min(share, 1) * 100}%`, backgroundColor: barColor,
-                  opacity: 0.16 }} />
+                <View pointerEvents="none" style={{ position: "absolute", top: 0, bottom: 0, left: 0, borderRadius: 6,
+                  width: `${Math.min(share, 1) * 100}%`, backgroundColor: mix(barColor, k.c.raised, k.dark ? 0.2 : 0.13),
+                  borderLeftWidth: 2, borderLeftColor: barColor }} />
               ) : null}
-              <Text style={{ fontSize: FONT.body, fontWeight: "500", color: colors.foreground }}>{model}</Text>
+              <Text numberOfLines={1} style={{ fontSize: FONT.body, fontWeight: "500", color: k.c.fg }}>{model}</Text>
             </View>
-            <View style={{ alignItems: "flex-end", gap: 2 }}>
-              <Text style={{ fontSize: FONT.body, fontWeight: "600", color: colors.foreground, fontVariant: ["tabular-nums"] }}>
+            <View style={{ alignItems: "flex-end", gap: 2, minWidth: 84 }}>
+              <Text style={{ fontSize: FONT.body, fontWeight: "600", color: k.c.fg, fontVariant: ["tabular-nums"] }}>
                 {primary}{shareLabel ? <Text style={caption}> · {shareLabel}</Text> : null}
               </Text>
-              <Text style={caption}>{alternate}</Text>
+              <Text style={[caption, tabular]}>{alternate}</Text>
             </View>
           </View>
         );
       })}
       {matches.length === 0 ? <Text style={caption}>{t("noMatchingModels")}</Text> : null}
       {matches.length > 6 ? (
-        <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)}
-          style={{ alignSelf: "flex-start", justifyContent: "center", minHeight: 34 }}>
-          <Text style={{ fontSize: FONT.body, fontWeight: "500", color: colors.accent }}>
-            {expanded ? t("showFewerModels") : t("showAllModels", { count: matches.length })}
-          </Text>
-        </Pressable>
+        <View style={{ alignSelf: "flex-start" }}>
+          <Button theme={theme} size="sm" variant="ghost" trailingIcon={expanded ? "ChevronUp" : "ChevronDown"}
+            label={expanded ? t("showFewerModels") : t("showAllModels", { count: matches.length })} onPress={() => setExpanded(!expanded)} />
+        </View>
       ) : null}
     </View>
   );

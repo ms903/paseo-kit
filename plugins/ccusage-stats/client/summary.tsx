@@ -16,6 +16,7 @@ import {
   formatUsageCost,
 } from "./format";
 import { useUsageMessages } from "./messages";
+import { font, kit, Skeleton, tabular } from "./ui-kit";
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
 
@@ -25,13 +26,14 @@ export function TodayUsage({ theme, preview }: { theme: PluginTheme; preview: To
   const { t, locale } = useUsageMessages();
   return (
     <View style={{ gap: 6 }}>
-      <Text style={{ fontSize: FONT.title, color: theme.colors.foreground }}>
+      <Text style={[font.micro, { color: kit(theme).c.muted }]}>
         {formatPeriodLong("daily", preview.today, undefined, locale)}
       </Text>
-      <Text style={{ fontSize: 22, fontWeight: "600", color: theme.colors.foreground }}>
+      <Text style={[font.display, tabular, { color: kit(theme).c.fg }]}>
         {t("tokensUnit", { value: formatTokens(preview.totalTokens) })}
       </Text>
-      <Text style={{ fontSize: FONT.body, color: preview.refreshError ? theme.colors.statusWarning : theme.colors.foregroundMuted }}>
+      {!preview.refreshError ? <Skeleton theme={theme} height={4} round /> : null}
+      <Text style={{ fontSize: FONT.body, color: preview.refreshError ? kit(theme).tone("warning").fg : kit(theme).c.muted }}>
         {preview.refreshError ?? (preview.progress ? formatScanProgress(preview.progress, locale) : t("loadingUsageHistory"))}
       </Text>
     </View>
@@ -116,9 +118,9 @@ export function Composition({ theme, usage, legend, dense = false }: {
   theme: PluginTheme; usage: Usage; dense?: boolean; legend?: readonly [string, string, string, string];
 }) {
   const { t } = useUsageMessages();
-  const colors = legend ? (isDarkSurface(theme)
-    ? ["#38BDF8", "#818CF8", "#FBBF24", "#2DD4BF"]
-    : ["#0284C7", "#4F46E5", "#D97706", "#0D9488"]) : chartColors(theme);
+  // Token kinds use the theme-derived categorical series, distinct from the agent palette.
+  const k = kit(theme);
+  const colors = [k.series(0), k.series(1), k.series(2), k.series(3)];
   const parts: (ShareSegment & { label: string })[] = [
     {
       key: "input",
@@ -153,8 +155,8 @@ export function Composition({ theme, usage, legend, dense = false }: {
       <View style={{ flexDirection: "row", flexWrap: "wrap", rowGap: dense ? 2 : 9, columnGap: 6 }}>
         {parts.map((part, index) => <View key={part.key} style={{ flexBasis: "46%", flexGrow: 1, flexDirection: "row", alignItems: "center", gap: 6 }}>
           <View style={{ width: 8, height: 8, borderRadius: 2, backgroundColor: part.swatch.color }} />
-          <Text style={{ flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: 12 }}>
-            {legend[index]} <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{formatTokens(part.value)}</Text>
+          <Text style={[tabular, { flexShrink: 1, color: k.c.muted, fontSize: 12 }]}>
+            {legend[index]} <Text style={{ color: k.c.fg, fontWeight: "600" }}>{formatTokens(part.value)}</Text>
             {" · " + formatPercent(part.value / total)}
           </Text>
         </View>)}
@@ -162,18 +164,19 @@ export function Composition({ theme, usage, legend, dense = false }: {
     </View>;
   }
   return (
-    <View style={{ gap: 8 }}>
-      <ShareBar theme={theme} segments={parts} height={8} />
+    <View style={{ gap: 6 }}>
+      <ShareBar theme={theme} segments={parts} height={10} />
+      <View style={{ height: 4 }} />
       {parts.map((part) => (
-        <View key={part.key} style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <View key={part.key} style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 26 }}>
           <SwatchDot swatch={part.swatch} />
-          <Text style={{ flex: 1, fontSize: FONT.body, color: theme.colors.foregroundMuted }}>
+          <Text style={{ flex: 1, fontSize: FONT.body, color: k.c.muted }}>
             {part.label}
           </Text>
-          <Text style={[amountStyle, { color: theme.colors.foreground }]}>
+          <Text style={[amountStyle, { color: k.c.fg, fontWeight: "600" }]}>
             {formatTokens(part.value)}
           </Text>
-          <Text style={[amountStyle, { width: 40, color: theme.colors.foregroundMuted }]}>
+          <Text style={[amountStyle, { width: 44, color: k.c.faint }]}>
             {formatPercent(part.value / total)}
           </Text>
         </View>
@@ -208,10 +211,10 @@ export function UsageAmounts({
 }) {
   const amounts = (
     <>
-      <Text style={[amountStyle, { width: columns?.tokens, color: theme.colors.foreground }]}>
+      <Text style={[amountStyle, { width: columns?.tokens, color: kit(theme).c.fg, fontWeight: "500" }]}>
         {formatTokens(usage.totalTokens)}
       </Text>
-      <Text style={[amountStyle, { width: columns?.cost, color: theme.colors.foregroundMuted }]}>
+      <Text style={[amountStyle, { width: columns?.cost, color: kit(theme).c.muted }]}>
         {formatUsageCost(usage)}
       </Text>
     </>
@@ -231,17 +234,17 @@ export function UsageTableHeader({
   trailing?: number;
 }) {
   const { t } = useUsageMessages();
-  const style = { fontSize: FONT.caption, color: theme.colors.foregroundMuted };
+  const style = [font.micro, { color: kit(theme).c.muted }];
   return (
     <View style={{
       flexDirection: "row", alignItems: "center", gap: 10, paddingBottom: 8,
-      borderBottomWidth: 1, borderBottomColor: theme.colors.border,
+      borderBottomWidth: 1, borderBottomColor: kit(theme).c.lineSoft,
     }}>
-      <Text style={[style, { flex: 1 }]}>{label}</Text>
+      <Text style={[...style, { flex: 1 }]}>{label}</Text>
       {columns ? (
         <>
-          <Text style={[style, { textAlign: "right", width: columns.tokens }]}>{t("tokensHeader")}</Text>
-          <Text style={[style, { textAlign: "right", width: columns.cost }]}>{t("costHeader")}</Text>
+          <Text style={[...style, { textAlign: "right", width: columns.tokens }]}>{t("tokensHeader")}</Text>
+          <Text style={[...style, { textAlign: "right", width: columns.cost }]}>{t("costHeader")}</Text>
         </>
       ) : <Text style={style}>{t("tokensCostHeader")}</Text>}
       {trailing ? <View style={{ width: trailing }} /> : null}
@@ -264,7 +267,7 @@ export function ModelRows({
     <View style={style}>
       {models.map((model) => (
         <View key={model.model} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 6 }}>
-          <Text style={{ flex: 1, minWidth: 0, fontSize: FONT.body, color: theme.colors.foregroundMuted }}>
+          <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: FONT.body, color: kit(theme).c.muted }}>
             {model.model}
           </Text>
           <UsageAmounts theme={theme} usage={model.usage} columns={columns} />
@@ -324,16 +327,20 @@ export function AgentList({
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: dense ? 30 : 38, paddingVertical: dense ? 4 : 6 }}>
             <View style={{ flex: 1, minWidth: 0, flexDirection: "row", gap: 7, alignItems: "center" }}>
               <SwatchDot swatch={agentSwatch(theme, order, agent.agent)} />
-              <View style={{ flex: 1, minWidth: 0, gap: dense ? 4 : 2, flexDirection: dense ? "row" : "column", alignItems: dense ? "baseline" : undefined, flexWrap: dense ? "wrap" : undefined }}>
-                <Text style={{ fontSize: FONT.body, color: theme.colors.foreground }}>{name}</Text>
-                <Text style={{ fontSize: FONT.caption, color: theme.colors.foregroundMuted }}>{subLabel}</Text>
+              <View style={{ flex: 1, minWidth: 0, gap: dense ? 4 : 3, flexDirection: dense ? "row" : "column", alignItems: dense ? "baseline" : undefined, flexWrap: dense ? "wrap" : undefined }}>
+                <Text numberOfLines={1} style={{ fontSize: FONT.body, fontWeight: "500", color: kit(theme).c.fg }}>{name}</Text>
+                {!dense ? <View style={{ height: 3, borderRadius: 2, backgroundColor: kit(theme).c.track, overflow: "hidden", maxWidth: 220 }}>
+                  <View style={{ height: 3, borderRadius: 2, width: `${Math.min(1, agent.usage.totalTokens / total) * 100}%`,
+                    backgroundColor: agentSwatch(theme, order, agent.agent).color }} />
+                </View> : null}
+                <Text style={[tabular, { fontSize: FONT.caption, color: isCostPartial(agent.usage) && !dense ? kit(theme).tone("warning").fg : kit(theme).c.muted }]}>{subLabel}</Text>
               </View>
             </View>
             <UsageAmounts theme={theme} usage={agent.usage} columns={columns} />
             {expandable ? (
               <View style={{ width: 14 }}>
                 {canExpand ? (
-                  <Icon name={open ? "ChevronUp" : "ChevronDown"} size={14} color={theme.colors.foregroundMuted} />
+                  <Icon name={open ? "ChevronUp" : "ChevronDown"} size={14} color={kit(theme).c.faint} />
                 ) : null}
               </View>
             ) : null}
@@ -342,7 +349,7 @@ export function AgentList({
         return (
           <View key={agentSeriesKey(agent.agent)} style={{
             borderTopWidth: index > 0 ? 1 : 0,
-            borderTopColor: theme.colors.border,
+            borderTopColor: kit(theme).c.lineSoft,
           }}>
             {canExpand ? (
               <Pressable
@@ -353,7 +360,7 @@ export function AgentList({
                 onPress={() => setExpanded(open ? null : agent.agent)}
                 style={({ hovered, pressed }: HoverState) => ({
                   marginHorizontal: -6, paddingHorizontal: 6, borderRadius: 6,
-                  backgroundColor: hovered || pressed ? theme.colors.surface2 : undefined,
+                  backgroundColor: pressed ? kit(theme).c.press : hovered ? kit(theme).c.hover : undefined,
                 })}
               >
                 {row}
@@ -361,7 +368,7 @@ export function AgentList({
             ) : row}
             {open ? (
               <ModelRows theme={theme} models={agent.models} columns={columns} style={{
-                backgroundColor: theme.colors.surface0, borderRadius: 6,
+                backgroundColor: kit(theme).c.well, borderRadius: 8,
                 paddingLeft: 16, paddingRight: 24, marginBottom: 8,
               }} />
             ) : null}
