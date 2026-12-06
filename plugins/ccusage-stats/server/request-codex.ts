@@ -69,7 +69,7 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
     if (entry.type === "event_msg" && payload.type === "item_completed") {
       const item = object(payload.item);
       if (item.type === "UserMessage") start(at);
-      const began = item.started_at_ms, ended = item.completed_at_ms;
+      const began = payload.started_at_ms ?? item.started_at_ms, ended = payload.completed_at_ms ?? item.completed_at_ms;
       if (["Reasoning", "AgentMessage"].includes(String(item.type)) && typeof began === "number" && began > 0 &&
           (ended === null || typeof ended === "number" && ended >= began && ended > 0) &&
           stepStartMs !== null && began >= stepStartMs - 50 && began <= at + 5000) {

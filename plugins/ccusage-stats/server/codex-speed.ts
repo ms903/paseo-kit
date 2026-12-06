@@ -20,22 +20,29 @@ export async function readCodexRolloutSpeed(sessionId: string, createdAt?: strin
   const signature = `${metadata.size}:${metadata.mtimeMs}:${metadata.ino}`;
   const previous = cache.get(file);
   if (previous?.signature === signature) { cache.delete(file); cache.set(file, previous); return previous.value; }
-  const groups: { id: string; start: number | null; end: number | null; rows: NativeRequest[] }[] = [];
+  const groups: { id: string; start: number | null; end: number | null; rows: NativeRequest[]; ok: number; decided: number }[] = [];
   let current: typeof groups[number] | undefined;
   const assignments = new Map<string, typeof groups[number]>();
   const result = await readCodexRequests(file, 0, new AbortController().signal, (entry, line) => {
     const p = object(entry.payload), at = stamp(entry.timestamp);
     if (entry.type === "event_msg" && p.type === "task_started" || entry.type === "turn_context" && text(p.turn_id) && current?.id !== p.turn_id) {
-      current = { id: text(p.turn_id) ?? `turn:${line}`, start: at, end: null, rows: [] }; groups.push(current);
+      current = { id: text(p.turn_id) ?? `turn:${line}`, start: at, end: null, rows: [], ok: 0, decided: 0 }; groups.push(current);
     }
     if (current) {
       assignments.set(String(line), current);
+      const item = object(p.item);
+      if (entry.type === "event_msg" && p.type === "item_completed" &&
+          ["CommandExecution", "McpToolCall", "DynamicToolCall", "CollabAgentToolCall", "FileChange"].includes(String(item.type)) &&
+          ["completed", "failed", "declined"].includes(String(item.status))) {
+        current.decided++;
+        if (item.status === "completed") current.ok++;
+      }
       if (entry.type === "event_msg" && p.type === "task_complete") { current.end = at; current = undefined; }
       if (entry.type === "event_msg" && ["error", "turn_aborted", "turn_failed"].includes(String(p.type))) current = undefined;
     }
   }, (row, line) => {
     let group = assignments.get(String(line));
-    if (!group) { group = { id: row.id, start: null, end: row.at, rows: [] }; groups.push(group); }
+    if (!group) { group = { id: row.id, start: null, end: row.at, rows: [], ok: 0, decided: 0 }; groups.push(group); }
     group.rows.push(row);
   });
   const valid = new Set(result.rows);
@@ -66,7 +73,7 @@ export async function readCodexRolloutSpeed(sessionId: string, createdAt?: strin
       const toolMs = rows.slice(1).reduce((n, row, i) => n + Math.max(0, row.at - row.durationMs! - rows[i].at), 0);
       values.toolTime = point(toolMs, "provider");
     }
-    values.success = point(1, "requests", rows.length);
+    if (group.decided > 0) values.success = point(group.ok / group.decided, "observed", group.decided, group.decided);
     performances.push({ id: group.id, at, model: rows.at(-1)!.model, values });
   }
   performances.sort((a, b) => b.at - a.at); turns.sort((a, b) => Date.parse(b.measuredAt) - Date.parse(a.measuredAt));

@@ -231,15 +231,13 @@ export function createSessionSpeed({ now = Date.now, store = createUsageStore("U
       const expected = indexedSession(input.provider, input.sessionId);
       if (!expected) return emptySpeed;
       const saved = await savedFor(expected);
-      if (expected.provider === "codex") {
-        const rollout = await readCodexRolloutSpeed(expected.sessionId);
-        saved.turns = mergeSamples(rollout.turns, saved.turns).slice(0, MAX_SAMPLES);
-        if (saved.turns.length) saved.status = "ready";
-      }
+      const rollout = expected.provider === "codex" ? await readCodexRolloutSpeed(expected.sessionId) : undefined;
+      const samples = mergeSamples(rollout?.turns ?? [], saved.turns);
+      const turns = samples.slice(0, MAX_SAMPLES);
       if (currentGeneration !== generation) return emptySpeed;
-      if (saved.status === "ready") {
+      if (turns.length) {
         enrich(paseo, expected);
-        return saved;
+        return { ...saved, turns, status: "ready", hasOlder: saved.hasOlder || samples.length > turns.length };
       }
       snapshot = await matchingAgent(paseo, expected);
     }
@@ -255,7 +253,7 @@ export function createSessionSpeed({ now = Date.now, store = createUsageStore("U
     const rollout = target.provider === "codex" ? await readCodexRolloutSpeed(target.sessionId, snapshot?.createdAt) : undefined;
     const samples = mergeSamples(rollout?.turns ?? [], native.turns, saved ?? []);
     const turns = samples.slice(0, MAX_SAMPLES);
-    if (native.turns.length && JSON.stringify(turns) !== JSON.stringify(saved)) {
+    if ((native.turns.length || rollout?.turns.length) && JSON.stringify(turns) !== JSON.stringify(saved)) {
       void save(sessionKey(target.provider, target.sessionId), turns).catch(() => {});
     }
     return {

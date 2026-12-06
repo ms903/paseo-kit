@@ -9,10 +9,12 @@ import { readCodexRequests } from "../plugins/ccusage-stats/server/request-codex
 import { requestSpeed } from "../plugins/ccusage-stats/shared/request-metrics";
 import { createCodexSessionReader } from "../plugins/ccusage-stats/server/codex-session";
 import { readCodexRolloutSpeed } from "../plugins/ccusage-stats/server/codex-speed";
-import { createSessionSpeed } from "../plugins/ccusage-stats/server/session-speed";
+import { createSessionSpeed, emptySpeed } from "../plugins/ccusage-stats/server/session-speed";
 import { createPerformanceHistory, createSessionDiagnostics } from "../plugins/ccusage-stats/server/performance-history";
 import { createUsageStore } from "../plugins/ccusage-stats/server/usage-store";
 import { createRequestIndex, PARSER_VERSION } from "../plugins/ccusage-stats/server/requests";
+import { sessionSpeedSample } from "../plugins/ccusage-stats/shared/speed";
+import { point } from "../plugins/ccusage-stats/server/performance";
 import { requestFilters } from "../plugins/ccusage-stats/shared/requests";
 
 const id = "10000000-0000-4000-8000-000000000007", base = Date.now() - 60_000;
@@ -20,7 +22,7 @@ const e = (ms: number, type: string, payload: object) => ({ timestamp: new Date(
 const ev = (ms: number, type: string, rest = {}) => e(ms, "event_msg", { type, ...rest });
 const usage = (output = 100) => ({ input_tokens: 1000, cached_input_tokens: 500, output_tokens: output });
 const call = (ms: number, response: string, output = 100) => e(ms, "token_usage_record", { response_id: response, usage: usage(output), thread_token_usage: usage(output) });
-const model = (ms: number, start: number, end: number, type = "AgentMessage") => ev(ms, "item_completed", { item: { type, started_at_ms: base + start, completed_at_ms: base + end } });
+const model = (ms: number, start: number, end: number, type = "AgentMessage") => ev(ms, "item_completed", { started_at_ms: base + start, completed_at_ms: base + end, item: { type } });
 const jsonl = (rows: unknown[]) => rows.map(row => JSON.stringify(row)).join("\n") + "\n";
 const meta = e(0, "session_meta", { id, parent_thread_id: "parent", source: { subagent: { thread_spawn: {} } } });
 async function fixture(t: TestContext, rows: unknown[]) {
@@ -44,6 +46,7 @@ test("multi-step subagents exclude serial and parallel tool waits and late backg
   const { file } = await fixture(t, multi());
   const { rows } = await read(file);
   assert.equal(rows.length, 3);
+  assert.ok(rows.slice(1).every(row => row.ttftMs !== null && row.decodeMs !== null));
   for (const row of rows) {
     assert.equal(row.durationMs, 2000); assert.equal(row.ttftMs, 200); assert.equal(row.decodeMs, 1800);
     assert.equal(row.status, "success"); assert.equal(row.subagent, true);
@@ -98,7 +101,8 @@ test("archived background rollouts fill usage, session speed, diagnostics and 14
   const oldBase = base - 86400000;
   const old = multi().map(row => ({ ...row, timestamp: new Date(Date.parse(row.timestamp) - 86400000).toISOString(),
     payload: { ...row.payload, ...("response_id" in row.payload ? { response_id: "old-" + row.payload.response_id } : {}), ...("turn_id" in row.payload ? { turn_id: "yesterday" } : {}),
-      ...("item" in row.payload ? { item: { ...(row.payload as any).item, started_at_ms: (row.payload as any).item.started_at_ms - 86400000, completed_at_ms: (row.payload as any).item.completed_at_ms - 86400000 } } : {}) } }));
+      ...("started_at_ms" in row.payload ? { started_at_ms: Number(row.payload.started_at_ms) - 86400000 } : {}),
+      ...("completed_at_ms" in row.payload ? { completed_at_ms: Number(row.payload.completed_at_ms) - 86400000 } : {}) } }));
   assert.ok(oldBase > 0); await writeFile(file, jsonl([...old, ...multi()]));
   const reader = createCodexSessionReader(); assert.equal((await reader(id))?.usage.outputTokens, 100);
   const first = await readCodexRolloutSpeed(id); assert.equal(first.turns[0].tokensPerSecond, 50); assert.equal(first.turns[0].ttftMs, 200);
@@ -113,10 +117,59 @@ test("archived background rollouts fill usage, session speed, diagnostics and 14
   t.after(async () => { await speed.stop(); await diagnostics.stop(); });
   const target = { provider: "codex", sessionId: id };
   const result = await speed.read(target, paseo); assert.equal(result.status, "ready"); assert.equal(result.turns[0].tokensPerSecond, 50);
+  const missing = await speed.read({ provider: "codex", sessionId: "10000000-0000-4000-8000-000000000099" }, paseo);
+  assert.equal(missing.status, "unavailable"); assert.deepEqual(missing.turns, []);
+  assert.equal(emptySpeed.status, "unavailable"); assert.deepEqual(emptySpeed.turns, []);
+  // An agent-ID read with no native timeline samples must still persist rollout measurements.
+  const agentDirectory = join(dir, "agent-speed");
+  const agentSpeed = createSessionSpeed({ store: createUsageStore("UTC", agentDirectory) });
+  t.after(() => agentSpeed.stop());
+  assert.equal((await agentSpeed.read({ agentId: "background" }, paseo)).turns[0].tokensPerSecond, 50);
+  let persisted;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    persisted = await createUsageStore("UTC", agentDirectory).fileIndex("turn-speed", sessionSpeedSample.array())
+      .get(JSON.stringify(["codex", id]), "2");
+    if (persisted?.length) break;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.equal(persisted?.[0].tokensPerSecond, 50);
   const panel = await diagnostics.read(paseo, target); assert.equal(panel.turn?.values.first?.value, 200); assert.equal(panel.turn?.values.output?.value, 50);
   assert.equal(panel.baseline.output?.value, 50); assert.equal(spy.mock.callCount(), 0);
   await appendFile(file, jsonl([ev(30000, "task_started", { turn_id: "new" }), model(31900, 30200, 31900), call(32000, "new"), ev(32000, "task_complete")]));
   const changed = await readCodexRolloutSpeed(id); assert.notStrictEqual(changed, first); assert.equal(spy.mock.callCount(), 1);
+});
+
+test("native top-level item timestamps take precedence while nested legacy timestamps remain supported", async t => {
+  const { file } = await fixture(t, [meta, ev(0, "task_started"),
+    ev(1500, "item_completed", { started_at_ms: base + 300, completed_at_ms: base + 1500,
+      item: { type: "AgentMessage", started_at_ms: base + 900, completed_at_ms: base + 1000 } }), call(2000, "top"),
+    e(12000, "response_item", { type: "function_call_output" }),
+    ev(13500, "item_completed", { item: { type: "AgentMessage", started_at_ms: base + 12400, completed_at_ms: base + 13500 } }),
+    call(14000, "nested"), ev(14000, "task_complete")]);
+  const { rows } = await read(file);
+  assert.deepEqual(rows.map(row => [row.ttftMs, row.decodeMs]), [[300, 1700], [400, 1600]]);
+});
+
+test("rollout tool success counts completed, failed and declined tools and omits undecided and conversation-only turns", async t => {
+  const { dir } = await fixture(t, []), home = join(dir, "codex"), archive = join(home, "archived_sessions");
+  const previous = process.env.CODEX_HOME; process.env.CODEX_HOME = home;
+  t.after(() => { if (previous === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previous; });
+  await mkdir(archive, { recursive: true });
+  const tool = (ms: number, type: string, status: string) => ev(ms, "item_completed", { item: { type, status } });
+  await writeFile(join(archive, `rollout-test-${id}.jsonl`), jsonl([meta,
+    ev(0, "task_started", { turn_id: "tools" }),
+    tool(200, "CommandExecution", "completed"), tool(300, "McpToolCall", "failed"), tool(400, "CommandExecution", "declined"),
+    tool(500, "McpToolCall", "completed"), tool(600, "McpToolCall", "in_progress"), tool(700, "AgentMessage", "failed"),
+    model(1500, 800, 1500), call(2000, "tools"), ev(2000, "task_complete"),
+    ev(3000, "task_started", { turn_id: "undecided" }), tool(3500, "CommandExecution", "in_progress"),
+    model(4500, 4000, 4500), call(5000, "undecided"), ev(5000, "task_complete"),
+    ev(6000, "task_started", { turn_id: "conversation" }), model(7500, 6500, 7500), call(8000, "conversation"), ev(8000, "task_complete"),
+  ]));
+  const result = await readCodexRolloutSpeed(id);
+  assert.deepEqual(result.performances.find(turn => turn.id === "tools")?.values.success, point(0.5, "observed", 4, 4));
+  assert.equal(result.performances.find(turn => turn.id === "undecided")?.values.success, undefined);
+  assert.equal(result.performances.find(turn => turn.id === "conversation")?.values.success, undefined);
+  assert.equal(result.turn?.values.success, undefined);
 });
 
 test("parser rev7 invalidates existing SQLite source signatures and restores speed and successful status", async t => {
