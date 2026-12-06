@@ -14,7 +14,8 @@ import { quotaChoiceLabel } from "./quota-windows";
 import { supportsVariant } from "../shared/models";
 import { messages } from "./messages";
 import { AccountHeader, Quotas, RefreshButton, quotaColor, queryKey, selectable, useAccounts, useQuotaPanel, type Entry, type Theme } from "./quotas";
-import { FOOTER, FooterItem, kit, Meter, mix, tabular } from "./ui-kit";
+import { Button, Card, EmptyState, FOOTER, FooterItem, font, IconButton, IconTile, kit, Meter, mix, mono, motion, Notice, PanelHeader, Skeleton, tabular,
+  type PressState, type Tone } from "./ui-kit";
 const loginMessages = {
   "invalid-code": "loginInvalidCode",
   "different-attempt": "loginDifferentAttempt",
@@ -30,18 +31,27 @@ const loginMessages = {
 } as const satisfies Record<LoginProblem["issue"], string>;
 const strategies = { order: "strategyOrder", quota: "strategyQuota", reset: "strategyReset" } as const;
 
-function Action({ text, onPress, theme, disabled = false, primary = false }: {
-  text: string; onPress(): void; theme: Theme; disabled?: boolean; primary?: boolean;
+function Action({ text, onPress, theme, disabled = false, primary = false, danger = false, icon, ghost = false }: {
+  text: string; onPress(): void; theme: Theme; disabled?: boolean; primary?: boolean; danger?: boolean; icon?: string; ghost?: boolean;
 }) {
-  return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress}
-    style={({ pressed }) => ({ minHeight: 38, paddingHorizontal: 12, paddingVertical: 8, justifyContent: "center",
-      borderRadius: 8, borderWidth: primary ? 1 : 0, borderColor: theme.colors.accent,
-      backgroundColor: pressed || primary ? theme.colors.surface2 : theme.colors.surface1, opacity: disabled ? 0.45 : 1 })}>
-    <Text style={{ color: primary ? theme.colors.accent : theme.colors.foreground, fontSize: 13, fontWeight: primary ? "600" : "500" }}>{text}</Text>
-  </Pressable>;
+  return <Button theme={theme} label={text} icon={icon} disabled={disabled} onPress={onPress}
+    variant={primary ? "primary" : danger ? "danger" : ghost ? "ghost" : "secondary"} />;
 }
 
-const actionRow = { flexDirection: "row", flexWrap: "wrap", gap: 6 } as const;
+const actionRow = { flexDirection: "row", flexWrap: "wrap", gap: 8 } as const;
+
+/** Inline step panel used for sign-in, confirmations and editors inside an account card. */
+function Step({ theme, tone, icon, title, children }: { theme: Theme; tone?: Tone; icon?: string; title?: string; children: React.ReactNode }) {
+  const k = kit(theme);
+  const t = tone ? k.tone(tone) : null;
+  return <View style={{ padding: 12, gap: 10, borderRadius: 10, borderWidth: 1, borderColor: t ? t.line : k.c.lineSoft, backgroundColor: t ? t.soft : k.c.well }}>
+    {title ? <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+      {icon ? <Icon name={icon} size={14} color={t ? t.fg : k.c.muted} /> : null}
+      <Text style={[font.small, { flex: 1, fontWeight: "600", color: t ? t.fg : k.c.fg }]}>{title}</Text>
+    </View> : null}
+    {children}
+  </View>;
+}
 
 function isHttpsUrl(raw: string): boolean {
   try {
@@ -146,26 +156,36 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
     }
   };
   const options = state?.entries.filter(selectable).map((entry) => ({ label: entry.label, value: entry.id })) ?? [];
-  const caption = { color: theme.colors.foregroundMuted, fontSize: 13 };
+  const k = kit(theme);
+  const caption = { color: k.c.muted, fontSize: 13, lineHeight: 19 };
   const twoColumns = !layout.compact && width >= 780;
-  return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: layout.compact ? 14 : 24, alignItems: "center" }}>
-    <View style={{ width: "100%", maxWidth: 1000, gap: 14 }}>
-      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: 19, fontWeight: "700", flexShrink: 1 }}>{t("accountsHeading")}</Text>
-        <View style={{ ...actionRow, justifyContent: "flex-end" }}>
+  const readyCount = state?.entries.filter(selectable).length ?? 0;
+  return <ScrollView keyboardShouldPersistTaps="handled" style={{ backgroundColor: k.c.bg }}
+    contentContainerStyle={{ padding: layout.compact ? 12 : 28, alignItems: "center" }}>
+    <View style={{ width: "100%", maxWidth: 1040, gap: 16 }}>
+      <View style={{ flexDirection: layout.compact ? "column" : "row", justifyContent: "space-between", alignItems: layout.compact ? "stretch" : "center", gap: 12 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexShrink: 1 }}>
+          <IconTile theme={theme} icon="UsersRound" tone="accent" size={34} />
+          <View style={{ flexShrink: 1 }}>
+            <Text accessibilityRole="header" style={[font.heading, { color: k.c.fg }]}>{t("accountsHeading")}</Text>
+            {state ? <Text style={[font.caption, tabular, { color: k.c.muted }]}>{readyCount} / {state.entries.length} · {t("ready")}</Text> : null}
+          </View>
+        </View>
+        <View style={{ ...actionRow, justifyContent: layout.compact ? "flex-start" : "flex-end" }}>
           <RefreshButton theme={theme} busy={quotaPanel.checking} onPress={() => quotaPanel.refresh()} />
-          <Action theme={theme} primary text={t("add")} onPress={() => setEdited("new")} />
+          <Action theme={theme} primary icon="Plus" text={t("add")} onPress={() => setEdited("new")} />
         </View>
       </View>
-      {params?.agentId && <SwitchOptions key={params.agentId ?? "global"} host={host} theme={theme} layout={layout} agentId={params.agentId} />}
-      {(data.error ?? quotaPanel.error) && <Text style={caption}>{(data.error ?? quotaPanel.error)?.message}</Text>}
-      {edited === "new" && <SettingsCard>
-        <View style={{ padding: 14 }}>
-          <EditEntry theme={theme} initial={null} busy={mutation.isPending} onCancel={() => setEdited(null)}
-            onSave={(label) => mutation.mutate({ action: "add", label })} />
-        </View>
-      </SettingsCard>}
-      {state && !state.canPrepareLogin && <Text style={caption}>{t("setup")}</Text>}
+      {params?.agentId && <Card theme={theme} padding={0}><SwitchOptions key={params.agentId ?? "global"} host={host} theme={theme} layout={layout} agentId={params.agentId} /></Card>}
+      {(data.error ?? quotaPanel.error) && <Notice theme={theme} tone="danger" body={(data.error ?? quotaPanel.error)?.message} />}
+      {edited === "new" && <Card theme={theme}>
+        <EditEntry theme={theme} initial={null} busy={mutation.isPending} onCancel={() => setEdited(null)}
+          onSave={(label) => mutation.mutate({ action: "add", label })} />
+      </Card>}
+      {state && !state.canPrepareLogin && <Notice theme={theme} tone="warning" icon="Terminal" body={t("setup")} />}
+      {!state && data.isPending && <View style={{ flexDirection: twoColumns ? "row" : "column", gap: 12 }}>
+        {[0, 1].map(i => <Card key={i} theme={theme} style={{ flex: 1 }}><Skeleton theme={theme} width="45%" height={16} /><Skeleton theme={theme} height={64} /></Card>)}
+      </View>}
       <View style={{ flexDirection: twoColumns ? "row" : "column", flexWrap: twoColumns ? "wrap" : "nowrap", gap: 12 }}>
         {state?.entries.map((account, index) => {
           const canSignIn = account.id !== SYSTEM && state.canPrepareLogin;
@@ -191,29 +211,27 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
           const terminal = () => void loginRpc({ accountId: account.id }).then(
             ({ command }) => setCommand({ accountId: account.id, value: command }), (error) => toast.error(String(error)),
           );
+          const isDefault = state.defaultId === account.id;
           return <View key={account.id} style={twoColumns ? { flexBasis: "48%", flexGrow: 1, minWidth: 320 } : { width: "100%" }}>
-            <SettingsCard>
-              <View style={{ padding: 14, gap: 13 }}>
+            <View style={{ borderRadius: 14, borderWidth: 1, overflow: "hidden", backgroundColor: k.c.raised,
+              borderColor: isDefault ? mix(k.c.accent, k.c.raised, 0.55) : k.c.lineSoft }}>
+              {isDefault ? <View style={{ height: 2, backgroundColor: k.c.accent }} /> : null}
+              <View style={{ padding: layout.compact ? 14 : 16, gap: 14 }}>
                 <AccountHeader theme={theme} entry={account} current={state.defaultId === account.id}>
                   <RefreshButton theme={theme} busy={quotaPanel.checkingAccount(account.id)} iconOnly onPress={() => quotaPanel.refresh(account.id)} />
-                  <Pressable accessibilityRole="button" accessibilityLabel={t("manageAccount", { name: account.label })}
-                    accessibilityState={{ expanded: menu === account.id }} onPress={() => setMenu(menu === account.id ? undefined : account.id)}
-                    style={({ pressed }) => ({ minWidth: 36, minHeight: 38, borderRadius: 8, alignItems: "center", justifyContent: "center",
-                      backgroundColor: pressed || menu === account.id ? theme.colors.surface2 : theme.colors.surface1 })}>
-                    <Icon name="Ellipsis" size={20} color={theme.colors.foregroundMuted} />
-                  </Pressable>
+                  <IconButton theme={theme} icon="Ellipsis" label={t("manageAccount", { name: account.label })} variant="outline" size={34}
+                    selected={menu === account.id} onPress={() => setMenu(menu === account.id ? undefined : account.id)} />
                 </AccountHeader>
-                <View style={{ height: 1, backgroundColor: theme.colors.border }} />
                 <Quotas theme={theme} entry={account} checking={quotaPanel.checkingAccount(account.id)} />
                 <View style={actionRow}>
-                  {canSignIn && !selectable(account) && <Action theme={theme} primary text={t("guiLogin")}
+                  {canSignIn && !selectable(account) && <Action theme={theme} primary icon="LogIn" text={t("guiLogin")}
                     disabled={signingIn || !!pendingLogin} onPress={openLogin} />}
-                  <Action theme={theme} text={t("sessions")} onPress={() => {
+                  <Action theme={theme} ghost icon={expanded === account.id ? "ChevronUp" : "MessagesSquare"} text={t("sessions")} onPress={() => {
                     setExpanded(expanded === account.id ? null : account.id);
                     setTransfer(undefined);
                   }} />
                 </View>
-            {pendingLogin?.accountId === account.id && <View style={{ padding: 12, gap: 9, borderRadius: 8, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1 }}>
+            {pendingLogin?.accountId === account.id && <Step theme={theme} tone="accent" icon="LogIn" title={t("guiLogin")}>
                 <View style={actionRow}>
                   <Action theme={theme} text={t("openGoogle")} onPress={() => {
                     if (!isHttpsUrl(pendingLogin.url)) {
@@ -228,7 +246,7 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
                 <TextInput autoCapitalize="none" autoCorrect={false} secureTextEntry value={loginCode} onChangeText={setLoginCode}
                   maxLength={4096} accessibilityLabel={t("loginCode")} placeholder={t("loginCode")} />
                 <View style={actionRow}>
-                  <Action theme={theme} text={t("completeLogin")} disabled={signingIn || !loginCode.trim()} onPress={() => {
+                  <Action theme={theme} primary text={t("completeLogin")} disabled={signingIn || !loginCode.trim()} onPress={() => {
                     const attempt = pendingLogin;
                     const code = loginCode.trim();
                     setSigningIn(true);
@@ -264,32 +282,33 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
                     setLoginCode("");
                   }} />
                 </View>
-            </View>}
-            {command?.accountId === account.id && <View style={{ padding: 12, gap: 9, borderRadius: 8, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1 }}>
+            </Step>}
+            {command?.accountId === account.id && <Step theme={theme} icon="Terminal" title={t("login")}>
                 <Text style={caption}>{t("loginHint")}</Text>
+                <Text selectable numberOfLines={3} style={[mono(), { fontSize: 12, color: k.c.fg, padding: 8, borderRadius: 6, backgroundColor: k.c.raised }]}>{command.value}</Text>
                 <View style={actionRow}>
-                  <Action theme={theme} text={t("copy")} onPress={() => copy(command.value)} />
-                  <Action theme={theme} text={t("cancel")} onPress={() => setCommand(undefined)} />
+                  <Action theme={theme} icon="Copy" text={t("copy")} onPress={() => copy(command.value)} />
+                  <Action theme={theme} ghost text={t("cancel")} onPress={() => setCommand(undefined)} />
                 </View>
-            </View>}
+            </Step>}
                 {edited === account.id && <EditEntry theme={theme} initial={account} busy={mutation.isPending}
                   onCancel={() => setEdited(null)} onSave={(label, note) => mutation.mutate({ action: "rename", accountId: account.id, label, note })} />}
-                {snapshotId === account.id && <View style={{ gap: 6 }}>
+                {snapshotId === account.id && <Step theme={theme} icon="FileJson" title={t("snapshot")}>
                   <Text style={caption}>{t("snapshotHint")}</Text>
                   <TextInput multiline accessibilityLabel={t("snapshot")} value={snapshotText} onChangeText={setSnapshotText} />
                   <View style={actionRow}>
                     <Action theme={theme} text={t("save")} disabled={mutation.isPending} onPress={() => saveQuota(account.id)} />
                     <Action theme={theme} text={t("snapshotCopy")} onPress={() => copy(JSON.stringify(SAMPLE_QUOTA, null, 2))} />
-                    <Action theme={theme} text={t("cancel")} onPress={() => setSnapshotId(null)} />
+                    <Action theme={theme} ghost text={t("cancel")} onPress={() => setSnapshotId(null)} />
                   </View>
-                </View>}
-                {remove === account.id && <View style={{ gap: 6 }}>
+                </Step>}
+                {remove === account.id && <Step theme={theme} tone="danger" icon="Trash2" title={t("remove")}>
                   <Text style={caption}>{t("removeHint")}</Text>
                   <View style={actionRow}>
-                    <Action theme={theme} text={t("remove")} disabled={mutation.isPending} onPress={() => mutation.mutate({ action: "remove", accountId: account.id })} />
-                    <Action theme={theme} text={t("cancel")} onPress={() => setRemove(null)} />
+                    <Action theme={theme} danger icon="Trash2" text={t("remove")} disabled={mutation.isPending} onPress={() => mutation.mutate({ action: "remove", accountId: account.id })} />
+                    <Action theme={theme} ghost text={t("cancel")} onPress={() => setRemove(null)} />
                   </View>
-                </View>}
+                </Step>}
                 {menu === account.id && <SettingsCard>
                   <SettingsAction label={t("name")} actionLabel={t("edit")} onPress={() => setEdited(account.id)} />
                   {canSignIn && selectable(account) && <SettingsAction label={t("ready")} actionLabel={t("signInAgain")}
@@ -322,25 +341,25 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
                       mutation.mutate({ action: "move", accountId: account.id, by: -1 })} />
                     <Action theme={theme} text={t("moveDown")} disabled={index === state.entries.length - 1} onPress={() =>
                       mutation.mutate({ action: "move", accountId: account.id, by: 1 })} />
-                    {account.id !== SYSTEM && <Action theme={theme} text={t("remove")} onPress={() => setRemove(account.id)} />}
+                    {account.id !== SYSTEM && <Action theme={theme} danger text={t("remove")} onPress={() => setRemove(account.id)} />}
                   </View>
                 </SettingsCard>}
-                {confirmSignOut === account.id && <View style={{ gap: 7 }}>
+                {confirmSignOut === account.id && <Step theme={theme} tone="warning" icon="LogOut" title={t("signOut")}>
                   <Text style={caption}>{t("signOutHint")}</Text>
                   <View style={actionRow}>
-                    <Action theme={theme} text={t("signOut")} disabled={signingIn} onPress={() => {
+                    <Action theme={theme} danger text={t("signOut")} disabled={signingIn} onPress={() => {
                       setSigningIn(true);
                       void endLogin({ accountId: account.id }).then((value) => {
                         query.setQueryData(queryKey(host.id), value);
                         setConfirmSignOut(undefined);
                       }, (error) => toast.error(String(error))).finally(() => setSigningIn(false));
                     }} />
-                    <Action theme={theme} text={t("cancel")} disabled={signingIn} onPress={() => setConfirmSignOut(undefined)} />
+                    <Action theme={theme} ghost text={t("cancel")} disabled={signingIn} onPress={() => setConfirmSignOut(undefined)} />
                   </View>
-                </View>}
-                {files?.accountId === account.id && <View style={{ gap: 7 }}>
+                </Step>}
+                {files?.accountId === account.id && <Step theme={theme} icon="FolderArchive" title={t("savedFiles")}>
                   <Text style={caption}>{files.items.length ? t("savedFileCount", { count: files.items.length }) : t("nothingToRecover")}</Text>
-                  {files.items.slice(0, 12).map((path) => <Text key={path} numberOfLines={2} style={caption}>{path}</Text>)}
+                  {files.items.slice(0, 12).map((path) => <Text key={path} numberOfLines={2} style={[mono(), { fontSize: 11, color: k.c.muted }]}>{path}</Text>)}
                   <View style={actionRow}>
                     {!!files.items.length && <Action theme={theme} text={t("recover")} disabled={recoverFrom !== undefined} onPress={() => {
                       setRecoverFrom(account.id);
@@ -348,13 +367,23 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
                         if (folder) copy(folder);
                       }, (error) => toast.error(String(error))).finally(() => setRecoverFrom(undefined));
                     }} />}
-                    <Action theme={theme} text={t("close")} onPress={() => setFiles(undefined)} />
+                    <Action theme={theme} ghost text={t("close")} onPress={() => setFiles(undefined)} />
                   </View>
-                </View>}
-                {expanded === account.id && <View style={{ gap: 6 }}>
-                  {sessions.data?.entries.map((session) => <Action theme={theme} key={session.id} text={session.title || session.id}
-                    onPress={() => navigation?.openAgent({ agentId: session.id, serverId: host.id })} />)}
-                  {sessions.data?.entries.length === 0 && <Text style={caption}>{t("noSessions")}</Text>}
+                </Step>}
+                {expanded === account.id && <View style={{ gap: 8 }}>
+                  {!!sessions.data?.entries.length && <View style={{ borderRadius: 10, borderWidth: 1, borderColor: k.c.lineSoft, overflow: "hidden" }}>
+                    {sessions.data.entries.map((session, i) => <Pressable key={session.id} accessibilityRole="button"
+                      onPress={() => navigation?.openAgent({ agentId: session.id, serverId: host.id })}
+                      style={({ pressed, hovered }: PressState) => [{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: layout.compact ? 46 : 40,
+                        paddingHorizontal: 12, borderTopWidth: i ? 1 : 0, borderColor: k.c.lineSoft,
+                        backgroundColor: pressed ? k.c.press : hovered ? k.c.hover : k.c.well }, motion()]}>
+                      <Icon name="MessagesSquare" size={14} color={k.c.muted} />
+                      <Text numberOfLines={1} style={[font.small, { flex: 1, color: k.c.fg }]}>{session.title || session.id}</Text>
+                      <Icon name="ArrowUpRight" size={14} color={k.c.faint} />
+                    </Pressable>)}
+                  </View>}
+                  {sessions.isPending && <Skeleton theme={theme} height={40} />}
+                  {sessions.data?.entries.length === 0 && <EmptyState theme={theme} compact icon="MessagesSquare" title={t("noSessions")} />}
                   {!!sessions.data?.entries.length && <SettingsCard>
                     <SettingsSelect label={t("moveSessions")} value={transfer ?? ""} options={[
                       { label: t("choose"), value: "" }, ...options.filter((option) => option.value !== account.id),
@@ -368,10 +397,10 @@ function HostAccounts({ theme, host, layout, navigation, params }: AccountsProps
                         ).finally(() => void sessions.refetch())} />)}
                     </View>}
                   </SettingsCard>}
-                  {sessions.error && <Text style={caption}>{sessions.error.message}</Text>}
+                  {sessions.error && <Notice theme={theme} tone="danger" body={sessions.error.message} />}
                 </View>}
               </View>
-            </SettingsCard>
+            </View>
           </View>;
         })}
       </View>
@@ -399,7 +428,7 @@ function HostAccountsSettings({ theme, host }: PluginSurfaceProps) {
   });
 
   if (data.isPending && settings.status === "loading") {
-    return <Text style={{ color: theme.colors.foregroundMuted }}>{t("loading")}</Text>;
+    return <View style={{ gap: 8, padding: 12 }}><Skeleton theme={theme} width="40%" /><Skeleton theme={theme} height={44} /></View>;
   }
 
   const state = data.data;
@@ -536,23 +565,32 @@ export function SwitchOptions({ host, theme, agentId }: PluginHostProps & { agen
   const choice = target ?? next?.id ?? active?.id ?? SYSTEM;
   const selected = lookup(choice);
   const compatible = !current.data?.model || !selected?.models || supportsVariant(selected.models, current.data.model);
-  return <View style={{ gap: 8, padding: 10 }}>
-    <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{t("active")} · {active?.label ?? "…"}</Text>
-    {next && <Text style={{ color: theme.colors.foregroundMuted }}>{t("next")} · {next.label}</Text>}
-    {current.error && <Text style={{ color: theme.colors.statusDanger }}>{current.error.message}</Text>}
+  const k = kit(theme);
+  return <View style={{ gap: 12, padding: 12, minWidth: 280 }}>
+    <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+      <View style={{ flex: 1, minWidth: 120, padding: 10, borderRadius: 10, backgroundColor: k.tone("accent").soft, borderWidth: 1, borderColor: k.tone("accent").line, gap: 2 }}>
+        <Text style={[font.micro, { color: k.tone("accent").fg }]}>{t("active")}</Text>
+        <Text numberOfLines={1} style={[font.label, { color: k.c.fg }]}>{active?.label ?? "…"}</Text>
+      </View>
+      {next && <View style={{ flex: 1, minWidth: 120, padding: 10, borderRadius: 10, backgroundColor: k.c.well, borderWidth: 1, borderColor: k.c.lineSoft, gap: 2 }}>
+        <Text style={[font.micro, { color: k.c.muted }]}>{t("next")}</Text>
+        <Text numberOfLines={1} style={[font.label, { color: k.c.fg }]}>{next.label}</Text>
+      </View>}
+    </View>
+    {current.error && <Notice theme={theme} tone="danger" body={current.error.message} />}
     <SettingsCard>
       <SettingsSelect label={t("choose")} value={choice} disabled={update.isPending} options={accounts.data?.entries.filter(selectable).map((entry) => ({
         label: [entry.label, quotaChoiceLabel(entry.quota?.windows ?? [], current.data?.model, locale)].filter(Boolean).join(" · "), value: entry.id,
       })) ?? []} onValueChange={setTarget} />
     </SettingsCard>
-    {!compatible && <Text style={{ color: theme.colors.statusWarning }}>{t("incompatibleModel")}</Text>}
+    {!compatible && <Notice theme={theme} tone="warning" body={t("incompatibleModel")} />}
     <Quotas theme={theme} entry={selected} model={current.data?.model} />
     <View style={actionRow}>
-      <Action text={t("queue")} theme={theme} disabled={update.isPending || choice === active?.id || !compatible}
-        onPress={() => update.mutate({ next: choice, when: "on-open" })} />
-      <Action text={t("now")} theme={theme} disabled={update.isPending || choice === active?.id || !compatible || current.data?.busy}
+      <Action text={t("now")} theme={theme} primary icon="ArrowRightLeft" disabled={update.isPending || choice === active?.id || !compatible || current.data?.busy}
         onPress={() => update.mutate({ next: choice, when: "now" })} />
-      {next && <Action text={t("clear")} theme={theme} disabled={update.isPending} onPress={() => update.mutate({ next: null, when: "on-open" })} />}
+      <Action text={t("queue")} theme={theme} icon="Clock" disabled={update.isPending || choice === active?.id || !compatible}
+        onPress={() => update.mutate({ next: choice, when: "on-open" })} />
+      {next && <Action text={t("clear")} theme={theme} ghost disabled={update.isPending} onPress={() => update.mutate({ next: null, when: "on-open" })} />}
     </View>
   </View>;
 }
@@ -568,18 +606,16 @@ function QuotaPopover({ theme, host, close, openScreen }: PluginPopoverProps) {
   const query = useQueryClient();
   const toast = useToast();
   const panel = useQuotaPanel(host.id, state?.entries);
-  return <ScrollView contentContainerStyle={{ padding: 14, gap: 11 }}>
-    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-      <Text style={{ color: theme.colors.foreground, fontSize: 17, fontWeight: "700", flexShrink: 1 }}>{t("quotaTitle")}</Text>
-      <RefreshButton theme={theme} busy={panel.checking} onPress={() => panel.refresh()} />
-    </View>
-    {panel.error && <Text style={{ color: theme.colors.statusWarning }}>{panel.error.message}</Text>}
-    {state?.entries.map((account) => <SettingsCard key={account.id}>
-      <View style={{ padding: 12, gap: 11 }}>
-        <AccountHeader entry={account} theme={theme} current={state.defaultId === account.id} />
-        <Quotas entry={account} theme={theme} checking={panel.checkingAccount(account.id)} />
-      </View>
-    </SettingsCard>)}
+  return <ScrollView contentContainerStyle={{ padding: 12, gap: 12, minWidth: 320 }}>
+    <PanelHeader theme={theme} icon="Gauge" title={t("quotaTitle")}
+      trailing={<RefreshButton theme={theme} iconOnly busy={panel.checking} onPress={() => panel.refresh()} />} />
+    {panel.error && <Notice theme={theme} tone="warning" body={panel.error.message} />}
+    {!state && <Card theme={theme}><Skeleton theme={theme} width="50%" height={14} /><Skeleton theme={theme} height={48} /></Card>}
+    {state?.entries.map((account) => <Card key={account.id} theme={theme} padding={12} style={{ gap: 12,
+      borderColor: state.defaultId === account.id ? mix(kit(theme).c.accent, kit(theme).c.raised, 0.55) : kit(theme).c.lineSoft }}>
+      <AccountHeader entry={account} theme={theme} current={state.defaultId === account.id} />
+      <Quotas entry={account} theme={theme} checking={panel.checkingAccount(account.id)} />
+    </Card>)}
     {state && <SettingsCard>
       <SettingsSelect label={t("default")} value={state.defaultId} options={[
         { value: "auto", label: t("auto") }, ...state.entries.filter(selectable).map(({ id, label }) => ({ label, value: id })),

@@ -7,16 +7,32 @@ import { Icon } from "@getpaseo/plugin/client/ui";
 import type { z } from "zod";
 import { compactTool, tasks, toolCard, toolKind, type Step } from "../shared/tools";
 import { messages } from "./messages";
+import { EmptyState, font, kit, Meter, Notice, Skeleton, tabular } from "./ui-kit";
 import { routingNote, routingNoteKind } from "../shared/routing";
 
 type Theme = PluginHostProps["theme"];
 
 function StepList({ entries, theme }: { entries: Step[]; theme: Theme }) {
-  return <View style={{ gap: 6 }}>{entries.map((entry, index) => <View key={index} style={{ flexDirection: "row", gap: 8 }}>
-    <Icon name={entry.status === "done" ? "CheckCircle2" : entry.status === "failed" ? "CircleAlert" : "Circle"}
-      size={15} color={entry.status === "done" ? theme.colors.statusSuccess : theme.colors.foregroundMuted} />
-    <Text style={{ flex: 1, color: theme.colors.foreground }}>{entry.title}</Text>
-  </View>)}</View>;
+  const k = kit(theme);
+  const done = entries.filter(entry => entry.status === "done").length;
+  return <View style={{ gap: 8 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+      <Meter theme={theme} value={entries.length ? done / entries.length : 0} tone="success" height={4} style={{ flex: 1 }} />
+      <Text style={[font.caption, tabular, { color: k.c.muted }]}>{done}/{entries.length}</Text>
+    </View>
+    {entries.map((entry, index) => {
+      const active = entry.status === "in_progress";
+      const finished = entry.status === "done" || entry.status === "skipped";
+      return <View key={index} style={{ flexDirection: "row", alignItems: "flex-start", gap: 9, paddingVertical: 2 }}>
+        <View style={{ paddingTop: 1 }}>
+          <Icon name={entry.status === "done" ? "CircleCheck" : entry.status === "skipped" ? "CircleMinus" : entry.status === "failed" ? "CircleX" : active ? "CircleDot" : "Circle"}
+            size={15} color={entry.status === "done" ? theme.colors.statusSuccess : entry.status === "failed" ? theme.colors.statusDanger : active ? k.c.accent : k.c.faint} />
+        </View>
+        <Text style={[font.body, { flex: 1, color: finished ? k.c.muted : k.c.fg, fontWeight: active ? "600" : "400",
+          textDecorationLine: entry.status === "done" ? "line-through" : "none" }]}>{entry.title}</Text>
+      </View>;
+    })}
+  </View>;
 }
 
 function ToolCard({ theme, item }: PluginTimelineItemProps<z.infer<typeof toolCard>>) {
@@ -50,10 +66,11 @@ function TaskSnapshot({ theme, agentId, host, report }: PluginHostProps & { agen
   useEffect(() => {
     if (entries) report(entries.filter(({ status }) => status === "done").length, entries.length);
   }, [entries, report]);
-  if (result.data?.steps.length) return <StepList entries={result.data.steps} theme={theme} />;
-  return <Text style={{ color: theme.colors.foregroundMuted, padding: 8 }}>
-    {result.error?.message ?? (result.isPending ? t("loading") : t("noTasks"))}
-  </Text>;
+  if (result.data?.steps.length) return <View style={{ padding: 12, minWidth: 260 }}><StepList entries={result.data.steps} theme={theme} /></View>;
+  if (result.error) return <View style={{ padding: 10 }}><Notice theme={theme} tone="danger" body={result.error.message} /></View>;
+  return result.isPending
+    ? <View style={{ padding: 12, gap: 8, minWidth: 240 }}><Skeleton theme={theme} height={4} round /><Skeleton theme={theme} width="80%" /><Skeleton theme={theme} width="60%" /></View>
+    : <EmptyState theme={theme} compact icon="ListChecks" title={t("noTasks")} />;
 }
 
 export function contributeTools(client: PluginClientContext) {

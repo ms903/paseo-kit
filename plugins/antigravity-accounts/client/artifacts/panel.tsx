@@ -6,6 +6,7 @@ import { useState } from "react";
 import { ActivityIndicator, Image, Pressable, ScrollView, Text, TextInput, View, type PressableStateCallbackType } from "react-native";
 import { listArtifacts, readArtifact, type Artifact } from "../../shared/artifacts";
 import { messages } from "./messages";
+import { Badge, Button, EmptyState, font, IconButton, kit, mono, Notice, Skeleton } from "../ui-kit";
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
 const fileIcons = { text: "FileText", image: "Image", file: "File" };
@@ -27,18 +28,7 @@ function Action({ theme, label, icon, onPress, disabled }: {
   onPress(): void;
   disabled?: boolean;
 }) {
-  const { colors } = theme;
-  return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
-      style={({ hovered, pressed }: HoverState) => ({
-        minHeight: 38, flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: 6,
-        paddingHorizontal: 9, borderWidth: 1, borderColor: colors.border, borderRadius: 7,
-        backgroundColor: hovered || pressed ? colors.surface2 : colors.surface1, opacity: disabled ? 0.5 : 1,
-      })}>
-      <Icon name={icon} size={15} color={colors.foregroundMuted} />
-      <Text style={{ fontSize: 12, color: colors.foreground }}>{label}</Text>
-    </Pressable>
-  );
+  return <Button theme={theme} size="sm" icon={icon} label={label} disabled={disabled} onPress={onPress} />;
 }
 
 function Preview({ theme, hostId, scope, item, rootConversationId }: {
@@ -63,7 +53,8 @@ function Preview({ theme, hostId, scope, item, rootConversationId }: {
     gcTime: 0,
   });
   const data = result.isError ? undefined : result.data;
-  const caption = { fontSize: 12, color: colors.foregroundMuted };
+  const k = kit(theme);
+  const slash = item.path.lastIndexOf("/");
   const copy = async (value: string, message: string) => {
     try {
       await copyText(value);
@@ -84,13 +75,24 @@ function Preview({ theme, hostId, scope, item, rootConversationId }: {
     }
   };
   return (
-    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 14, gap: 10 }}>
-      <Text accessibilityRole="header" selectable style={{ fontSize: 16, fontWeight: "600", color: colors.foreground }}>
-        {item.path}
-      </Text>
-      <Text style={caption}>{bytesLabel(item.bytes)}</Text>
-      {result.isPending ? <ActivityIndicator color={colors.accent} /> : null}
-      {result.isError ? <Text style={caption}>{t("previewError")}</Text> : null}
+    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, gap: 12 }}>
+      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
+        <View style={{ width: 34, height: 34, borderRadius: 10, alignItems: "center", justifyContent: "center",
+          backgroundColor: k.tone("accent").soft, borderWidth: 1, borderColor: k.tone("accent").line }}>
+          <Icon name={fileIcons[item.kind]} size={16} color={k.tone("accent").fg} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+          <Text accessibilityRole="header" selectable numberOfLines={2} style={[font.title, { color: k.c.fg }]}>
+            {item.path.slice(slash + 1)}
+          </Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            {slash > 0 ? <Text selectable numberOfLines={1} style={[mono(), { fontSize: 11, color: k.c.muted, flexShrink: 1 }]}>{item.path.slice(0, slash)}</Text> : null}
+            <Badge theme={theme} size="xs" label={bytesLabel(item.bytes)} />
+          </View>
+        </View>
+      </View>
+      {result.isPending ? <View style={{ gap: 8 }}><Skeleton theme={theme} width="60%" /><Skeleton theme={theme} height={160} /></View> : null}
+      {result.isError ? <Notice theme={theme} tone="danger" body={t("previewError")} /> : null}
       {data ? (
         <>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
@@ -101,18 +103,18 @@ function Preview({ theme, hostId, scope, item, rootConversationId }: {
           </View>
           {data.kind === "image" ? (
             <Image accessibilityLabel={item.path} source={{ uri: data.dataUri }} resizeMode="contain"
-              style={{ height: 340, width: "100%", backgroundColor: colors.surface1, borderRadius: 8 }} />
+              style={{ height: 360, width: "100%", backgroundColor: k.c.well, borderRadius: 12, borderWidth: 1, borderColor: k.c.lineSoft }} />
           ) : null}
           {data.kind === "text" ? (
             <>
-              {data.truncated ? <Text style={caption}>{t("previewLimit")}</Text> : null}
+              {data.truncated ? <Notice theme={theme} tone="warning" body={t("previewLimit")} /> : null}
               {/\.(md|markdown)$/i.test(item.path) ? <Markdown>{data.text}</Markdown> :
-                <Text selectable style={{ padding: 10, backgroundColor: colors.surface1, color: colors.foreground,
-                  borderRadius: 8, fontSize: 13, lineHeight: 20 }}>{data.text}</Text>}
+                <Text selectable style={[mono(), { padding: 12, backgroundColor: k.c.well, color: k.c.fg, borderWidth: 1, borderColor: k.c.lineSoft,
+                  borderRadius: 10, fontSize: 12, lineHeight: 19 }]}>{data.text}</Text>}
             </>
           ) : null}
-          {data.kind === "tooLarge" ? <Text style={caption}>{t("imageLimit")}</Text> : null}
-          {data.kind === "file" ? <Text style={caption}>{t("otherFile")}</Text> : null}
+          {data.kind === "tooLarge" ? <Notice theme={theme} icon="ImageOff" body={t("imageLimit")} /> : null}
+          {data.kind === "file" ? <Notice theme={theme} icon="File" body={t("otherFile")} /> : null}
         </>
       ) : null}
     </ScrollView>
@@ -148,24 +150,21 @@ function Panel({ theme, host, workspaceId, params }: PluginAgentPanelProps) {
     (item.path + " " + ownerLabel(item)).toLowerCase().includes(match));
   const item = visible.find((item) => artifactKey(item) === selected);
   const split = width >= 680;
-  const caption = { fontSize: 12, color: colors.foregroundMuted };
+  const k = kit(theme);
+  const caption = { fontSize: 12, color: k.c.muted };
   const message = query.isError ? "listError" : data && data.status !== "ready" ? data.status
     : items.length === 0 ? "empty" : visible.length === 0 ? "noMatch" : null;
   return (
     <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={{ flex: 1, flexDirection: split ? "row" : "column", backgroundColor: colors.surface0 }}>
       {split || !item ? (
         <View style={{ flex: split ? undefined : 1, width: split ? 285 : undefined, minHeight: 0,
-          borderRightWidth: split ? 1 : 0, borderColor: colors.border }}>
-          <View style={{ padding: 12, gap: 8 }}>
+          borderRightWidth: split ? 1 : 0, borderColor: kit(theme).c.lineSoft }}>
+          <View style={{ padding: 12, gap: 10 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <Text accessibilityRole="header" style={{ flex: 1, fontSize: 16, fontWeight: "600", color: colors.foreground }}>{t("back")}</Text>
-              <Pressable accessibilityRole="button" accessibilityLabel={t("refresh")} accessibilityState={{ disabled: query.isFetching }}
-                disabled={query.isFetching} onPress={() => void query.refetch()} style={({ pressed }) => ({
-                  width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: 8,
-                  backgroundColor: pressed ? colors.surface2 : "transparent",
-                })}>
-                <Icon name="RefreshCw" size={16} color={query.isFetching ? colors.foregroundMuted : colors.accent} />
-              </Pressable>
+              <Text accessibilityRole="header" style={[font.title, { color: k.c.fg }]}>{t("back")}</Text>
+              {items.length ? <Badge theme={theme} size="xs" label={visible.length === items.length ? String(items.length) : `${visible.length} / ${items.length}`} /> : null}
+              <View style={{ flex: 1 }} />
+              <IconButton theme={theme} icon="RefreshCw" label={t("refresh")} busy={query.isFetching} onPress={() => void query.refetch()} size={36} />
             </View>
             {owners.size > 1 ? (
               <View style={{ alignSelf: "flex-start", maxWidth: "100%" }}>
@@ -185,17 +184,18 @@ function Panel({ theme, host, workspaceId, params }: PluginAgentPanelProps) {
               </View>
             ) : null}
             {items.length > 1 ? (
-              <TextInput accessibilityLabel={t("search")} placeholder={t("search")} placeholderTextColor={colors.foregroundMuted}
-                value={search} onChangeText={setSearch} autoCapitalize="none" autoCorrect={false} maxLength={160}
-                style={{ minHeight: 38, borderWidth: 1, borderColor: colors.border, borderRadius: 7, paddingHorizontal: 9,
-                  fontSize: 16, color: colors.foreground }} />
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderColor: k.c.lineSoft, borderRadius: 8,
+                backgroundColor: k.c.well, paddingHorizontal: 10 }}>
+                <Icon name="Search" size={14} color={k.c.muted} />
+                <TextInput accessibilityLabel={t("search")} placeholder={t("search")} placeholderTextColor={k.c.faint}
+                  value={search} onChangeText={setSearch} autoCapitalize="none" autoCorrect={false} maxLength={160}
+                  style={{ flex: 1, minWidth: 0, minHeight: 36, fontSize: 14, color: k.c.fg }} />
+              </View>
             ) : null}
-            {ready?.limited ? <Text style={caption}>{t("limited")}</Text> : null}
-            {query.isPending ? <ActivityIndicator color={colors.accent} /> : null}
-            {!query.isPending && message ? <View style={{ alignItems: "center", paddingHorizontal: 10, paddingVertical: 25, gap: 8 }}>
-              <Icon name={message === "noMatch" ? "Search" : "Files"} size={22} color={colors.foregroundMuted} />
-              <Text style={[caption, { textAlign: "center" }]}>{t(message)}</Text>
-            </View> : null}
+            {ready?.limited ? <Notice theme={theme} tone="warning" body={t("limited")} /> : null}
+            {query.isPending ? <View style={{ gap: 6 }}>{[0, 1, 2].map(i => <Skeleton key={i} theme={theme} height={44} />)}</View> : null}
+            {!query.isPending && message ? <EmptyState theme={theme} compact icon={message === "noMatch" ? "SearchX" : message === "listError" ? "CircleAlert" : "Files"}
+              title={t(message)} /> : null}
           </View>
           <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 8, paddingBottom: 12, gap: 2 }}>
             {visible.map((artifact) => {
@@ -209,13 +209,16 @@ function Panel({ theme, host, workspaceId, params }: PluginAgentPanelProps) {
                 <Pressable key={key} accessibilityRole="button" accessibilityLabel={`${artifact.path}, ${ownerName}`}
                   accessibilityState={{ selected: active }} onPress={() => select(key)}
                   style={({ hovered, pressed }: HoverState) => ({
-                    paddingHorizontal: 12, paddingVertical: 8, minHeight: 52, flexDirection: "row", gap: 10, alignItems: "center", borderRadius: 7,
-                    backgroundColor: active || hovered || pressed ? colors.surface2 : undefined,
+                    paddingHorizontal: 10, paddingVertical: 8, minHeight: 52, flexDirection: "row", gap: 10, alignItems: "center", borderRadius: 8,
+                    backgroundColor: active ? k.c.overlay : pressed ? k.c.press : hovered ? k.c.hover : undefined,
                   })}>
-                  {active && <View style={{ position: "absolute", left: 0, width: 3, height: 24, borderRadius: 2, backgroundColor: colors.accent }} />}
-                  <Icon name={fileIcons[artifact.kind]} size={17} color={active ? colors.accent : colors.foregroundMuted} />
+                  {active && <View style={{ position: "absolute", left: 0, width: 2, height: 24, borderRadius: 1, backgroundColor: k.c.accent }} />}
+                  <View style={{ width: 30, height: 30, borderRadius: 8, alignItems: "center", justifyContent: "center",
+                    backgroundColor: active ? k.tone("accent").soft : k.c.well, borderWidth: 1, borderColor: active ? k.tone("accent").line : k.c.lineSoft }}>
+                    <Icon name={fileIcons[artifact.kind]} size={15} color={active ? k.tone("accent").fg : k.c.muted} />
+                  </View>
                   <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                    <Text numberOfLines={2} style={{ fontSize: 14, fontWeight: active ? "600" : "500", color: colors.foreground }}>{name}</Text>
+                    <Text numberOfLines={2} style={{ fontSize: 13, fontWeight: active ? "600" : "500", color: k.c.fg }}>{name}</Text>
                     <Text numberOfLines={1} style={caption}>{[folder, ownerName].filter(Boolean).join(" · ")}</Text>
                   </View>
                   <Text style={[caption, { fontVariant: ["tabular-nums"] }]}>{bytesLabel(artifact.bytes)}</Text>
@@ -234,7 +237,7 @@ function Panel({ theme, host, workspaceId, params }: PluginAgentPanelProps) {
         </View>
       ) : split ? (
         <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-          <Text style={caption}>{t("select")}</Text>
+          <EmptyState theme={theme} icon="MousePointerClick" title={t("select")} />
         </View>
       ) : null}
     </View>

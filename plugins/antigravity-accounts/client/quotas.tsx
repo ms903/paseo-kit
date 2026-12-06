@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRpc, useTranslation, type PluginHostProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
@@ -7,6 +7,7 @@ import type { RpcOutput } from "@getpaseo/plugin";
 import { list, refreshQuotas, SYSTEM, type QuotaIssue } from "../shared/accounts";
 import { messages } from "./messages";
 import { groupQuotaWindows } from "./quota-windows";
+import { Badge, Button, font, IconButton, kit, Meter, Notice, Skeleton, tabular } from "./ui-kit";
 
 export type Entry = RpcOutput<typeof list>["entries"][number];
 export type Theme = PluginHostProps["theme"];
@@ -83,23 +84,29 @@ export function AccountHeader({ entry, theme, current, children }: {
   entry: Entry; theme: Theme; current?: boolean; children?: React.ReactNode;
 }) {
   const { t } = useTranslation(messages);
+  const k = kit(theme);
   const signedIn = selectable(entry);
   const status = entry.quotaIssue === "sign-in" ? t("sign-in") :
     entry.id === SYSTEM ? t("system") : t(entry.availability);
-  return <View style={{ flexDirection: "row", alignItems: "center", gap: 11 }}>
-    <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: theme.colors.surface2,
-      alignItems: "center", justifyContent: "center" }}>
-      <Icon name={entry.id === SYSTEM ? "Monitor" : "UserRound"} size={19} color={theme.colors.accent} />
+  const initial = entry.id === SYSTEM ? null : (entry.label.trim()[0] ?? "?").toUpperCase();
+  return <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+    <View style={{ width: 40, height: 40, borderRadius: 12, alignItems: "center", justifyContent: "center",
+      backgroundColor: current ? k.tone("accent").soft : k.c.well, borderWidth: 1, borderColor: current ? k.tone("accent").line : k.c.lineSoft }}>
+      {initial ? <Text style={{ color: current ? k.tone("accent").fg : k.c.fg, fontSize: 16, fontWeight: "700" }}>{initial}</Text>
+        : <Icon name="Monitor" size={18} color={current ? k.tone("accent").fg : k.c.muted} />}
+      <View style={{ position: "absolute", right: -2, bottom: -2, width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: k.c.raised,
+        backgroundColor: signedIn ? theme.colors.statusSuccess : entry.quotaIssue === "sign-in" ? theme.colors.statusWarning : k.c.faint }} />
     </View>
     <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-      <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: 17, fontWeight: "700" }}>{entry.label}</Text>
-      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 5 }}>
-        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: signedIn ? theme.colors.statusSuccess : theme.colors.foregroundMuted }} />
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, flexShrink: 1 }}>
-          {[status, entry.quota?.plan, current && t("defaultBadge")].filter(Boolean).join(" · ")}
-        </Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+        <Text numberOfLines={1} style={[font.title, { color: k.c.fg, flexShrink: 1 }]}>{entry.label}</Text>
+        {current ? <Badge theme={theme} size="xs" variant="solid" tone="accent" icon="Star" label={t("defaultBadge")} /> : null}
       </View>
-      {!!entry.note && <Text numberOfLines={2} style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{entry.note}</Text>}
+      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 5 }}>
+        <Badge theme={theme} size="xs" dot tone={signedIn ? "success" : entry.quotaIssue === "sign-in" ? "warning" : "neutral"} label={status} />
+        {entry.quota?.plan ? <Badge theme={theme} size="xs" variant="outline" label={entry.quota.plan} /> : null}
+      </View>
+      {!!entry.note && <Text numberOfLines={2} style={[font.small, { color: k.c.muted }]}>{entry.note}</Text>}
     </View>
     {children}
   </View>;
@@ -109,53 +116,54 @@ export function Quotas({ entry, theme, checking = false, model }: {
   entry?: Entry; theme: Theme; checking?: boolean; model?: string | null;
 }) {
   const { t, locale } = useTranslation(messages);
+  const k = kit(theme);
   const value = entry?.quota;
   const problem = entry?.quotaIssue && t(problems[entry.quotaIssue]);
-  const muted = { color: theme.colors.foregroundMuted, fontSize: 12 } as const;
-  if (!value) return <Text accessibilityLiveRegion="polite" style={muted}>
-    {checking ? t("checkingQuota") : problem ?? t("noQuota")}
-  </Text>;
+  const muted = { color: k.c.muted, fontSize: 12 } as const;
+  if (!value) return checking
+    ? <View style={{ gap: 8 }}><Skeleton theme={theme} width="35%" height={10} /><Skeleton theme={theme} height={6} round /><Skeleton theme={theme} height={6} round /></View>
+    : <Notice theme={theme} tone={problem ? "warning" : "neutral"} icon={problem ? undefined : "Gauge"} body={problem ?? t("noQuota")} />;
   const groups = groupQuotaWindows(value.windows, model);
   const percent = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 1 });
   const dateTime = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const observed = dateTime.format(new Date(value.observedAt));
   return <View style={{ gap: 10 }}>
     {groups.length === 0 && <Text style={muted}>{t("noModelQuota")}</Text>}
-    {groups.map(({ pool, label: name, buckets }) => <View key={pool} style={{ gap: 3 }}>
-      <View style={{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
-        <Text accessibilityRole="header" style={{ flexShrink: 1, color: theme.colors.foreground, fontWeight: "600", fontSize: 13 }}>{name}</Text>
-        <Text style={{ ...muted, fontSize: 11 }}>{t("remainingLabel")}</Text>
+    {groups.map(({ pool, label: name, buckets }) => <View key={pool} style={{ gap: 8, padding: 12, borderRadius: 10, backgroundColor: k.c.well,
+      borderWidth: 1, borderColor: k.c.lineSoft }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <Text accessibilityRole="header" style={[font.label, { flexShrink: 1, color: k.c.fg }]}>{name}</Text>
+        <Text style={[font.micro, { color: k.c.muted }]}>{t("remainingLabel")}</Text>
       </View>
       {buckets.map(bucket => {
         const period = periods[bucket.period as keyof typeof periods];
         const label = period ? t(period) : bucket.label;
         const amount = bucket.remaining === null ? "—" : percent.format(bucket.remaining);
         const reset = bucket.resetAt ? t("resetsAt", { time: dateTime.format(new Date(bucket.resetAt)) }) : null;
+        const low = bucket.remaining !== null && bucket.remaining <= 0.2;
         // Tremor ProgressBar's horizontal track + trailing value (MIT). License in client/licenses.
         return <View key={bucket.id} accessible accessibilityRole="progressbar"
           accessibilityLabel={[name, label, t("remainingLabel"), reset].filter(Boolean).join(" · ")}
           aria-valuemin={0} aria-valuemax={100} aria-valuenow={bucket.remaining === null ? undefined : bucket.remaining * 100}
           aria-valuetext={bucket.remaining === null ? t("unknownRemaining") : amount}
-          style={{ flexDirection: "row", alignItems: "center", gap: 9, paddingVertical: 3 }}>
-          <View style={{ flex: 3, minWidth: 0 }}>
-            <Text style={{ color: theme.colors.foreground, fontSize: 13 }}>{label}</Text>
-            {reset && <Text style={{ ...muted, fontSize: 11 }}>{reset}</Text>}
+          style={{ gap: 5 }}>
+          <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8 }}>
+            <Text style={[font.small, { color: k.c.fg, fontWeight: "500" }]}>{label}</Text>
+            {reset ? <Text numberOfLines={1} style={[font.caption, tabular, { color: k.c.faint, flex: 1 }]}>{reset}</Text> : <View style={{ flex: 1 }} />}
+            <Text style={[tabular, { fontSize: 14, fontWeight: "600", color: low ? quotaColor(theme, bucket.remaining) : k.c.fg }]}>{amount}</Text>
           </View>
-          <View style={{ flex: 2, height: 5, borderRadius: 3, overflow: "hidden",
-            backgroundColor: bucket.remaining === null ? undefined : theme.colors.surface2 }}>
-            {bucket.remaining !== null && Number.isFinite(bucket.remaining) && <View style={{ height: 5, borderRadius: 3,
-              backgroundColor: quotaColor(theme, bucket.remaining), width: `${Math.max(0, Math.min(1, bucket.remaining)) * 100}%` }} />}
-          </View>
-          <Text style={{ minWidth: 51, textAlign: "right", fontSize: 14,
-            color: bucket.remaining !== null && bucket.remaining <= 0.2 ? quotaColor(theme, bucket.remaining) : theme.colors.foreground,
-            fontWeight: "600", fontVariant: ["tabular-nums"] }}>{amount}</Text>
+          <Meter theme={theme} height={6} value={bucket.remaining !== null && Number.isFinite(bucket.remaining) ? bucket.remaining : null}
+            color={quotaColor(theme, bucket.remaining)} />
         </View>;
       })}
     </View>)}
-    <Text style={{ ...muted, fontSize: 11 }}>
-      {t(value.source === "agy" && !checking && !problem ? "liveReading" : "history", { time: observed })}
-    </Text>
-    {!!problem && !checking && <Text accessibilityLiveRegion="polite" style={{ ...muted, color: theme.colors.statusWarning }}>{problem}</Text>}
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: value.source === "agy" && !checking && !problem ? theme.colors.statusSuccess : k.c.faint }} />
+      <Text style={[font.caption, tabular, { color: k.c.muted }]}>
+        {t(value.source === "agy" && !checking && !problem ? "liveReading" : "history", { time: observed })}
+      </Text>
+    </View>
+    {!!problem && !checking && <Notice theme={theme} tone="warning" body={problem} />}
   </View>;
 }
 
@@ -163,10 +171,7 @@ export function RefreshButton({ theme, busy, onPress, iconOnly = false }: {
   theme: Theme; busy: boolean; onPress(): void; iconOnly?: boolean;
 }) {
   const { t } = useTranslation(messages);
-  return <Pressable accessibilityRole="button" accessibilityLabel={t("refreshQuota")} disabled={busy} onPress={onPress}
-    style={({ pressed }) => ({ minWidth: 40, minHeight: 42, justifyContent: "center", flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 9,
-      opacity: busy ? 0.46 : pressed ? 0.7 : 1, borderRadius: 8, backgroundColor: theme.colors.surface2 })}>
-    {busy ? <ActivityIndicator size="small" color={theme.colors.accent} /> : <Icon name="RefreshCw" size={15} color={theme.colors.accent} />}
-    {!iconOnly && <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 12 }}>{t("refresh")}</Text>}
-  </Pressable>;
+  return iconOnly
+    ? <IconButton theme={theme} icon="RefreshCw" label={t("refreshQuota")} busy={busy} onPress={onPress} variant="outline" size={34} />
+    : <Button theme={theme} icon="RefreshCw" label={t("refresh")} accessibilityLabel={t("refreshQuota")} busy={busy} onPress={onPress} />;
 }
