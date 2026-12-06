@@ -1,3 +1,4 @@
+import type { LiveAgent } from "../plugins/heartbeat-status/shared/live-activity";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
@@ -77,4 +78,52 @@ test("the sidebar follows open turns across workspaces and hosts, independent of
   remote.signals.length = 0;
   remote.agents.set(node.id, liveAgent({ ...work, activeTurn: null }));
   assert.equal(projectActivity(sources).size, 0);
+});
+
+test("managed children count only their ancestors' workspaces across hosts", async () => {
+  const { projectActivity } = await import("../plugins/heartbeat-status/shared/live-activity");
+  const root = { id: "root", workspaceId: "A", running: false };
+  const child = { id: "child", workspaceId: "B", parentId: "root", parentHost: "primary", running: true };
+  const sources = new Map([
+    ["primary", { agents: new Map<string, LiveAgent>([[root.id, root]]), signals: [] }],
+    ["remote", { agents: new Map<string, LiveAgent>([[child.id, child]]), signals: [] }],
+  ]);
+  const rows = projectActivity(sources);
+  assert.deepEqual(rows.get("primary")?.get("A"), { workspaceId: "A", count: 1, heartbeat: false });
+  assert.equal(rows.get("remote")?.has("B") ?? false, false);
+  // Co-located parents still receive the managed child's activity.
+  const localChild = { ...child, workspaceId: "A", parentHost: "primary" };
+  const local = projectActivity(new Map([["primary", { agents: new Map<string, LiveAgent>([[root.id, root], [child.id, localChild]]), signals: [] }]]));
+  assert.equal(local.get("primary")?.get("A")?.count, 1);
+});
+
+test("three workspace levels count running descendants without counting themselves", async () => {
+  const { projectActivity } = await import("../plugins/heartbeat-status/shared/live-activity");
+  const nodes: LiveAgent[] = [
+    { id: "root", workspaceId: "A", running: true },
+    { id: "mid", workspaceId: "B", parentId: "root", running: true },
+    { id: "leaf", workspaceId: "C", parentId: "mid", running: true },
+  ];
+  const rows = projectActivity(new Map([["host", { agents: new Map(nodes.map(n => [n.id, n])), signals: [] }]])).get("host");
+  assert.equal(rows?.get("A")?.count, 2);
+  assert.equal(rows?.get("B")?.count, 1);
+  assert.equal(rows?.has("C") ?? false, false);
+});
+
+test("managed two-node parent cycles cannot project activity back onto the source", async () => {
+  const { projectActivity } = await import("../plugins/heartbeat-status/shared/live-activity");
+  const nodes: LiveAgent[] = [
+    { id: "root", workspaceId: "A", parentId: "child", running: false },
+    { id: "child", workspaceId: "B", parentId: "root", running: true },
+  ];
+  const source = { agents: new Map(nodes.map(n => [n.id, n])), signals: [] as { owner: string; member: string; heartbeat: boolean }[] };
+  const sources = new Map([["host", source]]);
+  const rows = projectActivity(sources).get("host");
+  assert.equal(rows?.get("A")?.count, 1);
+  assert.equal(rows?.has("B") ?? false, false);
+  // Heartbeats and provider-native children still start at their owner.
+  for (const heartbeat of [true, false]) {
+    source.signals = [{ owner: "child", member: heartbeat ? "agent:child" : "native:worker", heartbeat }];
+    assert.deepEqual(projectActivity(sources).get("host")?.get("B"), { workspaceId: "B", count: 1, heartbeat });
+  }
 });

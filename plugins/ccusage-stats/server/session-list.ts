@@ -47,7 +47,13 @@ export function createSessionList(timezone: string) {
       ranked = [...rows].sort((a, b) => (input.hierarchy === "tree" ? b.session.treeUsage?.totalTokens ?? b.session.usage.totalTokens : b.session.usage.totalTokens) -
         (input.hierarchy === "tree" ? a.session.treeUsage?.totalTokens ?? a.session.usage.totalTokens : a.session.usage.totalTokens));
     }
-    const available = new Set(rows.flatMap(r => r.session.paseoAgentId ? [r.session.paseoAgentId] : []));
+    const inWindow = ({ session, day }: IndexedSession) =>
+      (agent === undefined || session.agent === agent) &&
+      (!since || (day !== undefined && day >= since)) &&
+      (!until || (day !== undefined && day <= until));
+    // Only ancestors visible under the current provider/date filters can absorb a child row.
+    const candidates = (sort === "tokens" ? ranked! : rows).filter(inWindow);
+    const available = new Set(candidates.flatMap(r => r.session.paseoAgentId ? [r.session.paseoAgentId] : []));
     const visible = (row: IndexedSession) => {
       if (input.hierarchy === "subagents") return row.session.subagent === true;
       if (input.hierarchy !== "tree" || !tree) return true;
@@ -59,13 +65,10 @@ export function createSessionList(timezone: string) {
       }
       return true;
     };
-    const ordered = (sort === "tokens" ? ranked! : rows).filter(visible);
+    const ordered = candidates.filter(visible);
     const search = input.search?.trim().toLowerCase();
-    const matches = search || agent !== undefined || since || until ? ordered.filter(({ session, day, id, models }) =>
-      (agent === undefined || session.agent === agent) &&
-      (!since || (day !== undefined && day >= since)) &&
-      (!until || (day !== undefined && day <= until)) &&
-      (!search || id.includes(search) || models.some((model) => model.includes(search))),
+    const matches = search ? ordered.filter(({ id, models }) =>
+      id.includes(search) || models.some((model) => model.includes(search)),
     ) : ordered;
     const total = matches.length;
     const last = Math.floor(Math.max(0, total - 1) / SESSION_PAGE_SIZE) * SESSION_PAGE_SIZE;

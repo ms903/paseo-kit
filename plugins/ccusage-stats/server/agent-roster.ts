@@ -133,6 +133,8 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
       if (parent) children.set(parent, [...children.get(parent) ?? [], a.id]);
       if (scope === "active" && (a.status === "running" || (a.backgroundWork?.runningCount ?? a.backgroundWork?.count ?? 0) > 0)) selected.add(a.id);
     }
+    const tree = scope === "session" && agentTree ? await agentTree.sync(paseo) : undefined;
+    if (tree) for (const child of tree.descendantsOf(id)) selected.add(child.id);
     if (scope === "session") for (const parent of selected) for (const child of children.get(parent) ?? []) selected.add(child);
     if (scope === "active") {
       const unknown = [];
@@ -237,9 +239,8 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
         if (w.phase !== "idle" && Date.now() - w.at <= 300_000 && w.at <= Date.now()) append(id);
       }
     }
-    if (scope === "session" && agentTree) {
-      await agentTree.sync(paseo);
-      for (const n of agentTree.descendantsOf(id)) if (n.archivedAt && !members.some(m => m.id === n.id)) {
+    if (tree) {
+      for (const n of tree.descendantsOf(id)) if (n.archivedAt && !members.some(m => m.id === n.id)) {
         members.push({ id: n.id, parent: n.parentId, title: n.title || n.id, provider: n.provider ?? "unknown",
           phase: "archived", model: n.model, mode: null, effort: null, thinking: null, request: request(n.provider ?? "", n.sessionId) });
       }

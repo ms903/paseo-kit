@@ -30,8 +30,7 @@ interface Source {
 /** Follow the same parent addresses as the composer, including across connected daemons. */
 export function projectActivity(sources: ReadonlyMap<string, Source>) {
   const groups = new Map<string, Map<string, { members: Set<string>; heartbeat: boolean }>>();
-  function add(host: string, agentId: string, key: string, heartbeat: boolean) {
-    const seen = new Set<string>();
+  function add(host: string, agentId: string, key: string, heartbeat: boolean, seen = new Set<string>()) {
     let node = sources.get(host)?.agents.get(agentId);
     while (node) {
       const address = JSON.stringify([host, node.id]);
@@ -53,7 +52,7 @@ export function projectActivity(sources: ReadonlyMap<string, Source>) {
   for (const [host, { agents, signals }] of sources) {
     for (const agent of agents.values()) {
       if (agent.running && agent.parentId && sources.get(agent.parentHost || host)?.agents.has(agent.parentId))
-        add(host, agent.id, JSON.stringify([host, "agent:" + agent.id]), false);
+        add(agent.parentHost || host, agent.parentId, JSON.stringify([host, "agent:" + agent.id]), false, new Set([JSON.stringify([host, agent.id])]));
     }
     for (const { owner, member, heartbeat } of signals) add(host, owner, JSON.stringify([host, member]), heartbeat);
   }

@@ -197,3 +197,115 @@ test("turn events read current memory and do not refresh an established session"
     await tree.stop(); assert.deepEqual(calls.refresh, []);
   } finally { await tree.stop(); await rm(dir, { recursive: true, force: true }); }
 });
+
+test("new and previously sessionless agents resolve during the active tree TTL", async () => {
+  const dir = await scratch(), tree = createAgentTree(dir), pending = agent("pending");
+  const agents = [agent("root"), { ...pending, persistence: { ...pending.persistence, sessionId: "", nativeHandle: "" } }], { api, calls } = host(agents);
+  try {
+    await tree.sync(api);
+    agents[1] = agent("pending", "antigravity", null, false, "established");
+    agents.push(agent("new", "antigravity", null, false, "new-session"));
+    const sessions = [session("established", "antigravity", "m", 10), session("new-session", "antigravity", "m", 20)];
+    const matcher = createSessionMatcher({ sessions: async () => sessions }, tree);
+    const result = await matcher.resolve({ agentIds: ["pending", "new"] }, api);
+    assert.deepEqual(result.sessions.map(m => m.status), ["matched", "matched"]);
+    assert.deepEqual(calls.refresh, ["pending", "new"]);
+    assert.equal(calls.lists, 1, "fallback must not force a full tree sync");
+    await matcher.resolve({ agentIds: ["pending", "new"] }, api);
+    assert.equal(calls.refresh.length, 2, "provider targets remain cached");
+  } finally { await tree.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("tree folding retains children whose ancestors fail provider or date filters", async () => {
+  const dir = await scratch(), tree = createAgentTree(dir), agents = [agent("root"), agent("child", "codex", "root", true)], { api } = host(agents);
+  const sessions = [
+    { ...session("root", "antigravity", "m", 10), lastActivity: "2026-12-01T12:00:00Z" },
+    { ...session("child", "codex", "m", 20), lastActivity: "2026-12-07T12:00:00Z" },
+  ];
+  try {
+    const snapshot = await tree.sync(api), list = createSessionList("UTC");
+    for (const filters of [{ agent: "codex" }, { since: "2026-12-07" }, { until: "2026-12-03" }]) {
+      const expected = "until" in filters ? "root" : "child";
+      const result = list(sessions, { hierarchy: "tree", ...filters }, true, snapshot);
+      assert.deepEqual(result.sessions.map(s => s.id), [expected]);
+      assert.equal(result.total, 1);
+    }
+    assert.deepEqual(list(sessions, { hierarchy: "tree" }, true, snapshot).sessions.map(s => s.id), ["root"]);
+  } finally { await tree.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("opening an archived Antigravity child skips indexed and already refreshed logs", async () => {
+  const dir = await scratch(), tree = createAgentTree(dir), agents = [agent("root"), agent("archived", "antigravity", "root", true)], { api } = host(agents);
+  const rows = [session("archived", "antigravity", "m", 10)], reads: string[] = [];
+  try {
+    const indexed = createSessionMatcher({ sessions: async () => rows, refreshSession: async id => { reads.push(id); return rows[0]; } }, tree);
+    await indexed.detail({ agentId: "archived", refresh: true }, api);
+    await indexed.detail({ agentId: "archived", refresh: true }, api);
+    assert.deepEqual(reads, []);
+    // Even without a report row, a post-archive refresh is immutable on the next call.
+    const unindexed = createSessionMatcher({ sessions: async () => [], refreshSession: async id => { reads.push(id); return rows[0]; } }, tree);
+    await unindexed.detail({ agentId: "archived", refresh: true }, api);
+    await unindexed.detail({ agentId: "archived", refresh: true }, api);
+    assert.deepEqual(reads, ["archived"]);
+    agents.push(agent("live", "antigravity", "root"));
+    await indexed.detail({ agentId: "live", refresh: true }, api);
+    assert.deepEqual(reads, ["archived", "live"], "active targets still refresh normally");
+  } finally { await tree.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("opening an indexed archived Codex child never enumerates disk", async () => {
+  const fs = await import("node:fs"), { syncBuiltinESMExports } = await import("node:module");
+  const dir = await scratch(), tree = createAgentTree(dir), uuid = "7824d94b-9e84-49d6-8249-8f1fdfe856ed";
+  const agents = [agent("root"), agent("archived", "codex", "root", true, uuid)], { api } = host(agents);
+  const sessions = [session("2026/12/06/rollout-2026-12-06T00-00-00-" + uuid, "codex", "m", 10)];
+  const original = fs.promises.opendir; let enumerations = 0;
+  try {
+    await tree.sync(api);
+    fs.promises.opendir = ((...args: Parameters<typeof original>) => { enumerations++; return original(...args); }) as typeof original;
+    syncBuiltinESMExports();
+    const matcher = createSessionMatcher({ sessions: async () => sessions }, tree);
+    await matcher.detail({ agentId: "archived" }, api);
+    await matcher.detail({ agentId: "archived", refresh: true }, api);
+    assert.equal(enumerations, 0);
+  } finally {
+    fs.promises.opendir = original; syncBuiltinESMExports();
+    await tree.stop(); await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("bounded detail refresh rotates over all twenty children even when reads return no update", async () => {
+  for (const returnsRow of [true, false]) {
+    const dir = await scratch(), tree = createAgentTree(dir), agents = [agent("root"), ...Array.from({ length: 20 }, (_, i) => agent("live" + i, "antigravity", "root"))], { api } = host(agents);
+    const sessions = agents.map(a => session(a.id, "antigravity", "m", 10)), reads: string[] = [];
+    let active = 0, max = 0;
+    try {
+      const matcher = createSessionMatcher({ sessions: async () => sessions, refreshSession: async id => {
+        reads.push(id); active++; max = Math.max(max, active);
+        await new Promise<void>(resolve => setImmediate(resolve)); active--;
+        return returnsRow ? sessions.find(s => s.id === id) : undefined;
+      } }, tree);
+      for (let call = 0; call < 3; call++) {
+        const before = reads.length;
+        await matcher.detail({ agentId: "root", refresh: true }, api);
+        assert.equal(reads.slice(before).filter(id => id !== "root").length, 16);
+      }
+      assert.ok(max <= 4);
+      assert.deepEqual(agents.slice(1).filter(a => !reads.includes(a.id)).map(a => a.id), []);
+    } finally { await tree.stop(); await rm(dir, { recursive: true, force: true }); }
+  }
+});
+
+test("session roster inspects active grandchildren below archived intermediate nodes", async () => {
+  const dir = await scratch(), tree = createAgentTree(dir), agents = [agent("root"), agent("archived-parent", "codex", "root", true), { ...agent("live-grandchild", "codex", "archived-parent"), status: "running" }], { api, calls } = host(agents);
+  const wireCalls: string[] = [];
+  const wire = { close: async () => {}, getConnectionState: () => ({ status: "connected" }), listProviderSubagents: async (id: string) => { wireCalls.push(id); return { subagents: [] }; } };
+  const roster = createAgentRoster(async () => wire as never, undefined, undefined, tree);
+  try {
+    const result = await roster.read(api, "root", "session");
+    assert.equal(result.members.find(m => m.id === "archived-parent")?.phase, "archived");
+    assert.equal(result.members.find(m => m.id === "live-grandchild")?.parent, "archived-parent");
+    assert.ok(wireCalls.includes("live-grandchild"), "the active grandchild must be inspected");
+    assert.ok(!wireCalls.includes("archived-parent") && !calls.timeline.includes("archived-parent"));
+    assert.ok(!(await roster.read(api, "root", "active")).members.some(m => m.id === "archived-parent"));
+  } finally { await roster.stop(); await tree.stop(); await rm(dir, { recursive: true, force: true }); }
+});

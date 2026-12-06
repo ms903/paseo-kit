@@ -140,6 +140,14 @@ export function createSessionMatcher(cache: Pick<ReportCache, "sessions"> & Part
   const updated = new Map<string, { session: SessionUsage; at: number }>();
   const refreshing = new Map<string, Promise<void>>();
   const readCodex = createCodexSessionReader();
+  const lastChecked = new Map<string, number>();
+  let checkedOrder = 0;
+  function rememberCheck(key: string) {
+    lastChecked.delete(key);
+    // Break same-millisecond ties so repeated detail calls rotate fairly even on fast reads.
+    lastChecked.set(key, checkedOrder = Math.max(Date.now(), checkedOrder + 1));
+    if (lastChecked.size > 512) lastChecked.delete(lastChecked.keys().next().value!);
+  }
 
   async function providerSession(paseo: PaseoApi, agentId: string): Promise<CachedSessionId> {
     const cached = sessionIds.get(agentId);
@@ -215,7 +223,10 @@ export function createSessionMatcher(cache: Pick<ReportCache, "sessions"> & Part
       const sessions = await cache.sessions(false);
       const unique = [...new Set(agentIds)];
       const targets = await Promise.all(
-        unique.map((agentId) => snapshot ? Promise.resolve(nodeTarget(snapshot.nodes.get(agentId))) : providerSession(paseo, agentId).catch(() => null)),
+        unique.map((agentId) => {
+          const node = snapshot?.nodes.get(agentId);
+          return node?.sessionId ? Promise.resolve(nodeTarget(node)) : providerSession(paseo, agentId).catch(() => null);
+        }),
       );
       return {
         generatedAt: Date.now(),
@@ -242,10 +253,13 @@ export function createSessionMatcher(cache: Pick<ReportCache, "sessions"> & Part
       const { sessionId, provider } = target;
       const key = `${provider}:${sessionId}`;
       const readAntigravity = cache.refreshSession;
-      if (refresh && provider === "antigravity" && sessionId && readAntigravity) {
+      const archivedAt = result?.agent.archivedAt ?? snapshot?.nodes.get(agentId)?.archivedAt;
+      const immutable = !!archivedAt && !!sessionId &&
+        (!!findSession(sessions, provider, sessionId) || (updated.get(key)?.at ?? 0) >= Date.parse(archivedAt));
+      if (!immutable && refresh && provider === "antigravity" && sessionId && readAntigravity) {
         await refreshUsage(key, () => readAntigravity(sessionId));
       }
-      if (provider === "codex" && target.child && sessionId) {
+      if (!immutable && provider === "codex" && target.child && sessionId) {
         const indexed = findSession(sessions, provider, sessionId);
         await refreshUsage(key, () => readCodex(sessionId, target.createdAt, indexed?.id)).catch(() => {});
       }
@@ -256,9 +270,11 @@ export function createSessionMatcher(cache: Pick<ReportCache, "sessions"> & Part
           const cached = updated.get(`${n.provider}:${n.sessionId}`);
           if (findSession(sessions, n.provider, n.sessionId) || cached && cached.at >= Date.parse(n.archivedAt)) return false;
           return Boolean(refresh);
-        }).slice(0, 16);
+        }).sort((a, b) => (lastChecked.get(`${a.provider}:${a.sessionId}`) ?? 0) -
+          (lastChecked.get(`${b.provider}:${b.sessionId}`) ?? 0)).slice(0, 16);
         for (let i = 0; i < candidates.length; i += 4) await Promise.all(candidates.slice(i,i+4).map(async n => {
           const key = `${n.provider}:${n.sessionId}`;
+          rememberCheck(key);
           if (n.provider === "antigravity" && readAntigravity) await refreshUsage(key, () => readAntigravity(n.sessionId!));
           if (n.provider === "codex") await refreshUsage(key, () => readCodex(n.sessionId!, n.createdAt, findSession(sessions, n.provider ?? undefined, n.sessionId!)?.id));
         }));
