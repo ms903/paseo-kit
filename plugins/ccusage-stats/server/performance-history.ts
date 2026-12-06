@@ -1,3 +1,4 @@
+import { readCodexRolloutSpeed } from "./codex-speed";
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { observeTurn, type TurnObservation } from "./turn-observation";
@@ -155,11 +156,21 @@ export function createSessionDiagnostics(history = createPerformanceHistory()) {
     if (generation === epoch) await history.save(target, turn);
     return turn;
   }
+  async function rollout(target: SpeedSession, createdAt?: string) {
+    if (target.provider !== "codex") return;
+    const generation = epoch;
+    const native = await readCodexRolloutSpeed(target.sessionId, createdAt);
+    for (const turn of native.performances) if (generation === epoch) await history.save(target, turn);
+  }
   function end(paseo: Paseo, agentId: string, id: string | null) {
     const start = starts.get(agentId);
     if (start?.id === id) { start.stop(); starts.delete(agentId); }
     if (!id) return;
-    const job = capture(paseo.agents.ref(agentId), id, true, start?.id === id ? start : undefined).then(() => {});
+    const ref = paseo.agents.ref(agentId);
+    const job = Promise.allSettled([
+      capture(ref, id, true, start?.id === id ? start : undefined),
+      ref.refresh().then(async snapshot => { const target = speedSession(snapshot?.agent); if (target) await rollout(target, snapshot?.agent?.createdAt); }),
+    ]).then(() => {});
     jobs.add(job);
     void job.catch(() => {}).finally(() => jobs.delete(job));
   }
@@ -176,6 +187,7 @@ export function createSessionDiagnostics(history = createPerformanceHistory()) {
         if (!live() || Date.parse(agent.updatedAt) < since) return;
         const expected = speedSession(agent);
         if (!expected || expected.provider !== provider) continue;
+        await rollout(expected, agent.createdAt);
         const ref = paseo.agents.ref(agent.id);
         let before: Page["startCursor"] = null, epochSeen: string | undefined;
         for (let n = 0; n < 4 && live(); n++) {
@@ -227,6 +239,11 @@ export function createSessionDiagnostics(history = createPerformanceHistory()) {
     }
     if (!target) return { ...empty(), liveFirst };
     let saved = await history.read(target);
+    if (target.provider === "codex" && (!saved.turn?.values.output || !saved.turn?.values.first)) {
+      const snapshot = "agentId" in input ? (await paseo.agents.ref(input.agentId).refresh())?.agent : undefined;
+      await rollout(target, snapshot?.createdAt);
+      saved = await history.read(target);
+    }
     if (!saved.turn) {
       const id = "agentId" in input ? input.agentId : (await findAgent(paseo, target))?.id;
       if (!id) return { ...saved, liveFirst };

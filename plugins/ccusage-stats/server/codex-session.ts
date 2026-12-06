@@ -40,7 +40,8 @@ function dayFolders(id: string, createdAt?: string) {
   return dates;
 }
 
-async function findRollout(id: string, createdAt: string | undefined, indexedId: string | undefined) {
+export async function findCodexRollout(id: string, createdAt?: string, indexedId?: string) {
+  if (!UUID.test(id)) return;
   const homes = codexHomes();
   if (indexedId && indexedId !== id) {
     const source = await rolloutSource(indexedId, homes);
@@ -48,8 +49,7 @@ async function findRollout(id: string, createdAt: string | undefined, indexedId:
   }
   const days = dayFolders(id, createdAt);
   for (const home of homes) {
-    for (const day of days) {
-      const directory = path.join(home, "sessions", day);
+    for (const directory of [...days].map(day => path.join(home, "sessions", day)).concat(path.join(home, "archived_sessions"))) {
       const entries = await opendir(directory).catch(() => undefined);
       if (!entries) continue;
       for await (const entry of entries) {
@@ -71,7 +71,7 @@ export function createCodexSessionReader() {
     let file = previous?.file;
     let handle = file ? await handleOf(file) : undefined;
     if (!handle) {
-      file = await findRollout(id, createdAt, indexedId);
+      file = await findCodexRollout(id, createdAt, indexedId);
       if (!file) return;
       handle = await handleOf(file);
     }

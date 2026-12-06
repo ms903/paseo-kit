@@ -1,33 +1,52 @@
 import { basename } from "node:path";
 import type { NativeRequest } from "../shared/requests";
 import { readRequestLines } from "./request-jsonl";
-import { milliseconds, object, record, safeError, splitUsage, stamp, text } from "./request-record";
+import { count, milliseconds, object, record, safeError, splitUsage, stamp, text } from "./request-record";
 
-export async function readCodexRequests(file: string, since: number, signal: AbortSignal) {
+export async function readCodexRequests(file: string, since: number, signal: AbortSignal,
+  visit?: (entry: Record<string, unknown>, line: number) => void,
+  onRow?: (row: NativeRequest, line: number) => void) {
   let session = /([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\.jsonl(?:\.zst)?$/i.exec(file)?.[1] ?? basename(file);
   let model: string | null = null, effort: string | null = null, tier: string | null = null;
-  let sessionEstablished = session !== basename(file), forked = false;
+  let sessionEstablished = session !== basename(file), isFork = false, isSubagent = false;
   let forkAt = 0, lastTotal = "", lastResponse: string | null = null;
   const rows = new Map<string, NativeRequest>(), compactions = new Set<string>();
   const knownResponses = new Map<string, NativeRequest>();
+  let stepStartMs: number | null = null, firstModelStartMs: number | null = null, lastModelEventMs: number | null = null;
+  let hasStreamedReasoning = false, sawToolOutput = false;
+  let turnRows: NativeRequest[] = [];
+  let turnAborted = false;
+  const details = new Map<NativeRequest, { explicit: boolean; silent: boolean }>();
+  const resetStep = () => { stepStartMs = firstModelStartMs = lastModelEventMs = null; hasStreamedReasoning = sawToolOutput = false; };
+  const start = (at: number | null) => { if (at !== null && firstModelStartMs === null && lastModelEventMs === null) stepStartMs = Math.max(stepStartMs ?? 0, at); };
+  const guard = (row: NativeRequest) => {
+    const ms = row.decodeMs ?? row.durationMs;
+    const speed = ms && row.output ? row.output * 1000 / ms : null;
+    if (speed !== null && (speed > 2000 || speed < 0.1 && (row.durationMs ?? Infinity) < 50)) {
+      row.ttftMs = row.decodeMs = row.durationMs = null; row.timing = "unknown";
+    }
+  };
   let limited = false;
   const keep = (row: NativeRequest) => {
     if (row.at < Math.max(since, forkAt)) return;
-    row.subagent = forked;
+    row.subagent = isSubagent;
     rows.set(row.id, row);
     if (rows.size > 50000) { rows.delete(rows.keys().next().value!); limited = true; }
   };
   const skipped = await readRequestLines(file, signal, (entry, line) => {
+    visit?.(entry, line);
     const payload = object(entry.payload), at = stamp(entry.timestamp);
     if (entry.type === "session_meta") {
       if (!sessionEstablished && text(payload.id)) { session = text(payload.id)!; sessionEstablished = true; }
-      if (object(payload.source).subagent || payload.subagent) forked = true;
-      if (payload.forked_from_id) { forked = true; forkAt = Math.max(forkAt, at ?? 0); }
+      isFork = Boolean(payload.forked_from_id);
+      isSubagent = isFork || Boolean(object(payload.source).subagent || object(payload.source).thread_spawn || payload.subagent || text(payload.parent_thread_id) || payload.thread_source === "subagent");
+      if (isFork) forkAt = Math.max(forkAt, at ?? 0);
       return;
     }
     const info = object(payload.info);
     const explicitModel = text(payload.model) ?? text(payload.model_name) ?? text(object(payload.metadata).model) ?? text(info.model) ?? text(info.model_name);
     if (entry.type === "turn_context") {
+      start(at);
       model = explicitModel ?? model;
       effort = text(payload.reasoning_effort) ?? text(payload.effort);
       tier = text(payload.service_tier) ?? tier;
@@ -40,6 +59,45 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
       return;
     }
     if (!at) return;
+    if (entry.type === "event_msg" && payload.type === "task_started") { resetStep(); turnRows = []; turnAborted = false; start(at); }
+    if (entry.type === "response_item") {
+      const type = String(payload.type);
+      if (payload.role === "user") start(at);
+      else if (type.endsWith("_output")) { sawToolOutput = true; start(at); }
+      else if (type === "reasoning" || type === "message" && payload.role === "assistant" || type === "function_call" || type === "custom_tool_call") { lastModelEventMs = Math.max(lastModelEventMs ?? 0, at); sawToolOutput = false; }
+    }
+    if (entry.type === "event_msg" && payload.type === "item_completed") {
+      const item = object(payload.item);
+      if (item.type === "UserMessage") start(at);
+      const began = item.started_at_ms, ended = item.completed_at_ms;
+      if (["Reasoning", "AgentMessage"].includes(String(item.type)) && typeof began === "number" && began > 0 &&
+          (ended === null || typeof ended === "number" && ended >= began && ended > 0) &&
+          stepStartMs !== null && began >= stepStartMs - 50 && began <= at + 5000) {
+        const s = Math.max(stepStartMs, began);
+        firstModelStartMs = firstModelStartMs === null ? s : Math.min(firstModelStartMs, s);
+        if (item.type === "Reasoning" && (typeof ended === "number" ? ended : s) - s >= 250) hasStreamedReasoning = true;
+        lastModelEventMs = Math.max(lastModelEventMs ?? 0, typeof ended === "number" ? ended : at);
+        sawToolOutput = false;
+      }
+    }
+    if (entry.type === "event_msg" && payload.type === "task_complete") {
+      const calls = (turnAborted ? [] : turnRows).filter(row => row.kind !== "compaction" && row.status !== "error");
+      for (const row of calls) row.status = "success";
+      const dur = milliseconds(payload.duration_ms), first = milliseconds(payload.time_to_first_token_ms);
+      const row = calls[0];
+      if (row && calls.length === 1 && !details.get(row)?.explicit) {
+        if (dur !== null) row.durationMs = dur;
+        if (first !== null) row.ttftMs = first;
+        row.decodeMs = !details.get(row)?.silent && row.durationMs !== null && row.ttftMs !== null && row.durationMs > row.ttftMs ? row.durationMs - row.ttftMs : null;
+        if (dur !== null || first !== null) row.timing = "provider";
+        guard(row);
+      } else if (row && row.ttftMs === null && first !== null && (row.durationMs === null || first <= row.durationMs)) {
+        row.ttftMs = first;
+        if (!details.get(row)?.silent && row.durationMs !== null && row.durationMs > first) row.decodeMs = row.durationMs - first;
+        guard(row);
+      }
+      turnRows = []; resetStep();
+    }
     if (entry.type === "compacted") {
       const response = text(payload.compaction_response_id);
       if (response) compactions.add(response);
@@ -49,6 +107,7 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
       return;
     }
     if (entry.type === "event_msg" && ["error", "turn_aborted", "turn_failed"].includes(String(payload.type))) {
+      turnAborted = true; turnRows = []; resetStep();
       keep(record("codex", session, "error:" + line, at, { status: "error", model, effort, tier,
         modelBasis: model ? "session" : "unknown", error: safeError(payload.error ?? payload.message ?? payload.reason) }));
       return;
@@ -62,7 +121,7 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
     const raw = object(direct ? payload.usage : info.last_token_usage);
     let usage = Object.keys(raw).length ? splitUsage(raw) : null;
     if (!direct && totalKey && totalKey === lastTotal) { lastResponse = null; return; }
-    if (!usage && cumulative && forked && !lastTotal) { lastTotal = totalKey; return; }
+    if (!usage && cumulative && isFork && !lastTotal) { lastTotal = totalKey; return; }
     if (!usage && cumulative) {
       const previous = lastTotal ? JSON.parse(lastTotal) as typeof cumulative : null;
       const reset = previous && ["input", "cached", "cacheWrite", "output"].some(key =>
@@ -94,13 +153,28 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
       durationMs: milliseconds(payload.duration_ms ?? object(payload.timings).duration_ms),
     });
     if (row.ttftMs !== null || row.decodeMs !== null || row.durationMs !== null) row.timing = "provider";
+    const explicit = row.timing === "provider" || Object.keys(object(payload.timings)).length > 0;
+    const reasoning = count(raw.reasoning_output_tokens ?? object(raw.output_tokens_details).reasoning_tokens) ?? 0;
+    const silent = reasoning > 0 && !hasStreamedReasoning && (usage.output ?? 0) > 0 && reasoning / usage.output! >= 0.15;
+    if (!explicit && stepStartMs !== null) {
+      const end = !direct && sawToolOutput && lastModelEventMs !== null ? lastModelEventMs : at;
+      if (end > stepStartMs && end - stepStartMs <= 3_600_000) {
+        row.durationMs = milliseconds(end - stepStartMs);
+        row.ttftMs = firstModelStartMs !== null && firstModelStartMs <= end ? milliseconds(firstModelStartMs - stepStartMs) : null;
+        row.decodeMs = !silent && firstModelStartMs !== null && end > firstModelStartMs ? milliseconds(end - firstModelStartMs) : null;
+        row.timing = firstModelStartMs !== null ? "provider" : "turn";
+        guard(row);
+      }
+    }
+    if (direct && response && row.kind !== "compaction") row.status = "success";
+    details.set(row, { explicit, silent }); turnRows.push(row); resetStep();
     if (direct && response) {
       if (compactions.has(response)) rows.delete(record("codex", session, "compaction:" + response, at).id);
       lastResponse = response; knownResponses.set(response, row);
       // Token-usage metadata and token_count can mirror the same response.
       if (knownResponses.size > 512) knownResponses.delete(knownResponses.keys().next().value!);
     }
-    keep(row);
+    keep(row); onRow?.(row, line);
     if (!direct) lastResponse = null;
   });
   return { rows: [...rows.values()], skipped: skipped + Number(limited) };

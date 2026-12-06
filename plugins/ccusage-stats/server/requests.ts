@@ -14,7 +14,7 @@ import { paseoHome } from "./ccusage";
 import { EMPTY_CATALOG, findModelPrice, priceTokens, type PriceCatalog } from "./price-catalog";
 import { discoverRequestSources, readRequestSource, requestAttribution, type RequestSource } from "./request-sources";
 
-export const PARSER_VERSION = "rev4-2";
+export const PARSER_VERSION = "rev7-1";
 const DAY = 86_400_000, PAGE = 40;
 export type RequestBindings = ReadonlyMap<string, { id: string; title: string | null; subagent?: boolean }>;
 export const bindingKey = (provider: string, session: string) => provider + "\0" + session;
