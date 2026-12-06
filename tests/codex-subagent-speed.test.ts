@@ -54,6 +54,34 @@ test("multi-step subagents exclude serial and parallel tool waits and late backg
   }
 });
 
+test("R4-F1 later steps anchor timing only to the last tool output despite interleaved metadata and mirrors", async t => {
+  const context = (at: number) => e(at, "turn_context", { turn_id: "one" });
+  const output = (at: number) => e(at, "response_item", { type: "custom_tool_call_output" });
+  const noise = (at: number) => [context(at),
+    ev(at + 10, "thread_settings_applied", { thread_settings: { service_tier: "fast" } }),
+    model(at + 20, 2300, at + 20, "CommandExecution")];
+  for (const withId of [false, true]) for (const withTotal of [false, true]) {
+    for (const lastOutput of [3000, 3030, null]) {
+      const { file } = await fixture(t, [meta, ev(0, "task_started", { turn_id: "one" }), model(1800, 300, 1800),
+        e(2000, "token_usage_record", { response_id: "first", turn_id: "one", usage: usage() }),
+        ...(lastOutput === null ? [] : [output(3000)]),
+        ...noise(3001), ...(lastOutput === 3030 ? [output(3030)] : []), ...noise(3100),
+        ev(3200, "token_count", { turn_id: "one", ...(withId ? { response_id: "first" } : {}),
+          info: { last_token_usage: usage(), ...(withTotal ? { total_token_usage: usage() } : {}) } }),
+        model(4800, (lastOutput ?? 3000) + 300, 4800),
+        e(5000, "token_usage_record", { response_id: "second", turn_id: "one", usage: usage(120) }),
+        ev(5100, "task_complete", { turn_id: "one" })]);
+      const rows = (await read(file)).rows;
+      assert.equal(rows.length, 2, "the previous response mirror must not create another step");
+      assert.deepEqual(rows.map(row => [row.output, row.durationMs, row.ttftMs, row.decodeMs, row.status]),
+        [[100, 2000, 300, 1700, "success"],
+          [120, lastOutput === null ? null : 5000 - lastOutput, lastOutput === null ? null : 300,
+            lastOutput === null ? null : 5000 - lastOutput - 300, "success"]],
+        JSON.stringify({ withId, withTotal, lastOutput }));
+    }
+  }
+});
+
 test("silent encrypted reasoning uses total model duration and retains native first-token latency", async t => {
   const { file } = await fixture(t, [meta, ev(0, "task_started", { turn_id: "silent" }),
     model(4657, 3868, 4657), e(4657, "token_usage_record", { response_id: "silent", usage: { ...usage(198), reasoning_output_tokens: 135 } }),

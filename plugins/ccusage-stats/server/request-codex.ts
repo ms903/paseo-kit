@@ -31,7 +31,7 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
   };
   const startFromMessage = (at: number | null, id: string | null) => {
     if (!turnOpen || turnAborted || id !== null && id !== activeTurnId) beginTurn(at, id);
-    else start(at);
+    else if (!turnRows.length) start(at);
   };
   const guard = (row: NativeRequest) => {
     const ms = row.decodeMs ?? row.durationMs;
