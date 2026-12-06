@@ -95,6 +95,14 @@ const en = {
   finished: "Finished",
   sessionUsage: "Session usage",
   latestRequest: "Latest request",
+  sessionScopeLabel: "Usage scope",
+  wholeTreeScope: "Session tree",
+  selfSessionScope: "This session",
+  subagentBreakdown: "Subagents",
+  subagentSummaryMixed: "{{total}} total · {{active}} active · {{archived}} archived",
+  subagentSummaryArchived: "{{total}} total · {{archived}} archived",
+  subagentSummaryActive: "{{total}} total · {{active}} active",
+  treeRequests: "Session tree requests",
   settings: "Display",
   showSpeed: "Show session performance",
   speedWindow: "Live speed window",
@@ -201,6 +209,14 @@ const zh: Record<keyof typeof en, string> = {
   finished: "已结束",
   sessionUsage: "会话用量",
   latestRequest: "最近一次请求",
+  sessionScopeLabel: "统计口径",
+  wholeTreeScope: "整棵会话树",
+  selfSessionScope: "仅本会话",
+  subagentBreakdown: "子代理明细",
+  subagentSummaryMixed: "共 {{total}} 个 · {{active}} 活跃 · {{archived}} 已归档",
+  subagentSummaryArchived: "共 {{total}} 个 · {{archived}} 已归档",
+  subagentSummaryActive: "共 {{total}} 个 · {{active}} 活跃",
+  treeRequests: "会话树请求记录",
   settings: "显示",
   showSpeed: "显示会话性能",
   speedWindow: "实时速度窗口",
@@ -216,10 +232,18 @@ const zh: Record<keyof typeof en, string> = {
 const messages = typeof defineTranslations === "function" && typeof useTranslation === "function"
   ? defineTranslations({ resources: { en, "zh-CN": zh } }) : null;
 
-type Labels = (key: keyof typeof en, options?: { value: string }) => string;
+type Labels = (key: keyof typeof en, options?: Record<string, string | number>) => string;
+
+function interpolate(template: string, options?: Record<string, string | number>): string {
+  if (!options) return template;
+  return template.replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(options[k] ?? ""));
+}
 
 export const useSpeedMessages: () => { t: Labels; locale: string } = messages
-  ? () => useTranslation(messages)
-  : () => ({ t: (key, options) => en[key].replace("{{value}}", options?.value ?? ""), locale: "en" });
+  ? () => {
+      const { t, locale } = useTranslation(messages);
+      return { t: (key, options) => (t as Labels)(key, options), locale };
+    }
+  : () => ({ t: (key, options) => interpolate(en[key], options), locale: "en" });
 
 export const usageSettingsTitle = messages?.message("settings") ?? en.settings;

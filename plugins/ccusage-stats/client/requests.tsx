@@ -17,19 +17,65 @@ function formatSummaryCost(cost: number | null, unpricedRequests: number): strin
   return unpricedRequests > 0 ? `~${formatCost(cost)}` : formatCost(cost);
 }
 
+function parseProviderParam(provider?: string): RequestFilters["provider"] {
+  return provider && ["antigravity", "codex", "grok"].includes(provider)
+    ? provider as RequestFilters["provider"]
+    : undefined;
+}
+
 /** Agy Powertools' search + scoped filters + dense ledger, adapted to Paseo surfaces. */
 export function RequestRecords({ theme, host, layout, navigation, params }: PluginScreenProps) {
   const { t, locale } = useRequestText(), rpc = useRpc(requestsRpc), force = useRef(false);
   const [width, setWidth] = useState(layout.compact ? 360 : 1080);
   const [text, setText] = useState("");
   const [showFilters, setShowFilters] = useState(false);
-  const initialSession = params.session ? canonicalRequestSession(params.provider ?? "", params.session) : undefined;
+  const initialTreeAgentId = params.treeAgentId?.trim() || undefined;
+  const initialProvider = parseProviderParam(params.provider);
+  const initialSession = !initialTreeAgentId && params.session
+    ? canonicalRequestSession(params.provider ?? "", params.session)
+    : undefined;
   const [filters, setFilters] = useState<RequestFilters>({
+    treeAgentId: initialTreeAgentId,
     scope: "all",
-    provider: ["antigravity", "codex", "grok"].includes(params.provider) ? params.provider as RequestFilters["provider"] : undefined,
+    provider: initialProvider,
     session: initialSession,
-    range: initialSession ? "90d" : "7d", result: "all", order: "newest", offset: 0,
+    range: initialTreeAgentId || initialSession ? "90d" : "7d", result: "all", order: "newest", offset: 0,
   });
+  const routeRef = useRef({
+    treeAgentId: params.treeAgentId,
+    provider: params.provider,
+    session: params.session,
+  });
+  useEffect(() => {
+    const prev = routeRef.current;
+    if (
+      prev.treeAgentId === params.treeAgentId &&
+      prev.provider === params.provider &&
+      prev.session === params.session
+    ) {
+      return;
+    }
+    routeRef.current = {
+      treeAgentId: params.treeAgentId,
+      provider: params.provider,
+      session: params.session,
+    };
+    const nextTreeAgentId = params.treeAgentId?.trim() || undefined;
+    const nextProvider = parseProviderParam(params.provider);
+    const nextSession = !nextTreeAgentId && params.session
+      ? canonicalRequestSession(params.provider ?? "", params.session)
+      : undefined;
+    setFilters(old => ({
+      ...old,
+      treeAgentId: nextTreeAgentId,
+      provider: nextProvider,
+      session: nextSession,
+      model: undefined,
+      account: undefined,
+      range: nextTreeAgentId || nextSession ? "90d" : old.range,
+      offset: 0,
+    }));
+  }, [params.treeAgentId, params.provider, params.session]);
   const change = (patch: Partial<RequestFilters>) => setFilters(old => ({ ...old, ...patch, offset: 0 }));
   useEffect(() => {
     const nextSearch = text.trim() || undefined;
@@ -46,11 +92,31 @@ export function RequestRecords({ theme, host, layout, navigation, params }: Plug
   });
   const data = query.data, compact = layout.compact || width < 720;
   const k = kit(theme);
-  const activeFilters = [filters.scope !== "all", filters.model, filters.account, filters.session, filters.result !== "all", filters.order !== "newest", filters.range !== "7d"]
+  const activeFilters = [
+    Boolean(filters.treeAgentId),
+    filters.scope !== "all",
+    filters.model,
+    filters.account,
+    filters.session,
+    filters.result !== "all",
+    filters.order !== "newest",
+    filters.range !== "7d",
+  ]
     .filter(Boolean).length;
   const filtersOpen = !compact || showFilters;
   const refresh = () => { force.current = true; void query.refetch(); };
   const shortSession = (id: string) => (id.length > 14 ? id.slice(0, 6) + "…" + id.slice(-4) : id);
+  const treeMeta = filters.treeAgentId && data?.tree?.agentId === filters.treeAgentId ? data.tree : undefined;
+  const treeTitle = filters.treeAgentId ? (treeMeta?.title?.trim() || shortSession(filters.treeAgentId)) : null;
+  const treeBadgeText = treeMeta
+    ? treeMeta.subagentCount <= 0
+      ? t("treeBadgeZero", { sessions: treeMeta.sessionCount })
+      : treeMeta.subagentCount === 1
+        ? (treeMeta.sessionCount === 1 ? t("treeBadgeOneOne") : t("treeBadgeOneMany", { sessions: treeMeta.sessionCount }))
+        : (treeMeta.sessionCount === 1
+          ? t("treeBadgeManyOne", { subagents: treeMeta.subagentCount })
+          : t("treeBadgeMany", { subagents: treeMeta.subagentCount, sessions: treeMeta.sessionCount }))
+    : null;
   const options = (
     all: string,
     entries: { value: string; label: string; description?: string }[],
@@ -168,9 +234,9 @@ export function RequestRecords({ theme, host, layout, navigation, params }: Plug
             try {
               const [provider, session] = JSON.parse(value) as [RequestFilters["provider"], string];
               if (["antigravity", "codex", "grok"].includes(provider ?? "") && typeof session === "string")
-                change({ provider, session, ...(provider !== filters.provider ? { model: undefined, account: undefined } : {}) });
-              else change({ session: value });
-            } catch { change({ session: value }); }
+                change({ treeAgentId: undefined, provider, session, ...(provider !== filters.provider ? { model: undefined, account: undefined } : {}) });
+              else change({ treeAgentId: undefined, session: value });
+            } catch { change({ treeAgentId: undefined, session: value }); }
           }
         }} />
       <Select title={t("result")} icon="ListFilter" value={filters.result} options={[
@@ -181,6 +247,42 @@ export function RequestRecords({ theme, host, layout, navigation, params }: Plug
         { value: "newest", label: t("newest") }, { value: "oldest", label: t("oldest") }, { value: "cache", label: t("lowestCache") },
       ]} onValueChange={({ value }) => change({ order: value })} />
     </View> : null}
+
+    {filters.treeAgentId && treeTitle ? (
+      <View
+        testID="request-tree-banner"
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          paddingHorizontal: 12,
+          paddingVertical: 8,
+          borderRadius: 10,
+          borderWidth: 1,
+          borderColor: k.tone("accent").line,
+          backgroundColor: k.tone("accent").soft,
+        }}
+      >
+        <View style={{ flex: 1, minWidth: 200, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 7 }}>
+          <Icon name="GitBranch" size={14} color={k.tone("accent").fg} />
+          <Text style={[font.caption, { fontWeight: "600", color: k.tone("accent").fg }]}>{t("treeScopeLabel")}</Text>
+          <Text style={{ color: k.c.faint, fontSize: 12 }}>·</Text>
+          <Text numberOfLines={1} style={[font.small, { fontWeight: "600", color: k.c.fg, flexShrink: 1 }]}>{treeTitle}</Text>
+          {treeBadgeText ? <Badge theme={theme} size="xs" tone="accent" variant="outline" label={treeBadgeText} /> : null}
+        </View>
+        <Button
+          theme={theme}
+          testID="request-clear-tree"
+          size="sm"
+          variant="secondary"
+          icon="X"
+          label={t("clearTreeScope")}
+          onPress={() => change({ treeAgentId: undefined })}
+        />
+      </View>
+    ) : null}
 
     {summaryCells ? (
       <View

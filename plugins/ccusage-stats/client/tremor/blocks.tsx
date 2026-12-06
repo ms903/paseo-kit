@@ -51,19 +51,19 @@ export function KpiCard({ theme, label, value, note, icon, tone = "blue", badge,
   const k = kit(theme);
   const [ink, bg] = toneColors(theme, tone);
   const [number, ...suffix] = value.split(" ");
-  const valueText = <Text testID={valueID} numberOfLines={1} style={[tabular, { color: k.c.fg, fontSize: dense ? 20 : 26, lineHeight: dense ? 25 : 31,
-    fontWeight: "600", letterSpacing: dense ? -0.5 : -0.8 }]}>
-    {number}{suffix.length > 0 && <Text style={{ color: k.c.muted, fontSize: 12, fontWeight: "500", letterSpacing: 0 }}> {suffix.join(" ")}</Text>}
+  const valueText = <Text testID={valueID} numberOfLines={1} style={[tabular, { color: k.c.fg, fontSize: dense ? 15.5 : 26, lineHeight: dense ? 19 : 31,
+    fontWeight: "600", letterSpacing: dense ? -0.4 : -0.8 }]}>
+    {number}{suffix.length > 0 && <Text style={{ color: k.c.muted, fontSize: dense ? 11 : 12, fontWeight: "500", letterSpacing: 0 }}> {suffix.join(" ")}</Text>}
   </Text>;
   const noteText = note && <Text style={[font.caption, tabular, { color: k.c.muted }]}>{note}</Text>;
   const body = <>
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-      {icon && <View style={{ backgroundColor: bg, borderRadius: 6, width: dense ? 18 : 22, height: dense ? 18 : 22, alignItems: "center", justifyContent: "center" }}>
-        <Icon name={icon} size={dense ? 11 : 12} color={ink} />
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+      {icon && <View style={{ backgroundColor: bg, borderRadius: 6, width: dense ? 16 : 22, height: dense ? 16 : 22, alignItems: "center", justifyContent: "center" }}>
+        <Icon name={icon} size={dense ? 10 : 12} color={ink} />
       </View>}
       <Text numberOfLines={1} style={[font.micro, { color: k.c.muted, flexShrink: 1 }]}>{label}</Text>
     </View>
-    {dense ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: 6, rowGap: 2 }}>
+    {dense ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: 5, rowGap: 1 }}>
       {valueText}{badge}{noteText}
     </View> : <View style={{ gap: 4 }}>{valueText}{badge}{noteText}</View>}
     {footer && <View style={{ borderTopWidth: 1, borderColor: k.c.lineSoft, paddingTop: dense ? 4 : 8, marginTop: "auto" }}>
@@ -71,7 +71,7 @@ export function KpiCard({ theme, label, value, note, icon, tone = "blue", badge,
     </View>}
   </>;
   const frame: ViewStyle = {
-    flexBasis: "45%", flexGrow: 1, minWidth: 128, paddingHorizontal: dense ? 10 : 14, paddingVertical: dense ? 8 : 14, gap: dense ? 4 : 10,
+    flexBasis: "45%", flexGrow: 1, minWidth: 128, paddingHorizontal: dense ? 9 : 14, paddingVertical: dense ? 4 : 14, gap: dense ? 2 : 10,
   };
   if (!onPress) return <View testID={testID} style={[cardSurface(theme), frame]}>{body}</View>;
   return <Pressable testID={testID} accessibilityRole="tab" accessibilityState={{ selected: !!selected }} aria-selected={!!selected} onPress={onPress}
@@ -101,7 +101,7 @@ export function Tabs<K extends string>({ theme, items, selected, onSelect, label
       const color = on ? solid ? k.c.fg : k.c.accent : k.c.muted;
       return <Pressable key={item.key} accessibilityRole="tab" accessibilityState={{ selected: on }} aria-selected={on}
         testID={item.id} onPress={() => onSelect(item.key)} style={({ pressed, hovered }: PressState) => [{
-          flexGrow: fit ? 0 : 1, flexShrink: fit ? 0 : 1, flexBasis: fit ? "auto" : 0, minWidth: 68, paddingHorizontal: 10, paddingVertical: dense ? 4 : 6, minHeight: dense ? 30 : solid ? 34 : 40,
+          flexGrow: fit ? 0 : 1, flexShrink: fit ? 0 : 1, flexBasis: fit ? "auto" : 0, minWidth: 68, paddingHorizontal: 10, paddingVertical: dense ? 2 : 6, minHeight: dense ? 26 : solid ? 34 : 40,
           alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 6,
           borderRadius: solid ? 8 : 0, borderBottomWidth: solid ? 1 : 2, borderTopWidth: solid ? 1 : 0, borderLeftWidth: solid ? 1 : 0, borderRightWidth: solid ? 1 : 0,
           borderColor: solid ? (on ? k.c.lineSoft : "transparent") : on ? k.c.accent : "transparent",

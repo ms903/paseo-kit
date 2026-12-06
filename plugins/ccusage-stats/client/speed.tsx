@@ -170,7 +170,7 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
   </>;
 
   return (
-    <View testID="usage-session-speed" style={{ gap: 10 }}>
+    <View testID="usage-session-speed" style={{ gap: dense ? 4 : 10 }}>
       <PerformancePanel theme={theme} hostId={hostId} target={target} active={active} observed={observed} dense={dense}
         saved={main} basic={diagnostics.data} provider={"provider" in target ? target.provider : provider}
         speed={main ? labelRate(main, copy) : undefined} speedNote={speedNote}>

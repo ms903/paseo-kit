@@ -150,12 +150,12 @@ export function Composition({ theme, usage, legend, dense = false }: {
   const total = Math.max(usage.totalTokens, 1);
   if (legend) {
     // Tremor KPI Card 21: a segmented token bar and an inline, wrapping key.
-    return <View style={{ gap: dense ? 5 : 12 }}>
+    return <View style={{ gap: dense ? 3 : 12 }}>
       <ShareBar theme={theme} segments={parts} height={dense ? 4 : 7} />
-      <View style={{ flexDirection: "row", flexWrap: "wrap", rowGap: dense ? 2 : 9, columnGap: 6 }}>
-        {parts.map((part, index) => <View key={part.key} style={{ flexBasis: "46%", flexGrow: 1, flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <View style={{ width: 8, height: 8, borderRadius: 2, backgroundColor: part.swatch.color }} />
-          <Text style={[tabular, { flexShrink: 1, color: k.c.muted, fontSize: 12 }]}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", rowGap: dense ? 1 : 9, columnGap: 6 }}>
+        {parts.map((part, index) => <View key={part.key} style={{ flexBasis: "46%", flexGrow: 1, flexDirection: "row", alignItems: "center", gap: 5 }}>
+          <View style={{ width: dense ? 7 : 8, height: dense ? 7 : 8, borderRadius: 2, backgroundColor: part.swatch.color }} />
+          <Text style={[tabular, { flexShrink: 1, color: k.c.muted, fontSize: dense ? 11 : 12, lineHeight: dense ? 14 : 17 }]}>
             {legend[index]} <Text style={{ color: k.c.fg, fontWeight: "600" }}>{formatTokens(part.value)}</Text>
             {" · " + formatPercent(part.value / total)}
           </Text>

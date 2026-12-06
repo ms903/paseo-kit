@@ -4,7 +4,7 @@ import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
-import { Pressable, ScrollView, Text, View, type PressableStateCallbackType, type ViewStyle } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, Text, View, type PressableStateCallbackType, type ViewStyle } from "react-native";
 import { updatePricesRpc, type UsagePeriod, type UsageView } from "../shared/usage";
 import { AgentFilterButton, AgentFilterOptions } from "./agent-filter";
 import { Legend, PERIOD_LABEL_KEYS, PERIOD_OPTIONS, PeriodBars, Segmented } from "./charts";
@@ -20,7 +20,7 @@ import { AgentList, Composition, FONT, TodayUsage } from "./summary";
 import { RefreshUsageButton, UsageRefreshStatus } from "./refresh";
 import { SessionList } from "./session-list";
 import { Tabs } from "./tremor/blocks";
-import { Button, EmptyState, font, IconButton, IconTile, kit, Notice, tabular } from "./ui-kit";
+import { EmptyState, font, IconButton, IconTile, kit, motion, Notice, tabular } from "./ui-kit";
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
 
@@ -198,15 +198,15 @@ function Body({
       <View style={{ flexDirection: narrow ? "column" : "row", alignItems: narrow ? "flex-start" : "center", flexWrap: "wrap", gap: 8 }}>
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, maxWidth: "100%" }}>
           {options.length > 1 ? <Segmented theme={theme} options={options} value={kind} onChange={changeKind} accessibilityLabel={t("periodLabel")} /> : null}
-          {agentOptions.length ? <AgentFilterButton theme={theme} agent={agent} open={agentFilterOpen}
+          {agentOptions.length ? <AgentFilterButton theme={theme} agent={agent} open={agentFilterOpen} compact={narrow}
             toggle={() => setAgentFilterOpen(open => !open)} clear={() => selectAgent(null)} /> : null}
         </View>
-        <View style={{ flex: narrow ? undefined : 1, minWidth: 0, alignSelf: "stretch", justifyContent: "center" }}>
+        <View style={{ flex: narrow ? undefined : 1, minWidth: 0, alignSelf: narrow ? "stretch" : "center", justifyContent: "center" }}>
           {updated}
         </View>
         {actions}
       </View>
-      {agentFilterOpen ? <AgentFilterOptions theme={theme} options={agentOptions} order={unfilteredReport.agents}
+      {agentFilterOpen ? <AgentFilterOptions theme={theme} options={agentOptions} order={unfilteredReport.agents} compact={narrow}
         agent={agent} onSelect={selectAgent} /> : null}
       {report.refreshing ? <UsageRefreshStatus theme={theme} progress={report.progress} /> : null}
       {report.refreshError && !report.refreshing ? (
@@ -305,7 +305,14 @@ export type UsageScreenComponentProps = PluginScreenProps & {
 export function UsageScreen(props: UsageScreenComponentProps) {
   return (
     <HostUsageScreen
-      key={[props.host.id, props.params.view, props.params.agent, props.params.provider, props.params.session].join(":")}
+      key={[
+        props.host.id,
+        props.params.view,
+        props.params.agent,
+        props.params.provider,
+        props.params.session,
+        props.params.treeAgentId,
+      ].join(":")}
       {...props}
     />
   );
@@ -332,11 +339,35 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
     },
     onError: () => toast.error(t("updatePricesFailed")),
   });
+  const k = kit(theme);
+  const priceLabel = priceUpdate.isPending ? t("updatingPrices") : t("updatePrices");
   const actions = (
-    <View style={{ alignSelf: layout.compact ? "flex-start" : "flex-end", flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+    <View style={{ alignSelf: layout.compact ? "flex-start" : "center", flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
       <RefreshUsageButton theme={theme} hostId={host.id} refreshing={!error && (isPending || !!data?.refreshing)} />
-      <Button theme={theme} icon="Tags" busy={priceUpdate.isPending} onPress={() => priceUpdate.mutate(host.id)}
-        label={priceUpdate.isPending ? t("updatingPrices") : t("updatePrices")} />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={priceLabel}
+        accessibilityState={{ busy: priceUpdate.isPending, disabled: priceUpdate.isPending }}
+        disabled={priceUpdate.isPending}
+        onPress={() => priceUpdate.mutate(host.id)}
+        style={({ hovered, pressed }: HoverState) => [{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: 6,
+          minHeight: 36,
+          height: 36,
+          paddingHorizontal: 12,
+          borderRadius: 9,
+          borderWidth: 1,
+          borderColor: k.c.line,
+          opacity: priceUpdate.isPending ? 0.65 : 1,
+          backgroundColor: pressed ? k.c.press : hovered ? k.c.hover : k.c.raised,
+        }, motion()]}
+      >
+        {priceUpdate.isPending ? <ActivityIndicator size="small" color={k.c.fg} /> : <Icon name="Tags" size={14} color={k.c.fg} />}
+        <Text numberOfLines={1} style={[font.small, { fontWeight: "600", color: k.c.fg }]}>{priceLabel}</Text>
+      </Pressable>
     </View>
   );
   return (
@@ -370,7 +401,7 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
           </View>
         </View>
         {view === "requests" ? (
-          <RequestRecords key={`${host.id}:${params.provider ?? ""}:${params.session ?? ""}`} {...props} />
+          <RequestRecords key={`${host.id}:${params.provider ?? ""}:${params.session ?? ""}:${params.treeAgentId ?? ""}`} {...props} />
         ) : data ? (
           <Body
             key={`${host.id}:${initialKind}:${params.period ?? ""}`}

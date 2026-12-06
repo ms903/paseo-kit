@@ -7,6 +7,7 @@ import { Text, View } from "react-native";
 import { agyPerformanceRpc, diagnosticsRpc, metricIds, rosterRpc,
   type AgentPhase, type Measures, type MetricId, type PerformanceTarget, type Point, type TurnPerformance } from "../shared/performance";
 import type { SessionSpeedSample } from "../shared/speed";
+import { agentLabel } from "./format";
 import { formatDuration, outputRate, type ObservedTurn } from "./live-speed-display";
 import { useSpeedMessages } from "./speed-messages";
 import { cardGrid, cardSurface, KpiCard, StatusBadge, Tabs, toneColors } from "./tremor/blocks";
@@ -59,37 +60,87 @@ function Metrics({ values, baseline, theme, copy, requests, dense }: {
 function Roster({ hostId, agentId, theme, copy, dense }: { hostId: string; agentId: string; theme: PluginTheme; copy: Copy; dense: boolean }) {
   const read = useRpc(rosterRpc);
   const [scope, setScope] = useState<"session" | "active">("session");
-  const { t } = copy;
+  const { t, locale } = copy;
   const query = useQuery({ queryKey: ["usage-roster", hostId, agentId, scope], queryFn: () => read({ agentId, scope }), refetchInterval: 5000, retry: false });
   const k = kit(theme);
   const muted = { color: k.c.muted, fontSize: 12, lineHeight: 17 };
-  return <View style={{ gap: dense ? 6 : 8 }}>
+  const rawMembers = query.data?.members ?? [];
+  const byId = new Map(rawMembers.map(m => [m.id, m]));
+  const depthOf = (id: string) => {
+    let d = 0, cur = byId.get(id)?.parent ?? null;
+    const seen = new Set([id]);
+    while (cur && byId.has(cur) && !seen.has(cur) && d < 4) {
+      seen.add(cur);
+      d += 1;
+      cur = byId.get(cur)?.parent ?? null;
+    }
+    return d;
+  };
+  const childrenByParent = new Map<string, typeof rawMembers>();
+  const roots: typeof rawMembers = [];
+  for (const m of rawMembers) {
+    if (m.parent && byId.has(m.parent) && m.parent !== m.id) {
+      const list = childrenByParent.get(m.parent) ?? [];
+      list.push(m);
+      childrenByParent.set(m.parent, list);
+    } else {
+      roots.push(m);
+    }
+  }
+  const orderedMembers: typeof rawMembers = [];
+  const visited = new Set<string>();
+  const walk = (m: (typeof rawMembers)[number]) => {
+    if (visited.has(m.id)) return;
+    visited.add(m.id);
+    orderedMembers.push(m);
+    for (const child of childrenByParent.get(m.id) ?? []) walk(child);
+  };
+  for (const r of roots) walk(r);
+  for (const m of rawMembers) walk(m);
+
+  return <View style={{ gap: dense ? 4 : 8 }}>
     <Tabs<"session" | "active"> theme={theme} label={t("roster")} solid dense={dense} selected={scope} onSelect={setScope}
       items={[{ key: "session", text: t("sessionTree") }, { key: "active", text: t("hostActive") }]} />
-    {query.data?.members.map(m => <View key={m.id} style={{ flexDirection: "row", gap: 8, marginLeft: m.parent ? 14 : 0 }}>
-      {m.parent ? <View style={{ width: 10, alignItems: "flex-start" }}>
-        <View style={{ width: 1, flex: 1, backgroundColor: k.c.line, marginLeft: 4 }} />
-      </View> : null}
-      <View style={[cardSurface(theme), { flex: 1, minWidth: 0, padding: dense ? 9 : 13, gap: dense ? 3 : 6, overflow: "hidden",
-        borderLeftWidth: 3, borderLeftColor: toneColors(theme, phaseTones[m.phase])[0] }]}>
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <Icon name={m.parent ? "GitBranch" : "Bot"} size={13} color={k.c.muted} />
-          <Text style={[font.micro, { color: k.c.muted }]}>{t(m.parent ? "subagent" : "agent")}</Text>
+    {orderedMembers.map(m => {
+      const depth = depthOf(m.id);
+      const isArchived = m.phase === "archived";
+      const providerFamily = m.provider && m.provider !== "unknown" ? m.provider.split("/")[0] : undefined;
+      const providerText = providerFamily ? agentLabel(providerFamily, locale) : null;
+      const metaText = [
+        providerText,
+        m.model && m.model !== m.provider ? m.model : (!providerText ? m.model || m.provider : null),
+        m.mode,
+        m.effort,
+        m.thinking && t("thinkingAt", { value: reading("thinking", m.thinking, copy) }),
+      ].filter(Boolean).join(" · ");
+      return <View key={m.id} style={{ flexDirection: "row", gap: 6, marginLeft: depth * 10 }}>
+        {depth > 0 ? <View style={{ width: 8, alignItems: "flex-start" }}>
+          <View style={{ width: 1, flex: 1, backgroundColor: k.c.line, marginLeft: 3 }} />
+        </View> : null}
+        <View style={[cardSurface(theme), {
+          flex: 1, minWidth: 0, paddingVertical: dense ? 5 : 12, paddingHorizontal: dense ? 9 : 13, gap: dense ? 1 : 6, overflow: "hidden",
+          backgroundColor: isArchived ? k.c.well : k.c.raised,
+          borderLeftWidth: 3, borderLeftColor: isArchived ? k.c.line : toneColors(theme, phaseTones[m.phase])[0],
+        }]}>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+              <Icon name={m.parent ? "GitBranch" : "Bot"} size={12} color={k.c.muted} />
+              <Text style={[font.micro, { color: k.c.muted }]}>{t(m.parent ? "subagent" : "agent")}</Text>
+            </View>
+            <StatusBadge theme={theme} tone={phaseTones[m.phase]} icon={isArchived ? "Archive" : undefined} label={t(m.phase)} dot={!isArchived} />
+          </View>
+          <Text numberOfLines={1} style={[font.label, { fontSize: dense ? 12.5 : 13, lineHeight: dense ? 16 : 18, color: isArchived ? k.c.muted : k.c.fg }]}>{m.title}</Text>
+          {metaText ? <Text numberOfLines={1} style={[muted, { fontSize: dense ? 11 : 12, lineHeight: dense ? 14 : 17 }]}>{metaText}</Text> : null}
+          {m.request && <View style={{ borderTopWidth: 1, borderColor: k.c.lineSoft, paddingTop: dense ? 4 : 7 }}>
+            <Text style={[muted, tabular, { fontSize: 11 }]}>{[t("lastRequestMeta"), m.request.model, m.request.mode,
+              m.request.thinking && t("thinkingAt", { value: reading("thinking", m.request.thinking, copy) })].filter(Boolean).join(" · ")}</Text>
+          </View>}
         </View>
-        <StatusBadge theme={theme} tone={phaseTones[m.phase]} label={t(m.phase)} dot />
-      </View>
-      <Text numberOfLines={2} style={[font.label, { fontSize: 14, color: k.c.fg }]}>{m.title}</Text>
-      <Text style={muted}>{[m.model || m.provider, m.mode, m.effort, m.thinking && t("thinkingAt", { value: reading("thinking", m.thinking, copy) })].filter(Boolean).join(" · ")}</Text>
-      {m.request && <View style={{ borderTopWidth: 1, borderColor: k.c.lineSoft, paddingTop: dense ? 4 : 7 }}>
-        <Text style={[muted, tabular, { fontSize: 11 }]}>{[t("lastRequestMeta"), m.request.model, m.request.mode,
-          m.request.thinking && t("thinkingAt", { value: reading("thinking", m.request.thinking, copy) })].filter(Boolean).join(" · ")}</Text>
-      </View>}
-      </View>
-    </View>)}
+      </View>;
+    })}
     {query.isPending ? <View style={{ gap: 6 }}><Skeleton theme={theme} height={dense ? 48 : 72} /><Skeleton theme={theme} height={dense ? 48 : 72} /></View>
       : query.isError ? <Notice theme={theme} tone="danger" body={t("rosterError")} />
-      : !query.data?.members.length ? <EmptyState theme={theme} compact icon="Bot" title={t("noActive")} /> : null}
+      : !orderedMembers.length ? <EmptyState theme={theme} compact icon="Bot" title={t("noActive")} /> : null}
     {query.data?.partial && <Notice theme={theme} tone="warning" body={t("rosterPartial")} />}
   </View>;
 }
@@ -133,7 +184,7 @@ export function PerformancePanel({ theme, hostId, target, active, observed, save
   const sample = requests ? native.data : turn;
   const baseline = (requests ? native.data?.baseline : latest?.baseline) ?? {};
   const hasComparison = metricIds.some(id => baseline[id] && baseline[id]?.basis === sample?.values[id]?.basis);
-  return <View style={{ gap: dense ? 7 : 14 }}>
+  return <View style={{ gap: dense ? 3.5 : 14 }}>
     <Tabs<Section> theme={theme} label={t("sessionUsage")} items={tabs} selected={section} onSelect={setSection} dense={dense} />
     {section === "overview" && <>
       <View style={cardGrid}>

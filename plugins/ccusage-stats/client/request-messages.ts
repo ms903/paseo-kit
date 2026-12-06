@@ -19,6 +19,13 @@ const en = {
   modelBasis: "Model source", open: "Open conversation", copy: "Copy record", copied: "Record copied", effort: "Reasoning", tier: "Service tier",
   anomaly: "Cache comparison", before: "Previous", after: "Current", gap: "Interval", details: "Request details", collapse: "Collapse record",
   filters: "Filters", byAccount: "By account", partialCost: "Partly unpriced", clearSearch: "Clear search",
+  treeScopeLabel: "Session tree",
+  treeBadgeOneOne: "+1 subagent · 1 session",
+  treeBadgeOneMany: "+1 subagent · {{sessions}} sessions",
+  treeBadgeManyOne: "+{{subagents}} subagents · 1 session",
+  treeBadgeMany: "+{{subagents}} subagents · {{sessions}} sessions",
+  treeBadgeZero: "{{sessions}} sessions",
+  clearTreeScope: "Clear tree filter",
 };
 const zh: typeof en = {
   requests: "请求记录", overview: "概览", time: "时间", model: "模型", result: "结果", speedLatency: "速度 / 延迟",
@@ -40,10 +47,25 @@ const zh: typeof en = {
   modelBasis: "模型来源", open: "打开会话", copy: "复制记录", copied: "已复制记录", effort: "思考级别", tier: "执行档位",
   anomaly: "缓存对比", before: "上次", after: "本次", gap: "间隔", details: "请求详情", collapse: "收起记录",
   filters: "筛选", byAccount: "按账号", partialCost: "部分未定价", clearSearch: "清除搜索",
+  treeScopeLabel: "会话树范围",
+  treeBadgeOneOne: "含 1 个子代理 · 1 个会话",
+  treeBadgeOneMany: "含 1 个子代理 · {{sessions}} 个会话",
+  treeBadgeManyOne: "含 {{subagents}} 个子代理 · 1 个会话",
+  treeBadgeMany: "含 {{subagents}} 个子代理 · {{sessions}} 个会话",
+  treeBadgeZero: "共 {{sessions}} 个会话",
+  clearTreeScope: "清除子树筛选",
 };
 const messages = typeof defineTranslations === "function" && typeof useTranslation === "function"
   ? defineTranslations({ resources: { en, "zh-CN": zh } }) : null;
-export type RequestText = (key: keyof typeof en) => string;
+export type RequestText = (key: keyof typeof en, options?: Record<string, string | number>) => string;
+function interpolate(template: string, options?: Record<string, string | number>): string {
+  if (!options) return template;
+  return template.replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(options[k] ?? ""));
+}
 export const requestRecordsTitle = messages?.message("requests") ?? "Request records";
-export const useRequestText: () => { t: RequestText; locale: string } = messages ? () => useTranslation(messages) :
-  () => ({ t: key => en[key], locale: "en-US" });
+export const useRequestText: () => { t: RequestText; locale: string } = messages
+  ? () => {
+      const { t, locale } = useTranslation(messages);
+      return { t: (key, options) => (t as RequestText)(key, options), locale };
+    }
+  : () => ({ t: (key, options) => interpolate(en[key], options), locale: "en-US" });
