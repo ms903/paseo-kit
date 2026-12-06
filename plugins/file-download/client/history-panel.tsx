@@ -14,6 +14,7 @@ import {
 import { formatAgo, formatBytes, formatPercent } from "./format";
 import { isWeb } from "./web";
 import { localizeDownloadError, useDownloadLabels } from "./messages";
+import { Badge, Button, EmptyState, font, IconButton, kit, tabular } from "./ui-kit";
 
 type Rpc = PluginClientContext["rpc"];
 
@@ -29,39 +30,34 @@ export function createHistoryPanel(rpc: Rpc) {
     }, [records]);
     const historyCount = records.length - activeCount;
     const padding = layout.compact ? 12 : 16;
-    const muted = theme.colors.foregroundMuted;
+    const k = kit(theme);
     return (
-      <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, padding, paddingBottom: 8 }}>
-          <Text style={{ flex: 1, color: theme.colors.foreground, fontSize: 17, fontWeight: "600" }} accessibilityRole="header">{t("downloads")}</Text>
+      <View style={{ flex: 1, backgroundColor: k.c.bg }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, padding, paddingBottom: 10 }}>
+          <View style={{ width: 30, height: 30, borderRadius: 9, alignItems: "center", justifyContent: "center",
+            backgroundColor: k.tone("accent").soft, borderWidth: 1, borderColor: k.tone("accent").line }}>
+            <Icon name="Download" size={15} color={k.tone("accent").fg} />
+          </View>
+          <Text style={[font.title, { flex: 1, color: k.c.fg }]} accessibilityRole="header">{t("downloads")}</Text>
+          {activeCount > 0 ? <Badge theme={theme} size="sm" tone="accent" dot label={String(activeCount)} /> : null}
           {historyCount > 0 ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={clearFinishedRecords}
-              testID="downloads-clear-history" style={{ minHeight: layout.compact ? 44 : 32, justifyContent: "center", paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6, borderWidth: 1, borderColor: theme.colors.border }}
-            >
-              <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>{t("clear")}</Text>
-            </Pressable>
+            <Button theme={theme} size="sm" variant="ghost" icon="ListX" testID="downloads-clear-history" label={t("clear")} onPress={clearFinishedRecords} />
           ) : null}
         </View>
         {records.length === 0 ? (
-          <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 32 }}>
-            <Icon name="Download" size={24} color={muted} />
-            <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "500", textAlign: "center" }}>{t("empty")}</Text>
-            <Text style={{ color: muted, fontSize: 12, textAlign: "center", maxWidth: 360 }}>
-              {t(isWeb ? "desktopHint" : "nativeHint")}
-            </Text>
+          <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+            <EmptyState theme={theme} icon="Download" title={t("empty")} body={t(isWeb ? "desktopHint" : "nativeHint")} />
           </View>
         ) : (
           <FlatList
             data={ordered}
             keyExtractor={(record) => record.id}
-            contentContainerStyle={{ paddingHorizontal: 6, paddingBottom: 24 }}
+            contentContainerStyle={{ paddingHorizontal: layout.compact ? 8 : 12, paddingBottom: 24, gap: 6 }}
             renderItem={({ item, index }) => {
               const section = index === 0 && activeCount ? "active" : index === activeCount ? "history" : null;
               return <View>
                 {section && <Text accessibilityRole="header" testID={`downloads-${section}`}
-                  style={{ marginHorizontal: 8, marginTop: 8, marginBottom: 3, color: muted, fontSize: 12, fontWeight: "600" }}>
+                  style={[font.micro, tabular, { marginHorizontal: 4, marginTop: 10, marginBottom: 6, color: k.c.muted }]}>
                   {t(section)} · {section === "active" ? activeCount : historyCount}
                 </Text>}
                 <RecordRow theme={theme} compact={layout.compact} record={item} rpc={rpc} />
@@ -88,7 +84,9 @@ function RecordRow({
   const toast = useToast();
   const { t, locale } = useDownloadLabels();
   const workspaceName = useWorkspace(record.workspaceId, (workspace) => ({ name: workspace.title ?? workspace.name }))?.name;
-  const muted = theme.colors.foregroundMuted;
+  const k = kit(theme);
+  const muted = k.c.muted;
+  const tone = record.status === "failed" ? "danger" : record.status === "canceled" ? "neutral" : record.status === "downloading" ? "accent" : "success";
   const separator = Math.max(record.path.lastIndexOf("/"), record.path.lastIndexOf("\\"));
   const directory = separator < 0 ? "" : record.path.slice(0, separator) || record.path[0];
   const progress = record.total > 0 ? Math.min(100, 100 * record.received / record.total) : 0;
@@ -102,17 +100,17 @@ function RecordRow({
         : record.status === "canceled" ? t("canceled") : [t("done"), formatBytes(record.total), record.completedAt != null && formatAgo(record.completedAt, Date.now(), locale)].filter(Boolean).join(" · ");
   return (
     <View
-      style={{ flexDirection: "row", alignItems: "center", gap: compact ? 3 : 8, minHeight: 56, paddingHorizontal: compact ? 4 : 10, paddingVertical: 7 }}
+      style={{ flexDirection: "row", alignItems: "center", gap: compact ? 4 : 10, minHeight: 60, paddingHorizontal: compact ? 8 : 12, paddingVertical: 9,
+        borderRadius: 12, borderWidth: 1, borderColor: record.status === "failed" ? k.tone("danger").line : k.c.lineSoft, backgroundColor: k.c.raised }}
     >
-      {!compact && <View style={{ width: 32, height: 32, borderRadius: 8, backgroundColor: theme.colors.surface2,
-        alignItems: "center", justifyContent: "center", marginRight: 4 }}>
-        {record.status === "downloading" ? <ActivityIndicator size="small" color={theme.colors.accent} /> :
+      {!compact && <View style={{ width: 34, height: 34, borderRadius: 10, backgroundColor: k.tone(tone).soft,
+        alignItems: "center", justifyContent: "center" }}>
+        {record.status === "downloading" ? <ActivityIndicator size="small" color={k.c.accent} /> :
           <Icon name={record.status === "failed" ? "CircleAlert" : record.status === "canceled" ? "CircleMinus" : "FileCheck"}
-            size={17} color={record.status === "failed" ? theme.colors.statusDanger :
-              record.status === "canceled" ? muted : theme.colors.statusSuccess} />}
+            size={16} color={tone === "neutral" ? muted : k.tone(tone).fg} />}
       </View>}
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-        <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "500" }}>
+        <Text numberOfLines={1} style={{ color: k.c.fg, fontSize: 13, lineHeight: 18, fontWeight: "600" }}>
           {record.name}
         </Text>
         <Text numberOfLines={1} style={{ color: muted, fontSize: 11 }}>
@@ -121,15 +119,15 @@ function RecordRow({
         <Text
           numberOfLines={2}
           selectable
-          style={{ color: record.status === "failed" ? theme.colors.statusDanger : muted, fontSize: 11 }}
+          style={[tabular, { color: record.status === "failed" ? k.tone("danger").fg : muted, fontSize: 11 }]}
         >
           {status}
         </Text>
         {record.status === "downloading" && record.total > 0 && <View accessible accessibilityRole="progressbar" accessibilityLabel={record.name}
           aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.floor(progress)}
           accessibilityValue={{ min: 0, max: 100, now: Math.floor(progress) }}
-          style={{ height: 3, borderRadius: 2, backgroundColor: theme.colors.surface2, overflow: "hidden", marginTop: 3 }}>
-          <View style={{ height: 3, width: `${progress}%`, backgroundColor: theme.colors.accent }} />
+          style={{ height: 4, borderRadius: 2, backgroundColor: k.c.track, overflow: "hidden", marginTop: 4 }}>
+          <View style={{ height: 4, borderRadius: 2, width: `${progress}%`, backgroundColor: k.c.accent }} />
         </View>}
       </View>
       {record.status !== "downloading" && <RowButton
@@ -170,18 +168,5 @@ function RowButton({
   label: string;
   onPress(): void;
 }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      onPress={onPress}
-      style={(state) => ({
-        width: 44, minHeight: 44, alignItems: "center", justifyContent: "center",
-        borderRadius: 6,
-        backgroundColor: (state as { hovered?: boolean }).hovered || state.pressed ? theme.colors.surface2 : "transparent",
-      })}
-    >
-      <Icon name={icon} size={16} color={theme.colors.foregroundMuted} />
-    </Pressable>
-  );
+  return <IconButton theme={theme} icon={icon} label={label} onPress={onPress} size={36} />;
 }

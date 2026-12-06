@@ -1,13 +1,14 @@
 import { useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { SettingsAction, SettingsCard, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
-import { Text } from "react-native";
+import { View } from "react-native";
+import { Skeleton } from "./ui-kit";
 import { useDownloadLabels } from "./messages";
 import { downloadSettings } from "../shared/settings";
 
 export function DownloadSettingsScreen({ theme }: PluginSurfaceProps) {
   const settings = useSettings(downloadSettings);
   const { t } = useDownloadLabels();
-  if (settings.status === "loading") return <Text style={{ color: theme.colors.foregroundMuted }}>{t("loading")}</Text>;
+  if (settings.status === "loading") return <View accessibilityLabel={t("loading")} style={{ gap: 8, padding: 12 }}><Skeleton theme={theme} width="40%" /><Skeleton theme={theme} height={44} /></View>;
   if (settings.status !== "ready") {
     return <SettingsCard><SettingsAction label={settings.error} actionLabel={t("retrySettings")}
       onPress={() => { void settings.reload(); }} /></SettingsCard>;

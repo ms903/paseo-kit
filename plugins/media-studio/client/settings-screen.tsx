@@ -6,6 +6,7 @@ import { Pressable, Text, View } from "react-native";
 import { hostCheckRpc, statusRpc, storageRpc, storageCleanRpc } from "../shared/rpc";
 import { settingsDefinition, type MediaStudioSettings } from "../shared/settings";
 import { messages } from "./i18n";
+import { kit } from "./ui-kit";
 
 type TextKey = "ffmpegPath" | "ffprobePath" | "uploadFolder" | "framesFolder" | "agentToolProviders" | "remoteHosts" | "remoteFfmpeg";
 
@@ -119,7 +120,7 @@ export function SettingsScreen({ theme }: PluginSurfaceProps) {
       <SettingsCard>
         <Pressable accessibilityRole="button" accessibilityState={{ expanded: pathsOpen }} onPress={() => setPathsOpen(open => !open)}
           style={({ pressed }) => ({ paddingHorizontal: 14, minHeight: 48, flexDirection: "row", alignItems: "center", gap: 8,
-            backgroundColor: pressed ? colors.surface2 : "transparent" })}>
+            backgroundColor: pressed ? kit(theme).c.press : "transparent" })}>
           <Icon name="FolderCog" size={16} color={colors.foregroundMuted} />
           <Text style={{ flex: 1, fontSize: 14, fontWeight: "500", color: colors.foreground }}>{t("settings.pathsTitle")}</Text>
           <Icon name={pathsOpen ? "ChevronUp" : "ChevronDown"} size={16} color={colors.foregroundMuted} />

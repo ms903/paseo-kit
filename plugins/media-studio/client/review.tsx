@@ -9,6 +9,7 @@ import { grabRpc, notesAddRpc, type MediaInfo } from "../shared/rpc";
 import { messages } from "./i18n";
 import { Chip, IconButton, NO_OUTLINE } from "./ui";
 import { isMac, isWeb } from "./web";
+import { kit } from "./ui-kit";
 
 const PARENT_LABEL = "paseo.parent-agent-id";
 
@@ -178,9 +179,9 @@ export function ReviewBox({
 
       style={{
         borderWidth: 1,
-        borderColor: colors.border,
+        borderColor: kit(theme).c.lineSoft,
         borderRadius: 12,
-        backgroundColor: colors.surface1,
+        backgroundColor: kit(theme).c.well,
         paddingHorizontal: 10,
         paddingTop: 8,
         paddingBottom: 6,
@@ -191,7 +192,7 @@ export function ReviewBox({
         value={note}
         onChangeText={setNote}
         placeholder={target.info.kind === "image" ? t("review.placeholderImage") : t("review.placeholder")}
-        placeholderTextColor={colors.foregroundMuted}
+        placeholderTextColor={kit(theme).c.faint}
         multiline
         {...({
           onKeyPress: (event: { nativeEvent: { key?: string; metaKey?: boolean; ctrlKey?: boolean }; preventDefault?: () => void }) => {
@@ -263,7 +264,7 @@ export function ReviewBox({
                 paddingVertical: 10,
                 paddingHorizontal: 12,
                 borderRadius: 8,
-                backgroundColor: entry.id === targetId || pressed ? colors.surface2 : "transparent",
+                backgroundColor: entry.id === targetId ? kit(theme).c.overlay : pressed ? kit(theme).c.press : "transparent",
               })}
             >
               <View

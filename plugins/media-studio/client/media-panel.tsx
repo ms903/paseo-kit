@@ -17,6 +17,7 @@ import type { WebFile } from "./web";
 import { discardPending, matchesPending, resumePending, uploadFiles } from "./transfers";
 import { Button, Chip, IconButton, Kbd, Message, NO_OUTLINE, ProgressBar, Segmented, kindIcon, timeAgo } from "./ui";
 import { attachDropTarget, focusIsFree, isShown, isWeb, listenForKeys, pickFiles } from "./web";
+import { kit } from "./ui-kit";
 
 const tabStateSchema = z.object({
   selected: z.string().nullable(),
@@ -76,16 +77,16 @@ function EntryRow({
         paddingRight: 10,
         paddingVertical: 6,
         borderRadius: 8,
-        backgroundColor: selected ? colors.surface2 : state.pressed || (state as { hovered?: boolean }).hovered ? colors.surface1 : "transparent",
+        backgroundColor: selected ? kit(theme).c.overlay : state.pressed ? kit(theme).c.press : (state as { hovered?: boolean }).hovered ? kit(theme).c.hover : "transparent",
       })}
     >
-      <View style={{ position: "absolute", left: 0, top: 10, bottom: 10, width: 3, borderRadius: 2, backgroundColor: selected ? colors.accent : "transparent" }} />
+      <View style={{ position: "absolute", left: 0, top: 12, bottom: 12, width: 2, borderRadius: 1, backgroundColor: selected ? colors.accent : "transparent" }} />
       {isDir ? (
         <View style={{ width: 76, height: 44, alignItems: "center", justifyContent: "center" }}>
           <Icon name="Folder" size={22} color={colors.foregroundMuted} />
         </View>
       ) : (
-        <View style={{ width: 76, height: 44, borderRadius: 6, overflow: "hidden", backgroundColor: colors.surface2, alignItems: "center", justifyContent: "center" }}>
+        <View style={{ width: 76, height: 44, borderRadius: 8, overflow: "hidden", backgroundColor: kit(theme).c.well, borderWidth: 1, borderColor: kit(theme).c.lineSoft, alignItems: "center", justifyContent: "center" }}>
           {poster.data ? (
             <Image source={{ uri: poster.data }} resizeMode="cover" style={{ width: 76, height: 44 }} />
           ) : (
@@ -170,7 +171,7 @@ function SourcePicker({
                 paddingVertical: 10,
                 paddingHorizontal: 12,
                 borderRadius: 8,
-                backgroundColor: selected || pressed ? colors.surface2 : "transparent",
+                backgroundColor: selected ? kit(theme).tone("accent").soft : pressed ? kit(theme).c.press : "transparent",
               })}
             >
               <Icon name={option.icon} size={16} color={selected ? colors.accent : colors.foregroundMuted} />
@@ -187,11 +188,11 @@ function SourcePicker({
             value={draft}
             onChangeText={setDraft}
             placeholder={remoteHosts[0] ? `${remoteHosts[0]}:/path/to/renders` : "/path/to/footage"}
-            placeholderTextColor={colors.foregroundMuted}
+            placeholderTextColor={kit(theme).c.faint}
             autoCapitalize="none"
             autoCorrect={false}
             onSubmitEditing={() => draft.trim() && onChoose(draft.trim())}
-            style={{ flex: 1, height: 34, borderWidth: 1, borderColor: colors.border, borderRadius: 8, paddingHorizontal: 10, color: colors.foreground, fontSize: 13 }}
+            style={{ flex: 1, height: 34, borderWidth: 1, borderColor: kit(theme).c.lineSoft, borderRadius: 8, paddingHorizontal: 10, color: colors.foreground, fontSize: 13, backgroundColor: kit(theme).c.well }}
           />
           <Button theme={theme} primary label={t("panel.go")} disabled={!draft.trim()} onPress={() => onChoose(draft.trim())} />
         </View>
@@ -297,7 +298,7 @@ function PendingUploads({
   const { colors } = theme;
   if (uploads.length === 0) return null;
   return (
-    <View style={{ borderTopWidth: 1, borderTopColor: colors.border, padding: 10, gap: 4 }}>
+    <View style={{ borderTopWidth: 1, borderTopColor: kit(theme).c.lineSoft, padding: 10, gap: 4 }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>{t("pending.title")}</Text>
       <Text style={{ color: colors.foregroundMuted, fontSize: 10 }}>{t("pending.hint")}</Text>
       {uploads.map((upload) => (
@@ -521,10 +522,10 @@ export function MediaPanel({ theme, layout, workspaceId, tab }: PluginWorkspaceP
   ];
 
   const listColumn = (
-    <View style={{ width: narrow ? "100%" : 330, flexShrink: 0, borderRightWidth: narrow ? 0 : 1, borderRightColor: colors.border, flex: narrow ? 1 : undefined }}>
+    <View style={{ width: narrow ? "100%" : 330, flexShrink: 0, borderRightWidth: narrow ? 0 : 1, borderRightColor: kit(theme).c.lineSoft, flex: narrow ? 1 : undefined }}>
       <View style={{ paddingHorizontal: 12, paddingTop: 12, paddingBottom: 8, gap: 10 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <Text style={{ color: colors.foreground, fontSize: 15, fontWeight: "600" }}>{t("panel.title")}</Text>
+          <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 15, lineHeight: 20, fontWeight: "600", letterSpacing: -0.1 }}>{t("panel.title")}</Text>
           {listing.data ? <Text style={{ color: colors.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}>{counts.all}</Text> : null}
           <View style={{ flex: 1 }} />
           <IconButton theme={theme} icon="RefreshCw" size="sm" label={t("panel.refresh")} onPress={() => void listing.refetch()} />
@@ -554,14 +555,14 @@ export function MediaPanel({ theme, layout, workspaceId, tab }: PluginWorkspaceP
             />
           </View>
         </View>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, height: 32, paddingHorizontal: 10, borderRadius: 8, backgroundColor: colors.surface1 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, height: 34, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: kit(theme).c.lineSoft, backgroundColor: kit(theme).c.well }}>
           <Icon name="Search" size={14} color={colors.foregroundMuted} />
           <TextInput
             ref={searchRef}
             value={search}
             onChangeText={setSearch}
             placeholder={t("panel.search")}
-            placeholderTextColor={colors.foregroundMuted}
+            placeholderTextColor={kit(theme).c.faint}
             autoCapitalize="none"
             autoCorrect={false}
             style={[{ flex: 1, height: 30, color: colors.foreground, fontSize: 13 }, NO_OUTLINE]}
@@ -608,7 +609,7 @@ export function MediaPanel({ theme, layout, workspaceId, tab }: PluginWorkspaceP
           </ScrollView>
         ) : null}
       </View>
-      <View style={{ height: 1, backgroundColor: colors.border }} />
+      <View style={{ height: 1, backgroundColor: kit(theme).c.lineSoft }} />
 
       {!base ? (
         <Message theme={theme} loading text={t("viewer.loading")} />
@@ -647,7 +648,7 @@ export function MediaPanel({ theme, layout, workspaceId, tab }: PluginWorkspaceP
       )}
 
       {queueSize > 0 && (
-        <View style={{ maxHeight: "42%", borderTopWidth: 1, borderTopColor: colors.border, paddingHorizontal: 12 }}>
+        <View style={{ maxHeight: "42%", borderTopWidth: 1, borderTopColor: kit(theme).c.lineSoft, paddingHorizontal: 12 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <Pressable accessibilityRole="button" accessibilityState={{ expanded: queueExpanded }} onPress={() => setQueueExpanded(!queueExpanded)}
               style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minHeight: narrow ? 44 : 36 }}>
@@ -696,8 +697,8 @@ export function MediaPanel({ theme, layout, workspaceId, tab }: PluginWorkspaceP
         </ScrollView>
       ) : !narrow ? (
         <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 14 }}>
-          <View style={{ width: 56, height: 56, borderRadius: 16, backgroundColor: colors.surface1, alignItems: "center", justifyContent: "center" }}>
-            <Icon name="Clapperboard" size={26} color={colors.foregroundMuted} />
+          <View style={{ width: 56, height: 56, borderRadius: 16, backgroundColor: kit(theme).tone("accent").soft, borderWidth: 1, borderColor: kit(theme).tone("accent").line, alignItems: "center", justifyContent: "center" }}>
+            <Icon name="Clapperboard" size={26} color={kit(theme).tone("accent").fg} />
           </View>
           <Text style={{ color: colors.foreground, fontSize: 15, fontWeight: "600" }}>{t("panel.pick")}</Text>
           <Text style={{ color: colors.foregroundMuted, fontSize: 12, textAlign: "center", maxWidth: 360 }}>{isWeb ? t("panel.pickHint") : t("panel.pickHintNative")}</Text>
@@ -748,9 +749,9 @@ export function MediaPanel({ theme, layout, workspaceId, tab }: PluginWorkspaceP
             borderWidth: 2,
             borderStyle: "dashed",
             borderColor: colors.accent,
-            borderRadius: 10,
-            backgroundColor: colors.surface1,
-            opacity: 0.92,
+            borderRadius: 14,
+            backgroundColor: kit(theme).tone("accent").soft,
+            opacity: 0.96,
             alignItems: "center",
             justifyContent: "center",
             gap: 8,

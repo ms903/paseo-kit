@@ -2,6 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { memo, useMemo, useRef, useState } from "react";
 import { Image, Text, View, type GestureResponderEvent, type LayoutChangeEvent } from "react-native";
 import { formatDuration, formatTimecode } from "../shared/media";
+import { kit } from "./ui-kit";
 
 export interface FilmFrame {
   time: number;
@@ -43,7 +44,7 @@ const Ruler = memo(function Ruler({ theme, width, duration, height }: { theme: P
   return (
     <View style={{ height, position: "relative" }} pointerEvents="none">
       {minorTicks.map((tick) => (
-        <View key={`m${tick}`} style={{ position: "absolute", left: (tick / duration) * width, bottom: 0, width: 1, height: 3, backgroundColor: theme.colors.border }} />
+        <View key={`m${tick}`} style={{ position: "absolute", left: (tick / duration) * width, bottom: 0, width: 1, height: 3, backgroundColor: kit(theme).c.lineSoft }} />
       ))}
       {ticks.map((tick) => {
         const left = (tick / duration) * width;
@@ -64,7 +65,7 @@ const Ruler = memo(function Ruler({ theme, width, duration, height }: { theme: P
 
 const Filmstrip = memo(function Filmstrip({ theme, width, frames, height }: { theme: PluginTheme; width: number; frames: readonly FilmFrame[] | undefined; height: number }) {
   if (!frames || frames.length === 0) {
-    return <View style={{ height, backgroundColor: theme.colors.surface2, borderRadius: 5 }} />;
+    return <View style={{ height, backgroundColor: kit(theme).c.track, borderRadius: 5 }} />;
   }
   const slot = width / frames.length;
   return (
@@ -152,7 +153,7 @@ export function Timeline(props: TimelineProps) {
           {rulerHeight > 0 ? <Ruler theme={theme} width={width} duration={safeDuration} height={rulerHeight} /> : null}
           {hasVideoLane ? <Filmstrip theme={theme} width={width} frames={frames} height={stripHeight} /> : null}
           {peaks !== undefined ? (
-            <View style={{ position: "absolute", left: 0, top: waveTop, width, height: waveHeight, borderRadius: 5, backgroundColor: colors.surface1, overflow: "hidden" }} pointerEvents="none">
+            <View style={{ position: "absolute", left: 0, top: waveTop, width, height: waveHeight, borderRadius: 5, backgroundColor: kit(theme).c.well, overflow: "hidden" }} pointerEvents="none">
               <WaveBars bars={bars} width={width} height={waveHeight} color={colors.foregroundMuted} />
               <View style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: x(shown), overflow: "hidden" }}>
                 <WaveBars bars={bars} width={width} height={waveHeight} color={colors.accent} />

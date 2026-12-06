@@ -31,6 +31,7 @@ import {
   type StreamSession,
   type VideoLike,
 } from "./web";
+import { kit } from "./ui-kit";
 
 export interface ViewerProps {
   theme: PluginTheme;
@@ -140,7 +141,7 @@ function MediaHeader({
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
         {metaChips(info, mode).map((chip) => (
-          <View key={chip} style={{ height: 20, paddingHorizontal: 7, borderRadius: 5, justifyContent: "center", backgroundColor: colors.surface1 }}>
+          <View key={chip} style={{ height: 20, paddingHorizontal: 7, borderRadius: 5, justifyContent: "center", backgroundColor: kit(theme).c.well }}>
             <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontVariant: ["tabular-nums"] }}>{chip}</Text>
           </View>
         ))}
@@ -246,7 +247,7 @@ function LoudnessRow({ theme, info }: { theme: PluginTheme; info: MediaInfo }) {
     body = <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("details.measuring")}</Text>;
   } else if (query.isError) {
     body = (
-      <Text numberOfLines={2} style={{ color: colors.statusDanger, fontSize: 12 }}>
+      <Text numberOfLines={2} style={{ color: kit(theme).tone("danger").fg, fontSize: 12 }}>
         {t("details.loudnessFailed", { error: query.error instanceof Error ? query.error.message : String(query.error) })}
       </Text>
     );
@@ -775,7 +776,7 @@ function Player({ theme, compact, info, workspaceId, workspaceRoot, agentId, var
           height: 30,
           paddingHorizontal: 8,
           borderRadius: 7,
-          backgroundColor: pressed ? colors.surface2 : "transparent",
+          backgroundColor: pressed ? kit(theme).c.press : "transparent",
         })}
       >
         <Text style={{ color: value !== null ? colors.accent : colors.foregroundMuted, fontSize: 11, fontWeight: "700", textTransform: "uppercase" }}>
@@ -916,7 +917,7 @@ function Player({ theme, compact, info, workspaceId, workspaceRoot, agentId, var
             autoCapitalize="none"
             autoCorrect={false}
             placeholder={t("viewer.gotoHint")}
-            placeholderTextColor={colors.foregroundMuted}
+            placeholderTextColor={kit(theme).c.faint}
             onSubmitEditing={() => submitGoto(goto)}
             onBlur={() => setGoto(null)}
             {...({
@@ -938,7 +939,7 @@ function Player({ theme, compact, info, workspaceId, workspaceRoot, agentId, var
               video?.pause();
               setGoto(formatTimecode(timeRef.current, fps), true);
             }}
-            style={({ pressed }) => ({ paddingHorizontal: 6, height: 30, justifyContent: "center", borderRadius: 7, backgroundColor: pressed ? colors.surface2 : "transparent" })}
+            style={({ pressed }) => ({ paddingHorizontal: 6, height: 30, justifyContent: "center", borderRadius: 7, backgroundColor: pressed ? kit(theme).c.press : "transparent" })}
           >
             <Text style={{ color: colors.foreground, fontSize: inline ? 12 : 14, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
               {formatTimecode(shownTime, fps)}
@@ -1024,7 +1025,7 @@ function Player({ theme, compact, info, workspaceId, workspaceRoot, agentId, var
       ) : null}
       </View>
       {wide ? (
-        <View style={{ width: 340, minHeight: 0, gap: 14, borderLeftWidth: 1, borderLeftColor: colors.border, paddingLeft: 20 }}>
+        <View style={{ width: 340, minHeight: 0, gap: 14, borderLeftWidth: 1, borderLeftColor: kit(theme).c.lineSoft, paddingLeft: 20 }}>
           <SectionTitle theme={theme} label={t("inspector.note")} />
           <ReviewBox theme={theme} stacked target={reviewTarget} workspaceId={workspaceId} workspaceRoot={workspaceRoot} agentId={agentId} />
           <SectionTitle
@@ -1121,7 +1122,7 @@ function ImageViewer({ theme, compact, info, workspaceId, workspaceRoot, agentId
       ) : !uri ? (
         <Message theme={theme} loading text={t("viewer.loading")} />
       ) : actualSize && info.width && info.height ? (
-        <ScrollView horizontal style={{ maxHeight, borderRadius: 10, backgroundColor: colors.surface1 }}>
+        <ScrollView horizontal style={{ maxHeight, borderRadius: 10, backgroundColor: kit(theme).c.well }}>
           <ScrollView style={{ maxHeight }}>
             <Image source={{ uri }} style={{ width: info.width, height: info.height }} />
           </ScrollView>
@@ -1133,13 +1134,13 @@ function ImageViewer({ theme, compact, info, workspaceId, workspaceRoot, agentId
         >
           {stage ? (
             <Pressable onPress={() => setActualSize(true)} accessibilityLabel={t("viewer.actualSize")}>
-              <Image source={{ uri }} resizeMode="contain" style={[fitBox(stage, aspect), { borderRadius: 10, backgroundColor: colors.surface1 }]} />
+              <Image source={{ uri }} resizeMode="contain" style={[fitBox(stage, aspect), { borderRadius: 10, backgroundColor: kit(theme).c.well }]} />
             </Pressable>
           ) : null}
         </View>
       ) : (
         <Pressable onPress={() => !inline && setActualSize(true)} accessibilityLabel={t("viewer.actualSize")}>
-          <Image source={{ uri }} resizeMode="contain" style={{ width: "100%", aspectRatio: aspect, maxHeight, borderRadius: inline ? 8 : 10, backgroundColor: colors.surface1 }} />
+          <Image source={{ uri }} resizeMode="contain" style={{ width: "100%", aspectRatio: aspect, maxHeight, borderRadius: inline ? 8 : 10, backgroundColor: kit(theme).c.well }} />
         </Pressable>
       )}
       {inline ? (

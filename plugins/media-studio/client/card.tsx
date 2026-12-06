@@ -11,6 +11,7 @@ import { MediaViewer } from "./player";
 import { usePoster, useProbe } from "./queries";
 import { openInMediaPanel } from "./state";
 import { IconButton, kindIcon } from "./ui";
+import { kit } from "./ui-kit";
 
 function Tile({ theme, path, cwd, selected, onPress }: { theme: PluginTheme; path: string; cwd: string | null; selected: boolean; onPress(): void }) {
   const probe = useProbe(path, cwd);
@@ -27,7 +28,7 @@ function Tile({ theme, path, cwd, selected, onPress }: { theme: PluginTheme; pat
               height: 84,
               borderRadius: 8,
               overflow: "hidden",
-              backgroundColor: colors.surface2,
+              backgroundColor: kit(theme).c.well,
               borderWidth: 2,
               borderColor: selected ? colors.accent : (state as { hovered?: boolean }).hovered ? colors.border : "transparent",
               alignItems: "center",
@@ -82,7 +83,7 @@ export function MediaCard({ agentId, item, theme, layout }: PluginTimelineItemPr
       style={{
         marginVertical: 6,
         borderWidth: 1,
-        borderColor: colors.border,
+        borderColor: kit(theme).c.lineSoft,
         borderRadius: 12,
         backgroundColor: colors.surface0,
         padding: layout.compact ? 10 : 12,
@@ -91,7 +92,7 @@ export function MediaCard({ agentId, item, theme, layout }: PluginTimelineItemPr
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <View style={{ width: 28, height: 28, borderRadius: 8, backgroundColor: colors.surface2, alignItems: "center", justifyContent: "center" }}>
+        <View style={{ width: 28, height: 28, borderRadius: 8, backgroundColor: kit(theme).c.well, alignItems: "center", justifyContent: "center" }}>
           <Icon name={changedOnly ? "FolderClock" : "Clapperboard"} size={15} color={colors.accent} />
         </View>
         <View style={{ flex: 1, gap: 1 }}>
@@ -108,7 +109,7 @@ export function MediaCard({ agentId, item, theme, layout }: PluginTimelineItemPr
       </View>
       {data.note?.trim() ? <Text style={{ color: colors.foreground, fontSize: 13, lineHeight: 19 }}>{data.note.trim()}</Text> : null}
       {data.state === "failed" ? (
-        <Text style={{ color: colors.statusDanger, fontSize: 12 }}>{data.error ?? t("card.failed")}</Text>
+        <Text style={{ color: kit(theme).tone("danger").fg, fontSize: 12 }}>{data.error ?? t("card.failed")}</Text>
       ) : null}
       {data.paths.length > 1 ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
@@ -116,7 +117,7 @@ export function MediaCard({ agentId, item, theme, layout }: PluginTimelineItemPr
             <Tile key={path} theme={theme} path={path} cwd={cwd} selected={selected === index} onPress={() => setSelected(selected === index ? null : index)} />
           ))}
           {data.more > 0 ? (
-            <Pressable onPress={() => open(null)} style={{ width: 84, height: 84, borderRadius: 8, backgroundColor: colors.surface2, alignItems: "center", justifyContent: "center" }}>
+            <Pressable onPress={() => open(null)} style={{ width: 84, height: 84, borderRadius: 8, backgroundColor: kit(theme).c.well, alignItems: "center", justifyContent: "center" }}>
               <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("card.more", { count: data.more })}</Text>
             </Pressable>
           ) : null}

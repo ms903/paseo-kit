@@ -4,6 +4,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useFormulaLabels } from "./messages";
 import { scales, type Companion } from "./preferences";
+import { kit } from "./ui-kit";
 
 export function FormulaSettings({ companion, theme }: { companion: Companion; theme: PluginTheme }) {
   const { t } = useFormulaLabels();
@@ -11,6 +12,7 @@ export function FormulaSettings({ companion, theme }: { companion: Companion; th
   const sample = useRef<View>(null);
   const cell = useRef<HTMLTableCellElement>(null);
   const { colors } = theme;
+  const k = kit(theme);
   const size = t("size");
   useEffect(() => {
     // The settings screen is registered on web. KaTeX owns only these two empty elements.
@@ -23,12 +25,14 @@ export function FormulaSettings({ companion, theme }: { companion: Companion; th
   return <SettingsSection title={t("title")}>
     <SettingsCard>
       <View style={{ padding: 14, gap: 12 }}>
+        <Text style={{ color: k.c.muted, fontSize: 10, lineHeight: 14, fontWeight: "600", letterSpacing: 0.6, textTransform: "uppercase" }}>{t("preview")}</Text>
         <View accessibilityLabel={t("preview")} style={{
-          justifyContent: "center", backgroundColor: colors.surface2, borderRadius: 8, paddingHorizontal: 10,
+          justifyContent: "center", backgroundColor: k.c.well, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 6,
+          borderWidth: 1, borderColor: k.c.lineSoft,
         }}>
           <View ref={sample} style={{ color: colors.foreground, minHeight: 72, justifyContent: "center" } as import("react-native").TextStyle} />
           <table aria-label={t("tablePreview")} style={{ width: "100%", borderCollapse: "collapse",
-            color: colors.foreground, borderTop: "1px solid " + colors.border }}>
+            color: colors.foreground, borderTop: "1px solid " + k.c.lineSoft }}>
             <tbody><tr>
               <th scope="row" style={{ color: colors.foregroundMuted, textAlign: "left", fontSize: 12, fontWeight: 500, paddingBlock: 6 }}>
                 {t("tableCell")}
@@ -37,16 +41,20 @@ export function FormulaSettings({ companion, theme }: { companion: Companion; th
             </tr></tbody>
           </table>
         </View>
-        <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "500" }}>{size}</Text>
-        <View accessibilityRole="radiogroup" accessibilityLabel={size} style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
-          {scales.map(scale => <Pressable key={scale} accessibilityRole="radio" accessibilityLabel={scale + "%"}
-            aria-checked={values.scale === scale} onPress={() => companion.update({ scale })}
-            style={({ pressed }) => ({ flex: 1, minWidth: 50, minHeight: 44, alignItems: "center", justifyContent: "center",
-              borderRadius: 7, borderWidth: 1, borderColor: values.scale === scale ? colors.accent : colors.border,
-              backgroundColor: pressed || values.scale === scale ? colors.surface2 : colors.surface0 })}>
-            <Text style={{ color: values.scale === scale ? colors.accent : colors.foreground, fontSize: 13,
-              fontVariant: ["tabular-nums"], fontWeight: values.scale === scale ? "600" : "400" }}>{scale}%</Text>
-          </Pressable>)}
+        <Text style={{ color: colors.foreground, fontSize: 13, lineHeight: 18, fontWeight: "600" }}>{size}</Text>
+        <View accessibilityRole="radiogroup" accessibilityLabel={size} style={{ flexDirection: "row", flexWrap: "wrap", gap: 2, padding: 2,
+          borderRadius: 10, backgroundColor: k.c.well, borderWidth: 1, borderColor: k.c.lineSoft }}>
+          {scales.map(scale => {
+            const selected = values.scale === scale;
+            return <Pressable key={scale} accessibilityRole="radio" accessibilityLabel={scale + "%"}
+              aria-checked={selected} onPress={() => companion.update({ scale })}
+              style={({ pressed }) => ({ flex: 1, minWidth: 50, minHeight: 40, alignItems: "center", justifyContent: "center",
+                borderRadius: 8, borderWidth: 1, borderColor: selected ? k.c.lineSoft : "transparent",
+                backgroundColor: selected ? k.c.raised : pressed ? k.c.press : "transparent" })}>
+              <Text style={{ color: selected ? k.c.fg : k.c.muted, fontSize: 13,
+                fontVariant: ["tabular-nums"], fontWeight: selected ? "600" : "500" }}>{scale}%</Text>
+            </Pressable>;
+          })}
         </View>
       </View>
       <SettingsSwitch label={t("tables")} value={values.tables}
