@@ -18,7 +18,7 @@ const labels: Record<MetricId, Key> = {
   first: "firstLatency", stepFirst: "stepLatency", output: "speed", thinking: "thinkingRate",
   toolTime: "toolTime", success: "toolSuccess", cache: "cacheRate",
 };
-const phaseTones = { generating: "green", working: "blue", tool: "violet", waiting: "amber", idle: "gray" } as const satisfies Record<AgentPhase, string>;
+const phaseTones = { generating: "green", working: "blue", tool: "violet", waiting: "amber", idle: "gray", archived: "gray" } as const satisfies Record<AgentPhase, string>;
 
 function reading(id: MetricId, p: Point, copy: Copy) {
   if (id === "first" || id === "stepFirst" || id === "toolTime") return formatDuration(p.value, copy);

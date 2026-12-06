@@ -1,3 +1,6 @@
+import type { AgentTreeSnapshot } from "./agent-tree";
+import { treeSessionKey } from "./agent-tree";
+import { aggregateTree, findSession } from "./sessions";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import { SESSION_PAGE_SIZE, type SessionUsage, type sessionListRpc } from "../shared/usage";
 
@@ -12,19 +15,28 @@ export function createSessionList(timezone: string) {
   let indexed: readonly SessionUsage[] | undefined;
   let agents: string[] = [];
   let rows: IndexedSession[] = [];
+  let treeRevision: number | undefined;
+  let snapshot: AgentTreeSnapshot | undefined;
   let ranked: IndexedSession[] | undefined;
 
-  return (sessions: readonly SessionUsage[], input: SessionListInput, complete: boolean): SessionListResult => {
-    if (indexed !== sessions) {
-      indexed = sessions;
+  return (sessions: readonly SessionUsage[], input: SessionListInput, complete: boolean, tree?: AgentTreeSnapshot): SessionListResult => {
+    if (indexed !== sessions || treeRevision !== tree?.revision || snapshot !== tree) {
+      indexed = sessions; treeRevision = tree?.revision; snapshot = tree;
       ranked = undefined;
       agents = [...new Set(sessions.map(({ agent }) => agent))].sort();
-      rows = sessions.map((session) => {
+      rows = sessions.map((original) => {
+        let session = original;
+        const entry = tree?.bySession.get(treeSessionKey(original.agent, original.id));
+        if (entry && tree) {
+          const n = entry.node, aggregate = aggregateTree(tree, n.id, child => child.sessionId ? findSession(sessions, child.provider ?? undefined, child.sessionId) : undefined);
+          session = { ...original, title: n.title, paseoAgentId: n.id, subagent: !!n.parentId, parentAgentId: n.parentId,
+            subagentCount: entry.children.length, treeUsage: aggregate?.usage ?? original.usage, treeModels: aggregate?.models ?? original.models };
+        }
         const time = Date.parse(session.lastActivity ?? "");
         return {
           session,
           day: Number.isFinite(time) ? date.format(time) : undefined,
-          id: session.id.toLowerCase(),
+          id: [session.id, session.title ?? "", ...(entry?.children.flatMap(n => [n.sessionId ?? "", n.title ?? "", ...(n.sessionId ? findSession(sessions, n.provider ?? undefined, n.sessionId)?.models.map(m => m.model) ?? [] : [])]) ?? [])].join(" ").toLowerCase(),
           models: session.models.map(({ model }) => model.toLowerCase()),
         };
       });
@@ -32,9 +44,22 @@ export function createSessionList(timezone: string) {
     const { agent, since, until, sort, offset: requested = 0 } = input;
     if (sort === "tokens") {
       // Sort the whole index before paginating, keeping recency as the tie-breaker.
-      ranked ??= [...rows].sort((a, b) => b.session.usage.totalTokens - a.session.usage.totalTokens);
+      ranked = [...rows].sort((a, b) => (input.hierarchy === "tree" ? b.session.treeUsage?.totalTokens ?? b.session.usage.totalTokens : b.session.usage.totalTokens) -
+        (input.hierarchy === "tree" ? a.session.treeUsage?.totalTokens ?? a.session.usage.totalTokens : a.session.usage.totalTokens));
     }
-    const ordered = sort === "tokens" ? ranked! : rows;
+    const available = new Set(rows.flatMap(r => r.session.paseoAgentId ? [r.session.paseoAgentId] : []));
+    const visible = (row: IndexedSession) => {
+      if (input.hierarchy === "subagents") return row.session.subagent === true;
+      if (input.hierarchy !== "tree" || !tree) return true;
+      let parent = row.session.parentAgentId; const seen = new Set([row.session.paseoAgentId]);
+      for (let depth = 0; parent && depth < 16; depth++) {
+        if (seen.has(parent)) break; seen.add(parent);
+        if (available.has(parent)) return false;
+        parent = tree.nodes.get(parent)?.parentId;
+      }
+      return true;
+    };
+    const ordered = (sort === "tokens" ? ranked! : rows).filter(visible);
     const search = input.search?.trim().toLowerCase();
     const matches = search || agent !== undefined || since || until ? ordered.filter(({ session, day, id, models }) =>
       (agent === undefined || session.agent === agent) &&

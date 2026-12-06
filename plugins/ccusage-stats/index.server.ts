@@ -1,3 +1,4 @@
+import { createAgentTree } from "./server/agent-tree";
 import { createSessionDiagnostics, performanceTarget } from "./server/performance-history";
 import { createAgentRoster } from "./server/agent-roster";
 import { agyPerformanceRpc, diagnosticsRpc, rosterRpc } from "./shared/performance";
@@ -7,13 +8,13 @@ import v8 from "node:v8";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { createReportCache } from "./server/report";
 import { createSessionSpeed, emptySpeed } from "./server/session-speed";
-import { createSessionMatcher, sessionTarget } from "./server/sessions";
+import { createSessionMatcher } from "./server/sessions";
 import { CCUSAGE_SETTINGS } from "./shared/settings";
 import { recordSessionSpeedRpc, sessionSpeedRpc } from "./shared/speed";
 import { turnCalibration } from "./shared/turn-calibration";
-import { PARENT_AGENT_LABEL, sessionDetailRpc, sessionListRpc, sessionUsageRpc, updatePricesRpc, usageReportRpc } from "./shared/usage";
-import { canonicalRequestSession, requestsRpc } from "./shared/requests";
-import { bindingKey, createRequestIndex, type RequestBindings } from "./server/requests";
+import { sessionDetailRpc, sessionListRpc, sessionUsageRpc, updatePricesRpc, usageReportRpc } from "./shared/usage";
+import { requestsRpc } from "./shared/requests";
+import { createRequestIndex } from "./server/requests";
 
 // The plugin process validates every daemon message with one generated function of about 11 MB
 // (`safeParse_WSOutboundMessageSchema` in @getpaseo/protocol). Once it is hot, V8's Maglev compiler
@@ -34,15 +35,15 @@ export default function contribute(server: PluginServerContext) {
   });
   const cache = createReportCache(undefined, undefined, () => overrides ?? inherited);
   const requests = createRequestIndex({ catalog: () => cache.requestPrices(), rates: () => overrides ?? inherited });
-  let boundAt = 0, bound: RequestBindings = new Map(), bindingJob: Promise<RequestBindings> | undefined;
+  const agentTree = createAgentTree();
   const stopAgy = agySettings.subscribe((state) => {
     if (state.status === "ready") overrides = state.values.overrides;
     void readyRates.then(() => cache.invalidatePrices());
   });
-  const matcher = createSessionMatcher(cache);
+  const matcher = createSessionMatcher(cache, agentTree);
   const diagnostics = createSessionDiagnostics();
   const speed = createSessionSpeed({ onObservation: diagnostics.observed });
-  const roster = createAgentRoster(undefined, diagnostics.live, cache.agyRoster);
+  const roster = createAgentRoster(undefined, diagnostics.live, cache.agyRoster, agentTree);
   const settings = server.registerSettings(CCUSAGE_SETTINGS);
   server.registerSettings(turnCalibration);
   let trackSpeed = false;
@@ -55,30 +56,12 @@ export default function contribute(server: PluginServerContext) {
   server.handle(usageReportRpc, ({ refresh, retry, knownRevision }) => readyRates.then(() => cache.read(refresh || retry, knownRevision)));
   server.handle(requestsRpc, async (filters, { paseo }) => {
     await readyRates;
-    if (Date.now() - boundAt > 30_000) {
-      bindingJob ??= (async () => {
-        const next = new Map<string, { id: string; title: string | null; subagent?: boolean }>();
-        let cursor: string | undefined;
-        const seen = new Set<string>();
-        do {
-          const page = await paseo.agents.list({ page: { limit: 100, cursor } });
-          for (const { agent } of page.entries) {
-            const { provider, sessionId } = sessionTarget(agent);
-            if (provider && sessionId && ["antigravity", "codex", "grok"].includes(provider))
-              next.set(bindingKey(provider, canonicalRequestSession(provider, sessionId)), { id: agent.id, title: agent.title, subagent: Boolean(agent.labels?.[PARENT_AGENT_LABEL]) });
-          }
-          cursor = page.pageInfo.nextCursor ?? undefined;
-          if (!cursor || seen.has(cursor)) break;
-          seen.add(cursor);
-        } while (seen.size < 50);
-        bound = next; boundAt = Date.now(); return next;
-      })().finally(() => { bindingJob = undefined; });
-      await bindingJob;
-    }
-    return requests.query(filters, bound);
+    await agentTree.sync(paseo);
+    const treeContext = filters.treeAgentId ? await agentTree.treeSessions(paseo, filters.treeAgentId, filters.refresh) : undefined;
+    return requests.query(filters, agentTree.snapshot().bindings, treeContext);
   });
   server.handle(updatePricesRpc, () => cache.updatePrices());
-  server.handle(sessionListRpc, (input) => cache.listSessions(input));
+  server.handle(sessionListRpc, async (input, { paseo }) => cache.listSessions(input, await agentTree.sync(paseo)));
   server.handle(sessionUsageRpc, (input, { paseo }) => matcher.resolve(input, paseo));
   server.handle(sessionDetailRpc, (input, { paseo }) => matcher.detail(input, paseo));
   server.handle(sessionSpeedRpc, async (input, { paseo }) => {
@@ -98,11 +81,12 @@ export default function contribute(server: PluginServerContext) {
     return target?.provider === "antigravity" ? cache.agyPerformance(target.sessionId) : null;
   });
   server.on("agent.turn_started", (event, { paseo }) => {
+    agentTree.onTurnStarted(paseo, event.agent);
     if (trackSpeed) diagnostics.begin(paseo, event.agent.id, event.turnId);
   });
   // A finished turn may establish a provider session id.
   server.on("agent.turn_ended", (event, { paseo }) => {
-    boundAt = 0;
+    agentTree.onTurnEnded(paseo, event.agent);
     matcher.forget(event.agent.id);
     if (trackSpeed) diagnostics.end(paseo, event.agent.id, event.turnId);
     if (trackSpeed && event.outcome.kind === "completed") {
@@ -113,6 +97,6 @@ export default function contribute(server: PluginServerContext) {
     await stopSettings?.();
     await stopAgy?.();
     cache.stop();
-    await Promise.all([speed.stop(), diagnostics.stop(), roster.stop(), requests.stop()]);
+    await Promise.all([speed.stop(), diagnostics.stop(), roster.stop(), requests.stop(), agentTree.stop()]);
   };
 }

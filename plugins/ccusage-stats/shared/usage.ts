@@ -29,6 +29,20 @@ const periodSchema = z.object({
   agents: z.array(agentUsageSchema),
 });
 
+export const subagentSessionRowSchema = z.object({
+  agentId: z.string(), parentAgentId: z.string().nullable(), depth: z.number().int().positive(),
+  title: z.string().nullable(), provider: z.string().nullable(), sessionId: z.string().nullable(),
+  model: z.string().nullable(), status: z.string().nullable(), archived: z.boolean(),
+  lastActivity: z.string().nullable(), usage: usageSchema.nullable(),
+});
+export type SubagentSessionRow = z.infer<typeof subagentSessionRowSchema>;
+export const sessionTreeDetailSchema = z.object({
+  usage: usageSchema, models: z.array(modelUsageSchema), subagentCount: z.number().int().nonnegative(),
+  activeCount: z.number().int().nonnegative(), archivedCount: z.number().int().nonnegative(),
+  children: z.array(subagentSessionRowSchema).max(256),
+});
+export type SessionTreeDetail = z.infer<typeof sessionTreeDetailSchema>;
+
 export const sessionSchema = z.object({
   id: z.string(),
   agent: z.string(),
@@ -36,6 +50,9 @@ export const sessionSchema = z.object({
   models: z.array(modelUsageSchema),
   lastActivity: z.string().nullable(),
   recorded: z.literal(true).optional(),
+  title: z.string().nullable().optional(), paseoAgentId: z.string().optional(), subagent: z.boolean().optional(),
+  parentAgentId: z.string().nullable().optional(), subagentCount: z.number().int().nonnegative().optional(),
+  treeUsage: usageSchema.optional(), treeModels: z.array(modelUsageSchema).optional(),
 });
 
 export const PARENT_AGENT_LABEL = "paseo.parent-agent-id";
@@ -122,12 +139,14 @@ const sessionMatchSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("matched"),
     agentId: z.string(),
+    treeUsage: usageSchema.optional(), subagentCount: z.number().int().nonnegative().optional(),
     providerSessionId: z.string(),
     session: sessionSchema,
   }),
   /** The provider session exists but ccusage has not recorded usage for it yet. */
   z.object({
     status: z.literal("pending"), agentId: z.string(), providerSessionId: z.string(),
+    treeUsage: usageSchema.optional(), subagentCount: z.number().int().nonnegative().optional(),
     canRefresh: z.literal(true).optional(),
   }),
   /** Paseo has no provider session id for the agent (never started, or not persistable). */
@@ -145,6 +164,7 @@ export const sessionDetailRpc = defineRpc({
   input: z.object({ agentId: z.string().min(1), refresh: z.boolean().optional() }),
   output: z.object({
     match: sessionMatchSchema,
+    tree: sessionTreeDetailSchema.optional(),
     latestRequest: usageSchema.optional(),
     context: z.object({
       used: z.int().nonnegative().optional(),
@@ -165,6 +185,7 @@ export const sessionListRpc = defineRpc({
     since: z.iso.date().optional(),
     until: z.iso.date().optional(),
     sort: z.literal("tokens").optional(),
+    hierarchy: z.enum(["tree", "all", "subagents"]).optional(),
     offset: z.int().nonnegative().optional(),
   }),
   output: z.object({
@@ -224,4 +245,13 @@ export function addUsage(a: Usage, b: Usage): Usage {
 export function cacheHitRate(usage: Usage): number | null {
   const prompt = usage.inputTokens + usage.cacheCreationTokens + usage.cacheReadTokens;
   return prompt > 0 ? usage.cacheReadTokens / prompt : null;
+}
+
+export function mergeModelUsages(lists: ReadonlyArray<ReadonlyArray<ModelUsage>>): ModelUsage[] {
+  const merged = new Map<string, Usage>();
+  for (const list of lists) for (const { model, usage } of list)
+    merged.set(model, addUsage(merged.get(model) ?? EMPTY_USAGE, usage));
+  return [...merged].map(([model, usage]) => ({ model, usage })).sort((a, b) =>
+    b.usage.totalTokens - a.usage.totalTokens || (b.usage.cost ?? -1) - (a.usage.cost ?? -1) ||
+    (a.model < b.model ? -1 : a.model > b.model ? 1 : 0));
 }

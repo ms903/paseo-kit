@@ -26,7 +26,7 @@ export const agyPerformanceRpc = defineRpc({
   name: "usage.session.diagnostics.agy", input: target,
   output: z.object({ model: z.string(), at: z.number(), mode: z.string().nullable(), requests: z.number(), values: measures, baseline: measures }).nullable(),
 });
-export const phases = ["generating", "tool", "waiting", "working", "idle"] as const;
+export const phases = ["generating", "tool", "waiting", "working", "idle", "archived"] as const;
 export type AgentPhase = typeof phases[number];
 const requestMeta = z.object({ model: z.string(), at: z.number(), mode: z.string().nullable(), thinking: pointSchema.nullable() });
 export type RequestMeta = z.infer<typeof requestMeta>;

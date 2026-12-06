@@ -1,3 +1,4 @@
+import type { TreeContext } from "./agent-tree";
 import { normalizeModel, modelOverride, overrideCost } from "./model-normalize";
 import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir } from "node:fs/promises";
@@ -194,8 +195,15 @@ export function createRequestIndex(options: RequestIndexOptions = {}) {
     }).finally(() => { active = undefined; });
     return active;
   }
-  async function query(input: RequestFilters, bindings: RequestBindings = new Map()): Promise<RequestPage> {
-    const filters = requestFilters.parse(input), db = await open();
+  async function query(input: RequestFilters, bindings: RequestBindings = new Map(), treeContext?: TreeContext): Promise<RequestPage> {
+    const filters = requestFilters.parse(input);
+    if (filters.treeAgentId && treeContext && treeContext.sessions.length === 0) return {
+      tree: treeContext.tree, summary: { totals: { requests: 0, inputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0,
+        totalTokens: 0, cost: 0, unpricedRequests: 0, avgSpeed: null, avgTtftMs: null, cacheHitRate: null }, byAccount: [] },
+      rows: [], total: 0, offset: 0, pageSize: PAGE, providers: [], models: [], accounts: [], sessions: [],
+      indexing: !!active, scanned, sources, skipped, updatedAt,
+    };
+    const db = await open();
     if (filters.provider && filters.session) filters.session = canonicalRequestSession(filters.provider, filters.session);
     void refresh(filters.refresh);
     // Resolve async dependencies before reading a coherent snapshot of rows and scan state.
@@ -203,6 +211,10 @@ export function createRequestIndex(options: RequestIndexOptions = {}) {
     const start = now() - ({ "24h": 1, "7d": 7, "30d": 30, "90d": 90 }[filters.range]) * DAY;
     const clauses = ["at>=?", "at<=?"], values: SQLInputValue[] = [start, now() + 60_000];
     if (filters.provider) { clauses.push("provider=?"); values.push(filters.provider); }
+    if (filters.treeAgentId && treeContext) {
+      clauses.push("(" + treeContext.sessions.map(() => "(provider=? AND session=?)").join(" OR ") + ")");
+      for (const { provider, session } of treeContext.sessions) values.push(provider, session);
+    }
     const base = clauses.join(" AND ");
     const facets = db.prepare(`SELECT DISTINCT provider,model,account,json_extract(data,'$.accountLabel') AS label,session FROM requests WHERE ${base}`).all(...values);
     for (const [key, value] of [["model", filters.model], ["account", filters.account], ["session", filters.session]] as const)
@@ -248,7 +260,7 @@ export function createRequestIndex(options: RequestIndexOptions = {}) {
       const provider = r.provider as NativeRequest["provider"], id = String(r.session);
       sessions.set(bindingKey(provider, id), { provider, id, label: bindings.get(bindingKey(provider, id))?.title ?? id });
     }
-    return { summary, rows, total, offset, pageSize: PAGE, indexing: !!active, scanned, sources, skipped, updatedAt,
+    return { tree: filters.treeAgentId ? treeContext?.tree : undefined, summary, rows, total, offset, pageSize: PAGE, indexing: !!active, scanned, sources, skipped, updatedAt,
       providers: [...new Set(facets.map(r => r.provider as NativeRequest["provider"]))].sort(),
       models: [...new Set(facets.flatMap(r => r.model ? [String(r.model)] : []))].sort(),
       accounts: [...accounts].map(([id, label]) => ({ id, label })),

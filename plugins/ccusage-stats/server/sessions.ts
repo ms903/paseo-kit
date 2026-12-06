@@ -1,3 +1,6 @@
+import type { AgentTree, AgentTreeSnapshot, AgentTreeNode } from "./agent-tree";
+import { canonicalRequestSession } from "../shared/requests";
+import { addUsage, EMPTY_USAGE, mergeModelUsages, type SessionTreeDetail } from "../shared/usage";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
@@ -60,7 +63,7 @@ export function sessionKeyMatches(ccusageId: string, providerSessionId: string):
   return ccusageId.endsWith(`-${providerSessionId}`) || ccusageId.endsWith(`/${providerSessionId}`);
 }
 
-export function sessionTarget(agent: Agent | undefined): CachedSessionId {
+export function sessionTarget(agent: Partial<Pick<Agent, "persistence" | "provider" | "labels" | "createdAt">> | undefined): CachedSessionId {
   const persistence = agent?.persistence;
   const provider = persistence?.provider ?? agent?.provider;
   const sessionId = persistence && provider === "antigravity" && !persistence.nativeHandle
@@ -91,7 +94,48 @@ function latestCodexRequest(usage: Agent["lastUsage"]) {
   };
 }
 
-export function createSessionMatcher(cache: Pick<ReportCache, "sessions"> & Partial<Pick<ReportCache, "refreshSession">>) {
+// Each suffix is indexed once per immutable report snapshot, preserving first-match order.
+const lookups = new WeakMap<readonly SessionUsage[], { length: number; index: Map<string, SessionUsage> }>();
+export function findSession(sessions: readonly SessionUsage[], provider: string | undefined, id: string): SessionUsage | undefined {
+  const cached = lookups.get(sessions);
+  let index = cached?.length === sessions.length ? cached.index : undefined;
+  if (!index) {
+    index = new Map();
+    const put = (key: string, row: SessionUsage) => { if (!index!.has(key)) index!.set(key, row); };
+    for (const row of sessions) {
+      put(row.agent + "\0exact\0" + row.id, row);
+      const aliases = new Set([row.id]);
+      for (let i = 0; i < row.id.length; i++) if (row.id[i] === "-" || row.id[i] === "/") aliases.add(row.id.slice(i + 1));
+      for (const alias of aliases) { put("*\0" + alias, row); put(row.agent + "\0" + alias, row); }
+    }
+    lookups.set(sessions, { length: sessions.length, index });
+  }
+  return index.get((provider === "antigravity" ? "antigravity\0exact" : provider === "codex" ? "codex" : "*") + "\0" + id);
+}
+
+function treeRows(snapshot: AgentTreeSnapshot, id: string, get: (node: AgentTreeNode) => SessionUsage | undefined): SessionUsage[] {
+  const children = snapshot.descendantsOf(id);
+  const seen = new Set<string>(), rows: SessionUsage[] = [];
+  for (const node of [...snapshot.nodes.has(id) ? [snapshot.nodes.get(id)!] : [], ...children]) {
+    if (!node.provider || !node.sessionId) continue;
+    const key = node.provider + "\0" + canonicalRequestSession(node.provider, node.sessionId);
+    if (seen.has(key)) continue; seen.add(key);
+    const row = get(node); if (row) rows.push(row);
+  }
+  return rows;
+}
+
+export function aggregateTree(snapshot: AgentTreeSnapshot, id: string, get: (node: AgentTreeNode) => SessionUsage | undefined): SessionTreeDetail | undefined {
+  const children = snapshot.descendantsOf(id); if (!children.length) return;
+  const rows = treeRows(snapshot, id, get);
+  return { usage: rows.reduce((sum, row) => addUsage(sum, row.usage), EMPTY_USAGE), models: mergeModelUsages(rows.map(r => r.models)),
+    subagentCount: children.length, activeCount: children.filter(n => !n.archivedAt).length, archivedCount: children.filter(n => !!n.archivedAt).length,
+    children: children.map(n => { const row = get(n); return { agentId: n.id, parentAgentId: n.parentId, depth: n.depth,
+      title: n.title, provider: n.provider, sessionId: n.sessionId, model: n.model, status: n.status,
+      archived: !!n.archivedAt, lastActivity: row?.lastActivity ?? n.updatedAt, usage: row?.usage ?? null }; }) };
+}
+
+export function createSessionMatcher(cache: Pick<ReportCache, "sessions"> & Partial<Pick<ReportCache, "refreshSession">>, agentTree?: AgentTree) {
   const sessionIds = new Map<string, CachedSessionId>();
   const updated = new Map<string, { session: SessionUsage; at: number }>();
   const refreshing = new Map<string, Promise<void>>();
@@ -134,7 +178,7 @@ export function createSessionMatcher(cache: Pick<ReportCache, "sessions"> & Part
   ): SessionMatch {
     const sessionId = target?.sessionId;
     if (!sessionId) return { status: "unknown", agentId };
-    let session = sessions.find((candidate) => sessionMatches(candidate, target.provider, sessionId));
+    let session = findSession(sessions, target.provider, sessionId);
     const refreshed = updated.get(`${target.provider}:${sessionId}`)?.session;
     if (refreshed) {
       const recordedAt = Date.parse(refreshed.lastActivity ?? "") || 0;
@@ -154,25 +198,42 @@ export function createSessionMatcher(cache: Pick<ReportCache, "sessions"> & Part
       };
   }
 
+  function nodeTarget(n: AgentTreeNode | undefined): CachedSessionId | null {
+    return n ? { sessionId: n.sessionId, provider: n.provider ?? undefined, child: !!n.parentId, createdAt: n.createdAt, at: Date.now() } : null;
+  }
+  function rowFor(n: AgentTreeNode, sessions: SessionUsage[]) {
+    const target = nodeTarget(n); if (!target) return;
+    const found = match(n.id, target, sessions); return found.status === "matched" ? found.session : undefined;
+  }
+
   return {
     async resolve(
       { agentIds }: RpcInput<typeof sessionUsageRpc>,
       paseo: PaseoApi,
     ): Promise<RpcOutput<typeof sessionUsageRpc>> {
+      const snapshot = agentTree ? await agentTree.sync(paseo) : undefined;
       const sessions = await cache.sessions(false);
       const unique = [...new Set(agentIds)];
       const targets = await Promise.all(
-        unique.map((agentId) => providerSession(paseo, agentId).catch(() => null)),
+        unique.map((agentId) => snapshot ? Promise.resolve(nodeTarget(snapshot.nodes.get(agentId))) : providerSession(paseo, agentId).catch(() => null)),
       );
       return {
         generatedAt: Date.now(),
-        sessions: unique.map((agentId, index) => match(agentId, targets[index] ?? null, sessions)),
+        sessions: unique.map((agentId, index) => {
+          const current = match(agentId, targets[index] ?? null, sessions);
+          const subagentCount = snapshot?.descendantsOf(agentId).length ?? 0;
+          if (!snapshot || !subagentCount || current.status === "unknown") return current;
+          // Capsules need only totals: avoid allocating child detail rows and model tables here.
+          const treeUsage = treeRows(snapshot, agentId, n => rowFor(n, sessions)).reduce((sum, row) => addUsage(sum, row.usage), EMPTY_USAGE);
+          return current.status === "matched" || treeUsage.totalTokens > 0 ? { ...current, treeUsage, subagentCount } : current;
+        }),
       };
     },
     async detail(
       { agentId, refresh }: RpcInput<typeof sessionDetailRpc>,
       paseo: PaseoApi,
     ): Promise<RpcOutput<typeof sessionDetailRpc>> {
+      const snapshot = agentTree ? await agentTree.sync(paseo, Boolean(refresh)) : undefined;
       const result = await paseo.agents.ref(agentId).refresh();
       const checkedAt = Date.now();
       const target = result ? remember(agentId, sessionTarget(result.agent))
@@ -185,12 +246,28 @@ export function createSessionMatcher(cache: Pick<ReportCache, "sessions"> & Part
         await refreshUsage(key, () => readAntigravity(sessionId));
       }
       if (provider === "codex" && target.child && sessionId) {
-        const indexed = sessions.find((session) => sessionMatches(session, provider, sessionId));
+        const indexed = findSession(sessions, provider, sessionId);
         await refreshUsage(key, () => readCodex(sessionId, target.createdAt, indexed?.id)).catch(() => {});
       }
+      if (snapshot) {
+        const candidates = snapshot.descendantsOf(agentId).filter(n => {
+          if (!n.sessionId || !n.provider) return false;
+          if (!n.archivedAt) return true;
+          const cached = updated.get(`${n.provider}:${n.sessionId}`);
+          if (findSession(sessions, n.provider, n.sessionId) || cached && cached.at >= Date.parse(n.archivedAt)) return false;
+          return Boolean(refresh);
+        }).slice(0, 16);
+        for (let i = 0; i < candidates.length; i += 4) await Promise.all(candidates.slice(i,i+4).map(async n => {
+          const key = `${n.provider}:${n.sessionId}`;
+          if (n.provider === "antigravity" && readAntigravity) await refreshUsage(key, () => readAntigravity(n.sessionId!));
+          if (n.provider === "codex") await refreshUsage(key, () => readCodex(n.sessionId!, n.createdAt, findSession(sessions, n.provider ?? undefined, n.sessionId!)?.id));
+        }));
+      }
+      const tree = snapshot && aggregateTree(snapshot, agentId, n => rowFor(n, sessions));
       const current = match(agentId, target, sessions);
       return {
         match: current,
+        tree,
         latestRequest: provider === "codex" && target.child && current.status !== "matched"
           ? latestCodexRequest(result?.agent.lastUsage) : undefined,
         context: contextOf(result?.agent.lastUsage),
@@ -203,9 +280,4 @@ export function createSessionMatcher(cache: Pick<ReportCache, "sessions"> & Part
       sessionIds.delete(agentId);
     },
   };
-}
-
-function sessionMatches(candidate: SessionUsage, provider: string | undefined, id: string) {
-  if (provider === "antigravity") return candidate.agent === provider && candidate.id === id;
-  return (provider !== "codex" || candidate.agent === provider) && sessionKeyMatches(candidate.id, id);
 }

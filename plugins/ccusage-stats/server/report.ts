@@ -1,3 +1,4 @@
+import type { AgentTreeSnapshot } from "./agent-tree";
 import { agyRequestPerformance, latestRequestMeta } from "./performance";
 import type { AgyRates } from "../shared/pricing";
 import { randomUUID } from "node:crypto";
@@ -198,7 +199,7 @@ export interface ReportCache {
   sessions(refreshReport?: boolean): Promise<SessionUsage[]>;
 
   refreshSession(sessionId: string): Promise<SessionUsage | undefined>;
-  listSessions(input: SessionListInput): Promise<SessionListResult>;
+  listSessions(input: SessionListInput, tree?: AgentTreeSnapshot): Promise<SessionListResult>;
   stop(): void;
 }
 
@@ -485,10 +486,10 @@ export function createReportCache(scan = runCcusage, cacheDirectory?: string, ra
       const row = await readAntigravity.readSession(sessionId, timezone, budget, undefined, await priceCatalog.read());
       return row && sessionOf(row);
     },
-    async listSessions(input) {
+    async listSessions(input, tree) {
       browsingSessions = true;
       await current();
-      return sessionList(snapshot?.sessions ?? [], input, snapshot?.sessionsComplete ?? false);
+      return sessionList(snapshot?.sessions ?? [], input, snapshot?.sessionsComplete ?? false, tree);
     },
     stop() { lifetime.abort(); },
   };

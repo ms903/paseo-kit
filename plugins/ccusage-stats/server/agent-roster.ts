@@ -1,3 +1,4 @@
+import type { AgentTree } from "./agent-tree";
 import { existsSync, readFileSync } from "node:fs";
 import type { ReportCache } from "./report";
 import type { TurnObservation } from "./turn-observation";
@@ -74,7 +75,7 @@ function key(provider: string, id: string) {
 }
 
 export function createAgentRoster(connect = nativeConnection, live?: (id: string, turn?: string) => TurnObservation | undefined,
-  agyRoster?: ReportCache["agyRoster"]) {
+  agyRoster?: ReportCache["agyRoster"], agentTree?: AgentTree) {
   let stopped = false;
   let pending: Promise<Wire | undefined> | undefined, retryAt = 0;
   const snapshots = new Map<string, { at: number; children: Child[] }>();
@@ -234,6 +235,13 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
       }
       for (const [id, w] of local.activities) {
         if (w.phase !== "idle" && Date.now() - w.at <= 300_000 && w.at <= Date.now()) append(id);
+      }
+    }
+    if (scope === "session" && agentTree) {
+      await agentTree.sync(paseo);
+      for (const n of agentTree.descendantsOf(id)) if (n.archivedAt && !members.some(m => m.id === n.id)) {
+        members.push({ id: n.id, parent: n.parentId, title: n.title || n.id, provider: n.provider ?? "unknown",
+          phase: "archived", model: n.model, mode: null, effort: null, thinking: null, request: request(n.provider ?? "", n.sessionId) });
       }
     }
     const ordered = members.filter(m => scope === "session" || m.phase !== "idle").sort((a,b) =>

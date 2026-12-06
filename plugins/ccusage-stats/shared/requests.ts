@@ -34,6 +34,7 @@ export const requestRow = nativeRequest.extend({
 });
 export type RequestRow = z.infer<typeof requestRow>;
 export const requestFilters = z.object({
+  treeAgentId: z.string().max(200).optional(),
   scope: z.enum(["all", "main", "subagent"]).default("all"),
   provider: requestProvider.optional(), range: z.enum(["24h", "7d", "30d", "90d"]),
   model: z.string().max(200).optional(), account: z.string().max(200).optional(), session: z.string().max(1024).optional(),
@@ -48,6 +49,7 @@ const requestSummary = z.object({ totals: z.object({ requests: z.number(), input
   cacheWriteTokens: z.number(), outputTokens: z.number(), totalTokens: z.number(), cost: time, unpricedRequests: z.number(),
   avgSpeed: time, avgTtftMs: time, cacheHitRate: time }), byAccount: z.array(accountSummary) });
 export const requestPage = z.object({
+  tree: z.object({ agentId: z.string(), title: z.string().nullable(), sessionCount: z.number().int().nonnegative(), subagentCount: z.number().int().nonnegative() }).nullable().optional(),
   summary: requestSummary,
   rows: z.array(requestRow), total: z.number(), offset: z.number(), pageSize: z.number(),
   providers: z.array(requestProvider), models: z.array(z.string()),
