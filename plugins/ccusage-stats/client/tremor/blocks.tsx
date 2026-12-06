@@ -84,9 +84,11 @@ export function KpiCard({ theme, label, value, note, icon, tone = "blue", badge,
   </Pressable>;
 }
 
-export function Tabs<K extends string>({ theme, items, selected, onSelect, label, solid = false, dense = false }: {
+export function Tabs<K extends string>({ theme, items, selected, onSelect, label, solid = false, dense = false, fit = false }: {
   theme: PluginTheme; items: readonly { key: K; text: string; id?: string; icon?: IconName }[];
   selected: K; onSelect(tab: K): void; label: string; solid?: boolean; dense?: boolean;
+  /** Size each tab to its label instead of sharing the row equally (for content-width containers). */
+  fit?: boolean;
 }) {
   const k = kit(theme);
   return <View accessibilityRole="tablist" accessibilityLabel={label} style={{
@@ -99,7 +101,7 @@ export function Tabs<K extends string>({ theme, items, selected, onSelect, label
       const color = on ? solid ? k.c.fg : k.c.accent : k.c.muted;
       return <Pressable key={item.key} accessibilityRole="tab" accessibilityState={{ selected: on }} aria-selected={on}
         testID={item.id} onPress={() => onSelect(item.key)} style={({ pressed, hovered }: PressState) => [{
-          flexGrow: 1, flexBasis: 0, minWidth: 68, paddingHorizontal: 10, paddingVertical: dense ? 4 : 6, minHeight: dense ? 30 : solid ? 34 : 40,
+          flexGrow: fit ? 0 : 1, flexShrink: fit ? 0 : 1, flexBasis: fit ? "auto" : 0, minWidth: 68, paddingHorizontal: 10, paddingVertical: dense ? 4 : 6, minHeight: dense ? 30 : solid ? 34 : 40,
           alignItems: "center", justifyContent: "center", flexDirection: "row", gap: 6,
           borderRadius: solid ? 8 : 0, borderBottomWidth: solid ? 1 : 2, borderTopWidth: solid ? 1 : 0, borderLeftWidth: solid ? 1 : 0, borderRightWidth: solid ? 1 : 0,
           borderColor: solid ? (on ? k.c.lineSoft : "transparent") : on ? k.c.accent : "transparent",

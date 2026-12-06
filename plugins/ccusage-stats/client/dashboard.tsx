@@ -99,7 +99,7 @@ export function MetricCards({ theme, period, previous, history, kind, narrow, se
                   style={{ gap: 2 }}
                 >
                   <Text style={{ fontSize: FONT.caption, color: k.tone("warning").fg }}>{unpricedHint}</Text>
-                  <Text style={{ fontSize: FONT.caption, fontWeight: "600", color: k.c.accent }}>{t("setCustomPrice")} →</Text>
+                  <Text style={{ fontSize: FONT.caption, fontWeight: "600", color: k.c.accent }}>{t("setCustomPrice")}</Text>
                 </Pressable>
               ) : (
                 <Text style={{ fontSize: FONT.caption, color: k.tone("warning").fg }}>{unpricedHint}</Text>

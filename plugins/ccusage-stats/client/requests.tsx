@@ -106,7 +106,7 @@ export function RequestRecords({ theme, host, layout, navigation, params }: Plug
         variant="outline" size={compact ? 40 : 32} onPress={refresh} />
     </View>
     <View style={{ alignSelf: compact ? "stretch" : "flex-start", maxWidth: "100%" }}>
-      <Tabs theme={theme} label={t("all")} solid dense selected={filters.provider ?? "all"}
+      <Tabs theme={theme} label={t("all")} solid dense fit={!compact} selected={filters.provider ?? "all"}
         items={[{ key: "all", text: t("all") }, { key: "antigravity", text: "Antigravity" }, { key: "codex", text: "Codex" }, { key: "grok", text: "Grok" }]}
         onSelect={value => change({ provider: value === "all" ? undefined : value as RequestFilters["provider"], model: undefined, account: undefined, session: undefined })} />
     </View>
@@ -214,7 +214,7 @@ export function RequestRecords({ theme, host, layout, navigation, params }: Plug
               >
                 {cell.value}
               </Text>
-              {cell.key === "cost" && (totals?.unpricedRequests ?? 0) > 0 ? <Badge theme={theme} size="xs" tone="warning" label={t("partialCost")} /> : null}
+              {cell.key === "cost" && (totals?.unpricedRequests ?? 0) > 0 ? <View style={{ alignSelf: "flex-start" }}><Badge theme={theme} size="xs" tone="warning" label={t("partialCost")} /></View> : null}
               {cell.key === "cache" && totals?.cacheHitRate !== null && totals?.cacheHitRate !== undefined && Number.isFinite(totals.cacheHitRate) ? (
                 <View style={{ height: 3, borderRadius: 2, backgroundColor: k.c.track, overflow: "hidden", marginTop: 2 }}>
                   <View style={{ height: 3, width: `${Math.max(0, Math.min(1, totals.cacheHitRate)) * 100}%`, borderRadius: 2,
