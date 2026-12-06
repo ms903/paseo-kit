@@ -9,7 +9,9 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
   let session = /([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\.jsonl(?:\.zst)?$/i.exec(file)?.[1] ?? basename(file);
   let model: string | null = null, effort: string | null = null, tier: string | null = null;
   let sessionEstablished = session !== basename(file), isFork = false, isSubagent = false;
-  let forkAt = 0, lastTotal = "", lastResponse: string | null = null;
+  let forkAt = 0, lastTotal = "";
+  let lastResponse: { id: string; turnId: string | null; residual: boolean } | null = null;
+  let lastCountTurn: string | null | undefined;
   let lastTotalReasoning = 0;
   const rows = new Map<string, NativeRequest>(), compactions = new Set<string>();
   const knownResponses = new Map<string, NativeRequest>();
@@ -18,13 +20,18 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
   let turnRows: NativeRequest[] = [];
   let turnAborted = false, turnHadTool = false, turnOpen = false;
   let activeTurnId: string | null = null;
+  const abortedTurns = new Set<string>();
   const details = new Map<NativeRequest, { explicit: boolean; silent: boolean }>();
   const resetStep = () => { stepStartMs = firstModelStartMs = lastModelEventMs = null; hasStreamedReasoning = sawToolOutput = false; };
   const start = (at: number | null) => { if (at !== null && firstModelStartMs === null && lastModelEventMs === null) stepStartMs = Math.max(stepStartMs ?? 0, at); };
   const beginTurn = (at: number | null, id: string | null = null) => {
+    lastCountTurn = undefined;
     activeTurnId = id; turnOpen = true; turnAborted = false; turnHadTool = false; turnRows = []; resetStep(); start(at);
   };
-  const userStart = (at: number) => { if (!turnOpen || turnAborted) beginTurn(at); else start(at); };
+  const startFromMessage = (at: number | null, id: string | null) => {
+    if (!turnOpen || turnAborted || id !== null && id !== activeTurnId) beginTurn(at, id);
+    else start(at);
+  };
   const guard = (row: NativeRequest) => {
     const ms = row.decodeMs ?? row.durationMs;
     const speed = ms && row.output ? row.output * 1000 / ms : null;
@@ -42,6 +49,9 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
   const skipped = await readRequestLines(file, signal, (entry, line) => {
     visit?.(entry, line);
     const payload = object(entry.payload), at = stamp(entry.timestamp);
+    // Only the next event can mirror a direct response.
+    const precedingResponse = lastResponse;
+    lastResponse = null;
     if (entry.type === "session_meta") {
       if (!sessionEstablished && text(payload.id)) { session = text(payload.id)!; sessionEstablished = true; }
       isFork = Boolean(payload.forked_from_id);
@@ -51,10 +61,12 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
     }
     const info = object(payload.info);
     const explicitModel = text(payload.model) ?? text(payload.model_name) ?? text(object(payload.metadata).model) ?? text(info.model) ?? text(info.model_name);
+    const turnId = text(payload.turn_id) ?? text(entry.turn_id) ?? text(object(payload.item).turn_id);
+    const lateAborted = turnId !== null && abortedTurns.has(turnId);
+    if (lateAborted && (entry.type === "turn_context" || entry.type === "response_item" ||
+        entry.type === "event_msg" && ["task_started", "item_completed", "task_complete"].includes(String(payload.type)))) return;
     if (entry.type === "turn_context") {
-      const id = text(payload.turn_id);
-      if (turnAborted || !turnOpen || id !== null && id !== activeTurnId) beginTurn(at, id);
-      else start(at);
+      startFromMessage(at, turnId);
       model = explicitModel ?? model;
       effort = text(payload.reasoning_effort) ?? text(payload.effort);
       tier = text(payload.service_tier) ?? tier;
@@ -67,18 +79,19 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
       return;
     }
     if (!at) return;
-    if (entry.type === "event_msg" && payload.type === "task_started") beginTurn(at, text(payload.turn_id));
+    if (entry.type === "event_msg" && payload.type === "task_started") beginTurn(at, turnId);
     if (entry.type === "response_item") {
       const type = String(payload.type);
+      if (payload.role === "user") startFromMessage(at, turnId);
+      if (turnAborted) return;
       if (type === "function_call" || type === "custom_tool_call" || type.endsWith("_output")) turnHadTool = true;
-      if (payload.role === "user") userStart(at);
-      else if (type.endsWith("_output")) { sawToolOutput = true; start(at); }
+      if (type.endsWith("_output")) { sawToolOutput = true; start(at); }
       else if (type === "reasoning" || type === "message" && payload.role === "assistant" || type === "function_call" || type === "custom_tool_call") { lastModelEventMs = Math.max(lastModelEventMs ?? 0, at); sawToolOutput = false; }
     }
     if (entry.type === "event_msg" && payload.type === "item_completed") {
       const item = object(payload.item);
       if (["CommandExecution", "McpToolCall", "DynamicToolCall", "CollabAgentToolCall", "FileChange"].includes(String(item.type))) turnHadTool = true;
-      if (item.type === "UserMessage") userStart(at);
+      if (item.type === "UserMessage") startFromMessage(at, turnId);
       const began = payload.started_at_ms ?? item.started_at_ms, ended = payload.completed_at_ms ?? item.completed_at_ms;
       if (["Reasoning", "AgentMessage"].includes(String(item.type)) && typeof began === "number" && began > 0 &&
           (ended === null || typeof ended === "number" && ended >= began && ended > 0) &&
@@ -106,7 +119,7 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
         if (!details.get(row)?.silent && row.durationMs !== null && row.durationMs > first) row.decodeMs = row.durationMs - first;
         guard(row);
       }
-      turnRows = []; turnOpen = false; activeTurnId = null; resetStep();
+      lastCountTurn = undefined; turnRows = []; turnOpen = false; activeTurnId = null; resetStep();
     }
     if (entry.type === "compacted") {
       const response = text(payload.compaction_response_id);
@@ -117,14 +130,28 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
       return;
     }
     if (entry.type === "event_msg" && ["error", "turn_aborted", "turn_failed"].includes(String(payload.type))) {
-      turnAborted = true; turnOpen = false; turnRows = []; resetStep();
+      const failedId = turnId ?? activeTurnId;
+      if (failedId !== null) {
+        abortedTurns.add(failedId);
+        if (abortedTurns.size > 512) abortedTurns.delete(abortedTurns.values().next().value!);
+      }
+      if (!lateAborted && (!turnOpen || activeTurnId === null || failedId === activeTurnId)) {
+        activeTurnId = failedId; turnAborted = true; turnOpen = false; turnRows = []; resetStep();
+        lastCountTurn = undefined;
+      }
       keep(record("codex", session, "error:" + line, at, { status: "error", model, effort, tier,
         modelBasis: model ? "session" : "unknown", error: safeError(payload.error ?? payload.message ?? payload.reason) }));
       return;
     }
     if (entry.type !== "token_usage_record" && !(entry.type === "event_msg" && payload.type === "token_count")) return;
     const direct = entry.type === "token_usage_record";
-    const response = direct ? text(payload.response_id) : null;
+    const responseId = text(payload.response_id);
+    const response = direct ? responseId : null;
+    const usageTurn = turnId ?? activeTurnId;
+    const residual = turnAborted || lateAborted;
+    const previous = !direct && precedingResponse && precedingResponse.residual === residual &&
+      (usageTurn === null || precedingResponse.turnId === usageTurn) &&
+      (responseId === null || responseId === precedingResponse.id) ? knownResponses.get(precedingResponse.id) : undefined;
     const total = object(direct ? payload.thread_token_usage : info.total_token_usage);
     const cumulative = Object.keys(total).length ? splitUsage(total) : null;
     const totalKey = cumulative ? JSON.stringify(cumulative) : "";
@@ -132,7 +159,9 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
     let usage = Object.keys(raw).length ? splitUsage(raw) : null;
     const totalReasoning = count(total.reasoning_output_tokens ?? object(total.output_tokens_details).reasoning_tokens) ?? 0;
     let reasoning = count(raw.reasoning_output_tokens ?? object(raw.output_tokens_details).reasoning_tokens) ?? 0;
-    if (!direct && totalKey && totalKey === lastTotal) { lastResponse = null; return; }
+    const repeatedTotal = !direct && totalKey && totalKey === lastTotal && (!usage || previous || lastCountTurn === usageTurn);
+    lastCountTurn = !direct && totalKey ? usageTurn : undefined;
+    if (repeatedTotal) return;
     if (!usage && cumulative && isFork && !lastTotal) { lastTotal = totalKey; lastTotalReasoning = totalReasoning; return; }
     if (!usage && cumulative) {
       const previous = lastTotal ? JSON.parse(lastTotal) as typeof cumulative : null;
@@ -152,12 +181,11 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
     }
     if (!usage || !Object.values(usage).some(value => value !== null && value > 0)) return;
     const current = explicitModel ?? model;
-    const previous = !direct && lastResponse ? knownResponses.get(lastResponse) : undefined;
     const mirrored = previous && ["input", "cached", "cacheWrite", "output"].every(key =>
       previous[key as keyof typeof usage] === usage![key as keyof typeof usage]);
     // token_count mirrors carry fewer fields. Keep the response's own model,
     // timestamp and timings rather than replacing them with the mirror.
-    if (mirrored) { lastResponse = null; return; }
+    if (mirrored) return;
     const row = record("codex", session, response ??
       ["tokens", at, current, totalKey || JSON.stringify(usage)].join(":"), at, {
       ...usage, model: current, modelBasis: explicitModel ? "response" : current ? "session" : "unknown", effort, tier,
@@ -168,8 +196,8 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
     });
     if (row.ttftMs !== null || row.decodeMs !== null || row.durationMs !== null) row.timing = "provider";
     const explicit = row.timing === "provider" || Object.keys(object(payload.timings)).length > 0;
-    const silent = reasoning > 0 && !hasStreamedReasoning && (usage.output ?? 0) > 0 && reasoning / usage.output! >= 0.15;
-    if (!explicit && stepStartMs !== null) {
+    const silent = reasoning > 0 && (residual || !hasStreamedReasoning) && (usage.output ?? 0) > 0 && reasoning / usage.output! >= 0.15;
+    if (!residual && !explicit && stepStartMs !== null) {
       const end = !direct && sawToolOutput && lastModelEventMs !== null ? lastModelEventMs : at;
       if (end > stepStartMs && end - stepStartMs <= 3_600_000) {
         row.durationMs = milliseconds(end - stepStartMs);
@@ -182,18 +210,19 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
     if (row.durationMs === null && row.ttftMs !== null && row.decodeMs !== null) row.durationMs = milliseconds(row.ttftMs + row.decodeMs);
     if (silent) row.decodeMs = null;
     guard(row);
-    if (!turnAborted && direct && response && row.kind !== "compaction") row.status = "success";
-    details.set(row, { explicit, silent });
-    if (!turnAborted) turnRows.push(row);
-    resetStep();
+    if (!residual) {
+      if (direct && response && row.kind !== "compaction") row.status = "success";
+      details.set(row, { explicit, silent });
+      turnRows.push(row);
+      resetStep();
+    }
     if (direct && response) {
       if (compactions.has(response)) rows.delete(record("codex", session, "compaction:" + response, at).id);
-      lastResponse = response; knownResponses.set(response, row);
+      lastResponse = { id: response, turnId: usageTurn, residual }; knownResponses.set(response, row);
       // Token-usage metadata and token_count can mirror the same response.
       if (knownResponses.size > 512) knownResponses.delete(knownResponses.keys().next().value!);
     }
     keep(row); onRow?.(row, line);
-    if (!direct) lastResponse = null;
   });
   return { rows: [...rows.values()], skipped: skipped + Number(limited) };
 }

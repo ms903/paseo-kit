@@ -120,19 +120,17 @@ test("archived background rollouts fill usage, session speed, diagnostics and 14
   const missing = await speed.read({ provider: "codex", sessionId: "10000000-0000-4000-8000-000000000099" }, paseo);
   assert.equal(missing.status, "unavailable"); assert.deepEqual(missing.turns, []);
   assert.equal(emptySpeed.status, "unavailable"); assert.deepEqual(emptySpeed.turns, []);
-  // An agent-ID read with no native timeline samples must still persist rollout measurements.
+  // The rollout file itself supplies fallback measurements after a restart.
   const agentDirectory = join(dir, "agent-speed");
   const agentSpeed = createSessionSpeed({ store: createUsageStore("UTC", agentDirectory) });
   t.after(() => agentSpeed.stop());
   assert.equal((await agentSpeed.read({ agentId: "background" }, paseo)).turns[0].tokensPerSecond, 50);
-  let persisted;
-  for (let attempt = 0; attempt < 100; attempt++) {
-    persisted = await createUsageStore("UTC", agentDirectory).fileIndex("turn-speed", sessionSpeedSample.array())
-      .get(JSON.stringify(["codex", id]), "2");
-    if (persisted?.length) break;
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
-  assert.equal(persisted?.[0].tokensPerSecond, 50);
+  await agentSpeed.stop();
+  const reopenedStore = createUsageStore("UTC", agentDirectory);
+  assert.equal(await reopenedStore.fileIndex("turn-speed", sessionSpeedSample.array()).get(JSON.stringify(["codex", id]), "2"), undefined);
+  const reopened = createSessionSpeed({ store: reopenedStore });
+  t.after(() => reopened.stop());
+  assert.equal((await reopened.read(target, paseo)).turns[0].tokensPerSecond, 50);
   const panel = await diagnostics.read(paseo, target); assert.equal(panel.turn?.values.first?.value, 200); assert.equal(panel.turn?.values.output?.value, 50);
   assert.equal(panel.baseline.output?.value, 50); assert.equal(spy.mock.callCount(), 0);
   await appendFile(file, jsonl([ev(30000, "task_started", { turn_id: "new" }), model(31900, 30200, 31900), call(32000, "new"), ev(32000, "task_complete")]));
@@ -268,7 +266,7 @@ test("F5 fresh context or user messages reset aborted and completed turn state w
   assert.equal((await read(file)).rows[1].durationMs, 2000);
 });
 
-test("F6 native and saved provider speeds win ties while rollout supersedes observed estimates", async t => {
+test("R2-F2 native speeds replace persisted rollout on completion, agent read and enrichment", async t => {
   const { dir } = await fixture(t, []), home = join(dir, "codex"), archive = join(home, "archived_sessions");
   const previous = process.env.CODEX_HOME; process.env.CODEX_HOME = home;
   t.after(() => { if (previous === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previous; });
@@ -277,15 +275,33 @@ test("F6 native and saved provider speeds win ties while rollout supersedes obse
   const native = { provider: "codex", turnId: "multi", seqEnd: 1, timestamp: new Date(base + 27200).toISOString(),
     item: { type: "assistant_message" }, turnMetrics: [{ label: "Speed", value: "77 tok/s" }] };
   const paseo = { agents: { ref: () => ({ refresh: async () => ({ agent }), timeline: { refetch: async () => ({ agent, entries: [native], epoch: "one", hasOlder: false }) } }),
-    list: async () => ({ entries: [], pageInfo: {} }) } } as unknown as Parameters<ReturnType<typeof createSessionSpeed>["read"]>[1];
-  const live = createSessionSpeed({ store: createUsageStore("UTC", join(dir, "native")) }); t.after(() => live.stop());
-  assert.equal((await live.read({ agentId: agent.id }, paseo)).turns[0].tokensPerSecond, 77);
-  await live.stop();
-  // The completion path must persist the native sample ahead of the same rollout sample.
-  const completedStore = createUsageStore("UTC", join(dir, "complete")), completed = createSessionSpeed({ store: completedStore });
-  t.after(() => completed.stop()); await completed.complete(paseo, agent.id, "multi");
-  assert.equal((await completed.read({ provider: "codex", sessionId: id }, paseo)).turns[0].tokensPerSecond, 77);
-  await completed.stop();
+    list: async () => ({ entries: [{ agent }], pageInfo: {} }) } } as unknown as Parameters<ReturnType<typeof createSessionSpeed>["read"]>[1];
+  const offline = { agents: { list: async () => ({ entries: [], pageInfo: {} }) } } as unknown as typeof paseo;
+  const target = { provider: "codex", sessionId: id }, key = JSON.stringify(["codex", id]);
+  const rollout = await readCodexRolloutSpeed(id);
+  assert.equal(rollout.turns[0].tokensPerSecond, 50);
+  for (const path of ["complete", "agent-read", "enrich"]) {
+    const directory = join(dir, path);
+    const open = () => createUsageStore("UTC", directory);
+    const index = open().fileIndex("turn-speed", sessionSpeedSample.array());
+    await index.set(key, "2", rollout.turns);
+    await index.flush();
+    const speed = createSessionSpeed({ store: open() });
+    t.after(() => speed.stop());
+    if (path === "complete") await speed.complete(paseo, agent.id, "multi");
+    if (path === "agent-read") assert.equal((await speed.read({ agentId: agent.id }, paseo)).turns[0].tokensPerSecond, 77);
+    if (path === "enrich") {
+      assert.equal((await speed.read(target, paseo)).turns[0].tokensPerSecond, 50);
+      await t.waitFor(async () => {
+        const saved = await open().fileIndex("turn-speed", sessionSpeedSample.array()).get(key, "2");
+        assert.equal(saved?.[0].tokensPerSecond, 77);
+      });
+    }
+    await speed.stop();
+    const reopened = createSessionSpeed({ store: open() });
+    t.after(() => reopened.stop());
+    assert.equal((await reopened.read(target, offline)).turns[0].tokensPerSecond, 77, path);
+  }
   for (const source of ["provider", "observed"] as const) {
     const store = createUsageStore("UTC", join(dir, source)), index = store.fileIndex("turn-speed", sessionSpeedSample.array());
     await index.set(JSON.stringify(["codex", id]), "2", [
@@ -293,9 +309,42 @@ test("F6 native and saved provider speeds win ties while rollout supersedes obse
       { turnId: "saved-only", measuredAt: native.timestamp, tokensPerSecond: 44, basis: "decode", source, approximate: false },
     ]); await index.flush();
     const speed = createSessionSpeed({ store }); t.after(() => speed.stop());
-    const merged = await speed.read({ provider: "codex", sessionId: id }, paseo);
+    const merged = await speed.read(target, offline);
     assert.equal(merged.turns.find(turn => turn.turnId === "multi")?.tokensPerSecond, source === "provider" ? 77 : 50);
     assert.equal(merged.turns.find(turn => turn.turnId === "saved-only")?.tokensPerSecond, 44);
     await speed.stop();
   }
+});
+
+test("R2-F1 equal per-call usage survives a turn boundary but an adjacent same-turn mirror is counted once", async t => {
+  const count = (ms: number, turnId?: string) => ev(ms, "token_count", {
+    turn_id: turnId, info: { last_token_usage: usage(), total_token_usage: usage() },
+  });
+  const starts = [ev(2000, "task_started", { turn_id: "new" }), e(2000, "turn_context", {}),
+    e(2000, "response_item", { type: "message", role: "user" }), ev(2000, "item_completed", { item: { type: "UserMessage" } })];
+  for (const start of starts) {
+    const { file } = await fixture(t, [meta, ev(0, "task_started", { turn_id: "old" }), ev(500, "error"),
+      call(800, "residual"), ev(1000, "task_complete"), start, model(3800, 2300, 3800), count(4000), ev(4000, "task_complete")]);
+    assert.deepEqual((await read(file)).rows.map(row => [row.status, row.output, row.durationMs]),
+      [["error", null, null], ["recorded", 100, null], ["success", 100, 2000]]);
+  }
+  const { file } = await fixture(t, [meta, ev(0, "task_started", { turn_id: "a" }),
+    call(100, "first"), count(101, "a"), call(200, "second"), count(201, "b")]);
+  assert.deepEqual((await read(file)).rows.map(row => row.at - base), [100, 200, 201]);
+});
+
+test("R2-F3 late events from an aborted turn preserve its residual usage and the next turn's timing", async t => {
+  const old = { turn_id: "aborted" };
+  const { file } = await fixture(t, [meta, ev(0, "task_started", old), ev(500, "turn_failed"),
+    e(600, "turn_context", old), ev(700, "item_completed", { ...old, item: { type: "UserMessage" } }),
+    call(800, "residual"), ev(1000, "task_complete", { ...old, duration_ms: 1000 }),
+    e(2000, "turn_context", { turn_id: "new" }), e(2100, "response_item", { ...old, type: "message", role: "user" }),
+    e(2200, "token_usage_record", { ...old, response_id: "late", usage: usage() }),
+    ev(2400, "item_completed", { ...old, item: { type: "AgentMessage" }, started_at_ms: base + 2100, completed_at_ms: base + 2400 }),
+    ev(2500, "token_count", { ...old, info: { last_token_usage: usage() } }),
+    model(3800, 2300, 3800), ev(4000, "token_count", { info: { last_token_usage: usage() } }),
+    ev(4100, "task_complete", { ...old, duration_ms: 4100 }), ev(4200, "task_complete", { turn_id: "new" })]);
+  assert.deepEqual((await read(file)).rows.map(row => [row.status, row.durationMs, row.ttftMs]), [
+    ["error", null, null], ["recorded", null, null], ["recorded", null, null], ["recorded", null, null], ["success", 2000, 300],
+  ]);
 });
