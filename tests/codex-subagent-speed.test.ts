@@ -342,9 +342,64 @@ test("R2-F3 late events from an aborted turn preserve its residual usage and the
     e(2200, "token_usage_record", { ...old, response_id: "late", usage: usage() }),
     ev(2400, "item_completed", { ...old, item: { type: "AgentMessage" }, started_at_ms: base + 2100, completed_at_ms: base + 2400 }),
     ev(2500, "token_count", { ...old, info: { last_token_usage: usage() } }),
+    ev(2600, "token_count", { ...old, info: { last_token_usage: usage(120) } }),
     model(3800, 2300, 3800), ev(4000, "token_count", { info: { last_token_usage: usage() } }),
     ev(4100, "task_complete", { ...old, duration_ms: 4100 }), ev(4200, "task_complete", { turn_id: "new" })]);
-  assert.deepEqual((await read(file)).rows.map(row => [row.status, row.durationMs, row.ttftMs]), [
+  const rows = (await read(file)).rows;
+  assert.deepEqual(rows.map(row => row.output), [null, 100, 100, 120, 100]);
+  assert.deepEqual(rows.map(row => [row.status, row.durationMs, row.ttftMs]), [
     ["error", null, null], ["recorded", null, null], ["recorded", null, null], ["recorded", null, null], ["success", 2000, 300],
   ]);
+});
+
+test("R3-F1 non-adjacent mirrors preserve response and following step timing", async t => {
+  const interleaved = [
+    ev(2200, "thread_settings_applied", { thread_settings: { service_tier: "fast" } }),
+    e(2200, "turn_context", { turn_id: "mirror" }),
+    model(2200, 2100, 2200, "CommandExecution"),
+    e(2200, "response_item", { type: "custom_tool_call_output" }),
+  ];
+  for (const withId of [false, true]) for (const withTotal of [false, true]) {
+    for (const between of [...interleaved.map(event => [event]), interleaved]) {
+      const first = e(2000, "token_usage_record", { response_id: "first", usage: usage(),
+        ...(withTotal ? { thread_token_usage: usage() } : {}) });
+      const mirror = ev(2300, "token_count", { ...(withId ? { response_id: "first" } : {}),
+        info: { last_token_usage: usage(), ...(withTotal ? { total_token_usage: usage() } : {}) } });
+      const prefix = [meta, ev(0, "task_started", { turn_id: "mirror" }), model(1900, 300, 1900), first];
+      const { file } = await fixture(t, [...prefix, ...between, mirror]);
+      const rows = (await read(file)).rows;
+      assert.equal(rows.length, 1);
+      assert.deepEqual([rows[0].durationMs, rows[0].ttftMs, rows[0].decodeMs], [2000, 300, 1700]);
+      // The tool result starts the next step before the old response mirror arrives.
+      await writeFile(file, jsonl([...prefix, ...between,
+        e(3000, "response_item", { type: "custom_tool_call_output" }), { ...mirror, timestamp: new Date(base + 3200).toISOString() },
+        model(4800, 3300, 4800), e(5000, "token_usage_record", { response_id: "second", usage: usage(120) })]));
+      const next = (await read(file)).rows;
+      assert.equal(next.length, 2);
+      assert.deepEqual(next.map(row => [row.durationMs, row.ttftMs, row.decodeMs]),
+        [[2000, 300, 1700], [2000, 300, 1700]]);
+    }
+  }
+});
+
+test("R3-F1 a new model step consumes equal usage when the prior direct response has no mirror", async t => {
+  const outputs = [model(4800, 3300, 4800),
+    e(4800, "response_item", { type: "message", role: "assistant" }),
+    e(4800, "response_item", { type: "reasoning" }),
+    e(4800, "response_item", { type: "function_call" }),
+    e(4800, "response_item", { type: "custom_tool_call" }), model(4800, 3300, 4800, "Reasoning")];
+  for (const withTotal of [false, true]) for (const output of outputs) {
+    const { file } = await fixture(t, [meta, ev(0, "task_started", { turn_id: "steps" }),
+      model(1900, 300, 1900), e(2000, "token_usage_record", { response_id: "first", usage: usage() }),
+      e(3000, "response_item", { type: "custom_tool_call_output" }), output,
+      ev(5000, "token_count", { info: { last_token_usage: usage(),
+        ...(withTotal ? { total_token_usage: { input_tokens: 2000, cached_input_tokens: 1000, output_tokens: 200 } } : {}) } })]);
+    const rows = (await read(file)).rows;
+    assert.equal(rows.length, 2);
+    assert.deepEqual(rows.map(row => row.output), [100, 100]);
+    assert.equal(rows[1].durationMs, 2000);
+    if (output.type === "event_msg") {
+      assert.equal(rows[1].ttftMs, 300); assert.equal(rows[1].decodeMs, 1700);
+    }
+  }
 });

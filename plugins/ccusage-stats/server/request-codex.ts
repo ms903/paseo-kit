@@ -10,11 +10,12 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
   let model: string | null = null, effort: string | null = null, tier: string | null = null;
   let sessionEstablished = session !== basename(file), isFork = false, isSubagent = false;
   let forkAt = 0, lastTotal = "";
-  let lastResponse: { id: string; turnId: string | null; residual: boolean } | null = null;
-  let lastCountTurn: string | null | undefined;
+  type Scope = { turnId: string | null; residual: boolean };
+  let lastResponse: Scope & { id: string } | null = null;
+  let lastCountScope: Scope | null = null;
   let lastTotalReasoning = 0;
   const rows = new Map<string, NativeRequest>(), compactions = new Set<string>();
-  const knownResponses = new Map<string, NativeRequest>();
+  const knownResponses = new Map<string, { row: NativeRequest; turnId: string | null; residual: boolean }>();
   let stepStartMs: number | null = null, firstModelStartMs: number | null = null, lastModelEventMs: number | null = null;
   let hasStreamedReasoning = false, sawToolOutput = false;
   let turnRows: NativeRequest[] = [];
@@ -25,7 +26,7 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
   const resetStep = () => { stepStartMs = firstModelStartMs = lastModelEventMs = null; hasStreamedReasoning = sawToolOutput = false; };
   const start = (at: number | null) => { if (at !== null && firstModelStartMs === null && lastModelEventMs === null) stepStartMs = Math.max(stepStartMs ?? 0, at); };
   const beginTurn = (at: number | null, id: string | null = null) => {
-    lastCountTurn = undefined;
+    lastResponse = null; lastCountScope = null;
     activeTurnId = id; turnOpen = true; turnAborted = false; turnHadTool = false; turnRows = []; resetStep(); start(at);
   };
   const startFromMessage = (at: number | null, id: string | null) => {
@@ -49,9 +50,6 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
   const skipped = await readRequestLines(file, signal, (entry, line) => {
     visit?.(entry, line);
     const payload = object(entry.payload), at = stamp(entry.timestamp);
-    // Only the next event can mirror a direct response.
-    const precedingResponse = lastResponse;
-    lastResponse = null;
     if (entry.type === "session_meta") {
       if (!sessionEstablished && text(payload.id)) { session = text(payload.id)!; sessionEstablished = true; }
       isFork = Boolean(payload.forked_from_id);
@@ -86,7 +84,7 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
       if (turnAborted) return;
       if (type === "function_call" || type === "custom_tool_call" || type.endsWith("_output")) turnHadTool = true;
       if (type.endsWith("_output")) { sawToolOutput = true; start(at); }
-      else if (type === "reasoning" || type === "message" && payload.role === "assistant" || type === "function_call" || type === "custom_tool_call") { lastModelEventMs = Math.max(lastModelEventMs ?? 0, at); sawToolOutput = false; }
+      else if (type === "reasoning" || type === "message" && payload.role === "assistant" || type === "function_call" || type === "custom_tool_call") { lastModelEventMs = Math.max(lastModelEventMs ?? 0, at); if (sawToolOutput) lastResponse = null; sawToolOutput = false; }
     }
     if (entry.type === "event_msg" && payload.type === "item_completed") {
       const item = object(payload.item);
@@ -100,6 +98,7 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
         firstModelStartMs = firstModelStartMs === null ? s : Math.min(firstModelStartMs, s);
         if (item.type === "Reasoning" && (typeof ended === "number" ? ended : s) - s >= 250) hasStreamedReasoning = true;
         lastModelEventMs = Math.max(lastModelEventMs ?? 0, typeof ended === "number" ? ended : at);
+        if (sawToolOutput) lastResponse = null;
         sawToolOutput = false;
       }
     }
@@ -119,12 +118,12 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
         if (!details.get(row)?.silent && row.durationMs !== null && row.durationMs > first) row.decodeMs = row.durationMs - first;
         guard(row);
       }
-      lastCountTurn = undefined; turnRows = []; turnOpen = false; activeTurnId = null; resetStep();
+      lastResponse = null; lastCountScope = null; turnRows = []; turnOpen = false; activeTurnId = null; resetStep();
     }
     if (entry.type === "compacted") {
       const response = text(payload.compaction_response_id);
       if (response) compactions.add(response);
-      const previous = response ? knownResponses.get(response) : undefined;
+      const previous = response ? knownResponses.get(response)?.row : undefined;
       if (previous) { previous.kind = "compaction"; keep(previous); }
       else keep(record("codex", session, "compaction:" + (response ?? line), at, { kind: "compaction" }));
       return;
@@ -137,7 +136,7 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
       }
       if (!lateAborted && (!turnOpen || activeTurnId === null || failedId === activeTurnId)) {
         activeTurnId = failedId; turnAborted = true; turnOpen = false; turnRows = []; resetStep();
-        lastCountTurn = undefined;
+        lastResponse = null; lastCountScope = null;
       }
       keep(record("codex", session, "error:" + line, at, { status: "error", model, effort, tier,
         modelBasis: model ? "session" : "unknown", error: safeError(payload.error ?? payload.message ?? payload.reason) }));
@@ -145,13 +144,17 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
     }
     if (entry.type !== "token_usage_record" && !(entry.type === "event_msg" && payload.type === "token_count")) return;
     const direct = entry.type === "token_usage_record";
+    const precedingResponse = !direct ? lastResponse : null;
+    if (!direct) lastResponse = null;
     const responseId = text(payload.response_id);
     const response = direct ? responseId : null;
     const usageTurn = turnId ?? activeTurnId;
     const residual = turnAborted || lateAborted;
-    const previous = !direct && precedingResponse && precedingResponse.residual === residual &&
-      (usageTurn === null || precedingResponse.turnId === usageTurn) &&
-      (responseId === null || responseId === precedingResponse.id) ? knownResponses.get(precedingResponse.id) : undefined;
+    const sameScope = (s: Scope) => s.residual === residual && (usageTurn === null || s.turnId === null || s.turnId === usageTurn);
+    const byId = !direct && responseId ? knownResponses.get(responseId) : undefined;
+    const previous = (byId && sameScope(byId) ? byId.row : undefined) ??
+      (!direct && precedingResponse && sameScope(precedingResponse) &&
+        (responseId === null || responseId === precedingResponse.id) ? knownResponses.get(precedingResponse.id)?.row : undefined);
     const total = object(direct ? payload.thread_token_usage : info.total_token_usage);
     const cumulative = Object.keys(total).length ? splitUsage(total) : null;
     const totalKey = cumulative ? JSON.stringify(cumulative) : "";
@@ -159,10 +162,12 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
     let usage = Object.keys(raw).length ? splitUsage(raw) : null;
     const totalReasoning = count(total.reasoning_output_tokens ?? object(total.output_tokens_details).reasoning_tokens) ?? 0;
     let reasoning = count(raw.reasoning_output_tokens ?? object(raw.output_tokens_details).reasoning_tokens) ?? 0;
-    const repeatedTotal = !direct && totalKey && totalKey === lastTotal && (!usage || previous || lastCountTurn === usageTurn);
-    lastCountTurn = !direct && totalKey ? usageTurn : undefined;
-    if (repeatedTotal) return;
-    if (!usage && cumulative && isFork && !lastTotal) { lastTotal = totalKey; lastTotalReasoning = totalReasoning; return; }
+    const repeatedTotal = !direct && Boolean(totalKey) && totalKey === lastTotal &&
+      (!usage || Boolean(previous) || Boolean(lastCountScope && sameScope(lastCountScope)));
+    if (repeatedTotal) { lastCountScope = { turnId: usageTurn, residual }; return; }
+    if (!usage && cumulative && isFork && !lastTotal) {
+      lastTotal = totalKey; lastTotalReasoning = totalReasoning; lastCountScope = { turnId: usageTurn, residual }; return;
+    }
     if (!usage && cumulative) {
       const previous = lastTotal ? JSON.parse(lastTotal) as typeof cumulative : null;
       const reset = previous && ["input", "cached", "cacheWrite", "output"].some(key =>
@@ -172,8 +177,9 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
       for (const key of ["input", "cached", "cacheWrite", "output"] as const)
         usage[key] = cumulative[key] === null ? null : Math.max(0, cumulative[key]! - (reset ? 0 : previous?.[key] ?? 0));
     }
-    if (totalKey) { lastTotal = totalKey; lastTotalReasoning = totalReasoning; }
+    if (totalKey) { lastTotal = totalKey; lastTotalReasoning = totalReasoning; lastCountScope = { turnId: usageTurn, residual }; }
     else if (direct && usage) {
+      lastCountScope = { turnId: usageTurn, residual };
       lastTotalReasoning += reasoning;
       const previous = lastTotal ? JSON.parse(lastTotal) as typeof usage : null;
       lastTotal = JSON.stringify(Object.fromEntries(Object.entries(usage).map(([key, value]) =>
@@ -218,7 +224,7 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
     }
     if (direct && response) {
       if (compactions.has(response)) rows.delete(record("codex", session, "compaction:" + response, at).id);
-      lastResponse = { id: response, turnId: usageTurn, residual }; knownResponses.set(response, row);
+      lastResponse = { id: response, turnId: usageTurn, residual }; knownResponses.set(response, { row, turnId: usageTurn, residual });
       // Token-usage metadata and token_count can mirror the same response.
       if (knownResponses.size > 512) knownResponses.delete(knownResponses.keys().next().value!);
     }
