@@ -4,6 +4,7 @@ import type { GpuUsage } from "../shared/stats";
 import { formatBytes, formatPercent, gpuActivityRatio, gpuSummary } from "./format";
 import { useLabels } from "./messages";
 import { Meter, MonitorCard, percentSeverity, severityColor } from "./stats";
+import { kit } from "./ui-kit";
 
 function SingleGpu({ theme, gpu }: { theme: PluginTheme; gpu: GpuUsage }) {
   const { t } = useLabels();
@@ -54,17 +55,19 @@ function GpuTableRow({ theme, device, model, load, memory, temperature, loadColo
   header?: boolean;
   alternate?: boolean;
 }) {
+  const k = kit(theme);
   const style: TextStyle = {
-    color: header ? theme.colors.foregroundMuted : theme.colors.foreground,
+    color: header ? k.c.muted : k.c.fg,
     fontSize: header ? 10 : 12,
+    letterSpacing: header ? 0.5 : 0,
     fontVariant: ["tabular-nums"],
   };
   const numeric: TextStyle = { ...style, textAlign: "right" };
   return (
     <View style={{
-      paddingVertical: header ? 6 : 5, paddingHorizontal: 7, gap: 2,
-      borderTopWidth: header ? 0 : 1, borderTopColor: theme.colors.border,
-      backgroundColor: header ? theme.colors.surface2 : alternate ? theme.colors.surface1 : theme.colors.surface0,
+      paddingVertical: header ? 6 : 6, paddingHorizontal: 9, gap: 2,
+      borderTopWidth: header ? 0 : 1, borderTopColor: k.c.lineSoft,
+      backgroundColor: header ? k.c.well : alternate ? k.c.well : "transparent",
     }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
         <Text style={[style, { flex: 1, minWidth: 0, fontWeight: "600" }]}>{device}</Text>
@@ -93,7 +96,7 @@ function GpuTable({ theme, gpus, showNames }: { theme: PluginTheme; gpus: readon
   const hasMemory = gpus.some((gpu) => gpu.vramUsedBytes !== null || gpu.vramTotalBytes !== null);
   const hasTemp = gpus.some((gpu) => gpu.temperatureCelsius !== null);
   return (
-    <View style={{ borderRadius: 7, borderWidth: 1, borderColor: theme.colors.border, overflow: "hidden" }}>
+    <View style={{ borderRadius: 8, borderWidth: 1, borderColor: kit(theme).c.lineSoft, overflow: "hidden" }}>
       <GpuTableRow theme={theme} header device="GPU" load={hasLoad ? t("load") : undefined}
         memory={hasMemory ? t("vramGib") : undefined} temperature={hasTemp ? t("temperature") : undefined} />
       {gpus.map((gpu, index) => {
@@ -133,7 +136,7 @@ export function GpuSection({ theme, gpus }: { theme: PluginTheme; gpus?: readonl
       {multiple ? <View style={{ gap: 5 }} testID="gpu-group-activity">
         <View style={{ flexDirection: "row", gap: 2 }} accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
           {gpus.map(gpu => <View key={gpu.id}
-            style={{ flex: 1, height: 5, overflow: "hidden", borderRadius: 2, backgroundColor: theme.colors.surface2,
+            style={{ flex: 1, height: 6, overflow: "hidden", borderRadius: 3, backgroundColor: kit(theme).c.track,
               ...(gpu.utilizationPercent === null ? { borderWidth: 1, borderStyle: "dashed", borderColor: theme.colors.foregroundMuted } : {}) }}>
             {gpu.utilizationPercent !== null && Number.isFinite(gpu.utilizationPercent) && gpu.utilizationPercent > 0 ? <View style={{ height: "100%", minWidth: 1,
               width: `${Math.min(100, Math.max(0, gpu.utilizationPercent))}%`, backgroundColor: theme.colors.accent }} /> : null}

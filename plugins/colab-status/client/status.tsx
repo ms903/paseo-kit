@@ -2,7 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, useSettings, type PluginPopoverProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pressable, ScrollView, Text, View, type PressableStateCallbackType, type TextStyle } from "react-native";
+import { ScrollView, Text, View, type TextStyle } from "react-native";
 import { useMemo } from "react";
 import { defaults, settingsDefinition } from "../shared/settings";
 import { colabStatusRpc, type ColabAccount, type ColabMachine } from "../shared/status";
@@ -11,8 +11,7 @@ import { formatReading, summarize } from "./summary";
 import { AccountSwatch, BalanceBar, balanceShares, RateSparkline, type BalanceShare } from "./charts";
 import { useKpiReading } from "./motion";
 import { Kpi, StatusBadge } from "./tremor/blocks";
-
-type Hover = PressableStateCallbackType & { hovered?: boolean };
+import { Card, Divider, FOOTER, FooterItem, IconButton, kit, Notice, PanelHeader, SectionTitle, Skeleton, font, tabular } from "./ui-kit";
 
 function useStatus(hostId: string) {
   const read = useRpc(colabStatusRpc);
@@ -45,19 +44,22 @@ export function ColabStatusLine({ theme, host, openPopover }: PluginSidebarItemP
   const rate = known(t("rate", { n: formatReading(total.rate, locale) }), total.partialRate);
   const statusLabel = query.isPending ? t("loading") : warning ? (total.stale || query.isRefetchError ? t("cached") : t("partial")) : null;
   const label = [t("title"), units, machines, showRate && rate, statusLabel].filter(Boolean).join(", ");
-  return <Pressable testID="colab-status-line" accessibilityRole="button" accessibilityLabel={label}
-    onPress={() => openPopover(ColabStatusPanel)}
-    style={({ hovered, pressed }: Hover) => ({ flexDirection: "row", alignItems: "center", minHeight: 28, paddingVertical: 3,
-      paddingHorizontal: 8, gap: 6, borderRadius: 7, backgroundColor: hovered || pressed ? theme.colors.surface2 : undefined })}>
-    <Icon name="Link2" size={15} color={theme.colors.statusWarning} />
-    <Text numberOfLines={1} style={{ fontSize: 12, fontWeight: "600", color: theme.colors.foreground }}>Colab</Text>
-    <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 12, fontWeight: "500", fontVariant: ["tabular-nums"],
-      color: theme.colors.foreground }}>{query.isPending ? t("loading") : units}</Text>
-    {showRate && !query.isPending && <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 11, color: theme.colors.foregroundMuted }}>{rate}</Text>}
+  const k = kit(theme);
+  const muted = query.isPending || total.count === 0;
+  return <FooterItem theme={theme} testID="colab-status-line" accessibilityLabel={label} icon="Link2"
+    iconColor={warning ? theme.colors.statusWarning : k.c.muted} onPress={() => openPopover(ColabStatusPanel)}>
+    <Text numberOfLines={1} style={{ fontSize: FOOTER.font, fontWeight: "600", color: k.c.fg }}>Colab</Text>
+    <Text numberOfLines={1} style={[tabular, { flexShrink: 1, fontSize: FOOTER.font, fontWeight: "500", color: query.isPending ? k.c.muted : k.c.fg }]}>
+      {query.isPending ? t("loading") : units}
+    </Text>
+    {showRate && !query.isPending && <Text numberOfLines={1} style={[tabular, { flexShrink: 2, fontSize: FOOTER.font, color: k.c.muted }]}>{rate}</Text>}
     <View style={{ flex: 1 }} />
-    {warning && <Icon name={total.stale || query.isRefetchError ? "History" : "TriangleAlert"} size={13} color={theme.colors.statusWarning} />}
-    {!query.isPending && <StatusBadge tone={warning || total.count === 0 ? "neutral" : "live"} label={machines} theme={theme} />}
-  </Pressable>;
+    {warning && <Icon name={total.stale || query.isRefetchError ? "History" : "TriangleAlert"} size={12} color={theme.colors.statusWarning} />}
+    {!query.isPending && <View accessibilityLabel={machines} style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
+      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: muted || warning ? k.c.faint : theme.colors.statusSuccess }} />
+      <Text numberOfLines={1} style={[tabular, { fontSize: FOOTER.font - 1, color: k.c.muted }]}>{total.count ?? "—"}</Text>
+    </View>}
+  </FooterItem>;
 }
 
 function timeLabel(at: number, locale: string) {
@@ -82,11 +84,15 @@ function MachineRow({ machine, observedAt, theme, copy }: {
   const details = [machine.accelerator, machine.highMemory && t("highMem"), t(machine.managed ? "managed" : "external"),
     observedAt !== null && machine.startedAt !== null && t("uptime", { time: leaseAge(machine.startedAt, observedAt, copy) })]
     .filter(Boolean).join(" · ");
-  return <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 7 }}>
-    <View style={{ marginTop: 2 }}><Icon name="Server" size={13} color={theme.colors.foregroundMuted} /></View>
+  const k = kit(theme);
+  return <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 6 }}>
+    <View style={{ width: 26, height: 26, borderRadius: 7, alignItems: "center", justifyContent: "center", backgroundColor: k.c.well,
+      borderWidth: 1, borderColor: k.c.lineSoft }}>
+      <Icon name={machine.accelerator ? "Cpu" : "Server"} size={13} color={machine.managed ? k.c.accent : k.c.muted} />
+    </View>
     <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-      <Text style={{ fontSize: 13, color: theme.colors.foreground, fontWeight: "500" }}>{machine.name ?? t("unnamed")}</Text>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{details}</Text>
+      <Text numberOfLines={1} style={[font.small, { color: k.c.fg, fontWeight: "600" }]}>{machine.name ?? t("unnamed")}</Text>
+      <Text numberOfLines={2} style={[font.caption, tabular, { color: k.c.muted }]}>{details}</Text>
     </View>
   </View>;
 }
@@ -101,9 +107,9 @@ function BalanceKpi({ theme, copy, amount, partial, reliable, scope, shares }: {
   const splitLabel = t("balanceSplit");
   return <Kpi theme={theme} label={t(partial ? "knownBalance" : "remaining")} unit="CU" valueId="colab-balance-value"
     valueLabel={t("balance", { n: amount === null ? "—" : format.format(amount) })} value={shown === null ? "—" : format.format(shown)}>
-    {shares.length > 0 && <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 22 }}>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10 }}>{splitLabel}</Text>
-      <View style={{ flex: 1 }}>
+    {shares.length > 0 && <View style={{ gap: 4, marginTop: 4 }}>
+      <Text style={[font.caption, { color: kit(theme).c.muted }]}>{splitLabel}</Text>
+      <View>
         <BalanceBar theme={theme} shares={shares} label={splitLabel + " · " + shares.map(s =>
           s.name + " " + Math.round(s.share * 100) + "%").join(", ")} />
       </View>
@@ -117,25 +123,25 @@ function AccountGroup({ account, checkedAt, theme, copy, transportError, shares 
   const { t, locale } = copy;
   const staleUsage = account.usageAt !== null && (transportError || account.usageAt !== checkedAt);
   const staleMachines = account.machinesAt !== null && (transportError || account.machinesAt !== checkedAt);
-  const caption: TextStyle = { color: theme.colors.foregroundMuted, fontSize: 11 };
-  return <View style={{ borderTopWidth: 1, borderColor: theme.colors.border, paddingTop: 8, gap: 7 }}>
-    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 6, rowGap: 2 }}>
+  const k = kit(theme);
+  const caption: TextStyle = { ...font.caption, color: k.c.muted };
+  return <Card theme={theme} padding={12} style={{ gap: 6 }} tone={account.issue ? "warning" : undefined}>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 8, rowGap: 2 }}>
       <AccountSwatch theme={theme} shares={shares} name={account.name} />
-      <Text style={{ flexGrow: 1, flexShrink: 1, fontSize: 13, color: theme.colors.foreground, fontWeight: "600" }}>{account.name}</Text>
-      <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
-        {t("balance", { n: formatReading(account.balance, locale) })}
-      </Text>
-      {account.rate !== null && <Text style={caption}>{t("rate", { n: formatReading(account.rate, locale) })}</Text>}
+      <Text numberOfLines={1} style={[font.label, { flexGrow: 1, flexShrink: 1, color: k.c.fg }]}>{account.name}</Text>
+      <Text style={[font.label, tabular, { color: k.c.fg }]}>{t("balance", { n: formatReading(account.balance, locale) })}</Text>
+      {account.rate !== null && <Text style={[caption, tabular]}>{t("rate", { n: formatReading(account.rate, locale) })}</Text>}
     </View>
     {staleUsage && <Text style={caption}>{t("cachedAt", { time: timeLabel(account.usageAt!, locale) })} · CU</Text>}
     {staleMachines && <Text style={caption}>{t("available")} · {t("cachedAt", { time: timeLabel(account.machinesAt!, locale) })}</Text>}
+    {account.machines?.length ? <Divider theme={theme} /> : null}
     {account.machines?.map((machine, i) => <MachineRow key={(machine.name ?? "") + "-" + i} machine={machine}
       observedAt={account.machinesAt} theme={theme} copy={copy} />)}
     {!account.machines?.length && <Text style={caption}>{t(account.machines === null ? "noInventory" : "empty")}</Text>}
-    {account.issue && <Text style={{ ...caption, color: theme.colors.statusWarning }}>
+    {account.issue && <Text style={[caption, { color: k.tone("warning").fg }]}>
       {account.issue === "auth" ? t("auth", { name: account.name }) : t("accountError")}
     </Text>}
-  </View>;
+  </Card>;
 }
 
 export function ColabStatusPanel({ host, theme, layout }: PluginPopoverProps) {
@@ -153,47 +159,34 @@ export function ColabStatusPanel({ host, theme, layout }: PluginPopoverProps) {
   const span = rates.length >= 3 ? Math.round((rates[rates.length - 1].at - rates[0].at) / 60_000) : 0;
   const error = query.isError ? t("disconnected") : data?.issue ? t(data.issue) : null;
   const warning = total.stale || query.isRefetchError;
-  const caption = { color: theme.colors.foregroundMuted, fontSize: 12 };
-  return <ScrollView testID="colab-status-panel" style={{ width: layout.compact ? undefined : 328, maxWidth: "100%" }}
-    contentContainerStyle={{ padding: layout.compact ? 4 : 0, gap: 10 }}>
-    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 7 }}>
-      {!layout.compact && <>
-        <View style={{ padding: 5, borderRadius: 7, backgroundColor: "#F59E0B17" }}>
-          <Icon name="Link2" size={16} color={theme.colors.statusWarning} />
-        </View>
-        <Text accessibilityRole="header" style={{ flex: 1, fontSize: 16, fontWeight: "600", color: theme.colors.foreground }}>{t("title")}</Text>
-      </>}
-      {data && <Text style={{ ...caption, flexGrow: layout.compact ? 1 : 0, fontSize: 11 }}>{t("checked", { time: timeLabel(data.checkedAt, locale) })}</Text>}
-      <Pressable testID="colab-status-refresh" accessibilityRole="button" accessibilityLabel={t("refresh")}
-        accessibilityState={{ disabled: query.isFetching, busy: query.isFetching }} disabled={query.isFetching} onPress={refresh}
-        style={({ hovered, pressed }: Hover) => ({ minWidth: layout.compact ? 44 : 30, minHeight: layout.compact ? 44 : 30, borderRadius: 6,
-          alignItems: "center", justifyContent: "center", opacity: query.isFetching ? 0.45 : 1, backgroundColor: hovered || pressed ? theme.colors.surface2 : undefined })}>
-        <Icon name="RefreshCw" size={15} color={theme.colors.foregroundMuted} />
-      </Pressable>
-    </View>
-    {query.isPending && <Text style={caption}>{t("loading")}</Text>}
+  const k = kit(theme);
+  return <ScrollView testID="colab-status-panel" style={{ width: layout.compact ? undefined : 344, maxWidth: "100%" }}
+    contentContainerStyle={{ padding: layout.compact ? 4 : 2, gap: 12 }}>
+    <PanelHeader theme={theme} icon="Link2" title={t("title")}
+      subtitle={data ? t("checked", { time: timeLabel(data.checkedAt, locale) }) : query.isPending ? t("loading") : null}
+      trailing={<IconButton theme={theme} testID="colab-status-refresh" icon="RefreshCw" label={t("refresh")}
+        busy={query.isFetching} onPress={refresh} size={layout.compact ? 40 : 30} />} />
+    {query.isPending && <Card theme={theme} variant="well"><Skeleton theme={theme} width="45%" height={22} /><Skeleton theme={theme} height={6} /></Card>}
     {!!data?.accounts.length && <>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 16, rowGap: 8, padding: 12, borderWidth: 1,
-        borderColor: theme.colors.border, backgroundColor: theme.colors.surface0, borderRadius: 9 }}>
+      <Card theme={theme} variant="well" style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 16, rowGap: 12 }}>
         <BalanceKpi theme={theme} copy={copy} amount={total.balance} partial={total.partialBalance}
           reliable={freshUsage && !total.partialBalance} scope={scope} shares={shares} />
         <Kpi theme={theme} label={t(total.partialRate ? "knownRate" : "burn")} value={formatReading(total.rate, locale)} unit="CU/h">
-          {span > 0 && <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 5 }}>
+          {span > 0 && <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 6, marginTop: 4 }}>
             <RateSparkline theme={theme} points={rates} label={t("rateTrend", {
               span, from: formatReading(rates[0].rate, locale), to: formatReading(rates[rates.length - 1].rate, locale),
             })} />
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10 }}>{t("trendSpan", { n: span })}</Text>
+            <Text style={[font.caption, { color: k.c.muted }]}>{t("trendSpan", { n: span })}</Text>
           </View>}
         </Kpi>
-      </View>
-      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-        <Text accessibilityRole="header" style={{ flexGrow: 1, fontSize: 13, fontWeight: "600", color: theme.colors.foreground }}>{t("available")}</Text>
+      </Card>
+      <SectionTitle theme={theme} title={t("available")} trailing={<View style={{ flexDirection: "row", gap: 6 }}>
         {warning || total.partial ? <StatusBadge theme={theme} tone="warning" label={t(warning ? "cached" : "partial")} /> : null}
         <StatusBadge theme={theme} label={total.partialCount ? t("known", { value: runtimeLabel(total.count, copy) }) : runtimeLabel(total.count, copy)} tone={!warning && total.count ? "live" : "neutral"} />
-      </View>
+      </View>} />
     </>}
-    {error && <Text accessibilityLiveRegion="polite" style={{ ...caption, color: theme.colors.statusWarning }}>{error}</Text>}
-    {data && !data.accounts.length && !error && <Text style={caption}>{t("noAccounts")}</Text>}
+    {error && <Notice theme={theme} tone="warning" body={error} />}
+    {data && !data.accounts.length && !error && <Notice theme={theme} icon="Inbox" body={t("noAccounts")} />}
     {data?.accounts.map(account => <AccountGroup key={account.name} account={account} checkedAt={data.checkedAt}
       shares={shares} transportError={query.isError} theme={theme} copy={copy} />)}
   </ScrollView>;

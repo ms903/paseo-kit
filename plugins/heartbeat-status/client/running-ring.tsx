@@ -2,10 +2,12 @@ import { useEffect, useState } from "react";
 import { AccessibilityInfo, Animated, Easing, Platform, View, useColorScheme } from "react-native";
 
 // Geometry and timing follow Paseo's StatusRing. The host exposes React Native's animation driver.
-export function RunningRing() {
+export function RunningRing({ color, size = 14 }: { color?: string; size?: number } = {}) {
   const [phase] = useState(() => new Animated.Value(0));
   const [reduced, setReduced] = useState<boolean | undefined>(undefined);
-  const blue = useColorScheme() === "dark" ? "#5caaf6" : "#268ae0";
+  const scheme = useColorScheme();
+  // Theme accent when provided; otherwise Paseo's StatusRing blue for the active scheme.
+  const blue = color ?? (scheme === "dark" ? "#5caaf6" : "#268ae0");
   useEffect(() => {
     let active = true;
     const change = (value: boolean) => { if (active) setReduced(value); };
@@ -20,11 +22,12 @@ export function RunningRing() {
     animation.start();
     return () => { animation.stop(); phase.setValue(0); };
   }, [phase, reduced]);
-  const circle = { position: "absolute", width: 12, height: 12, borderRadius: 6, borderWidth: 1.5 } as const;
-  return <View testID="sessions-running-ring" style={{ width: 14, height: 14, alignItems: "center", justifyContent: "center" }}>
+  const ring = size - 2;
+  const circle = { position: "absolute", width: ring, height: ring, borderRadius: ring / 2, borderWidth: 1.5 } as const;
+  return <View testID="sessions-running-ring" style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
     <View style={{ ...circle, borderColor: blue, opacity: 0.3 }} />
     <Animated.View style={{ ...circle, borderColor: "transparent", borderTopColor: blue, opacity: 0.9,
       transform: [{ rotate: phase.interpolate({ inputRange: [0, 1], outputRange: ["0deg", "360deg"] }) }] }} />
-    <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: blue }} />
+    <View style={{ width: Math.round(size * 0.4), height: Math.round(size * 0.4), borderRadius: size, backgroundColor: blue }} />
   </View>;
 }

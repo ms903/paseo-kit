@@ -3,6 +3,7 @@ import { Icon, SettingsAction, SettingsCard, SettingsSection, SettingsSelect, Se
 import { useQuery } from "@tanstack/react-query";
 import { Text, View } from "react-native";
 import { historySettings, limits, recoveryOwner } from "../../shared/recovery/settings";
+import { Notice, Skeleton } from "../ui-kit";
 
 export const recoveryText = defineTranslations({ resources: {
   en: {
@@ -64,7 +65,7 @@ export function HistorySettingsScreen({ theme, host }: PluginSurfaceProps) {
     refetchInterval: 5_000,
   });
 
-  if (s.status === "loading") return <Text style={{ color: theme.colors.foregroundMuted }}>{t("loading")}</Text>;
+  if (s.status === "loading") return <View style={{ gap: 8, padding: 12 }}><Skeleton theme={theme} width="40%" /><Skeleton theme={theme} height={44} /></View>;
   if (s.status !== "ready") {
     return (
       <SettingsCard>
@@ -82,29 +83,7 @@ export function HistorySettingsScreen({ theme, host }: PluginSurfaceProps) {
     <SettingsSection title={t("heading")}>
       <View style={{ gap: 12 }}>
         {legacyActive ? (
-          <View
-            accessibilityRole="summary"
-            style={{
-              flexDirection: "row",
-              alignItems: "flex-start",
-              gap: 10,
-              padding: 12,
-              borderRadius: 10,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              backgroundColor: theme.colors.surface1,
-            }}
-          >
-            <Icon name="Info" size={16} color={theme.colors.statusWarning} />
-            <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-              <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>
-                {t("legacyTitle")}
-              </Text>
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
-                {t("legacyNotice")}
-              </Text>
-            </View>
-          </View>
+          <Notice theme={theme} tone="warning" icon="Info" title={t("legacyTitle")} body={t("legacyNotice")} />
         ) : null}
         <SettingsCard>
           <SettingsSwitch

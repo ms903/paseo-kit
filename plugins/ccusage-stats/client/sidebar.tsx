@@ -20,6 +20,7 @@ import { formatAgo, formatCost, formatPercent, formatPeriodLong, formatTokens, f
 import { useUsageMessages } from "./messages";
 import { RefreshUsageButton, UsageRefreshStatus } from "./refresh";
 import { AgentList, FONT, Headline, TodayUsage } from "./summary";
+import { FOOTER, FooterItem, kit, tabular } from "./ui-kit";
 
 // Geometry follows the built-in usage summary and host-monitor in the same footer.
 const ICON_SIZE = 14;
@@ -31,20 +32,6 @@ const DIGIT_WIDTH = 8;
 const POPOVER_PERIODS: Record<PeriodKind, number> = { daily: 14, weekly: 8, monthly: 6 };
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
-
-function triggerStyle(theme: PluginTheme) {
-  return ({ hovered }: HoverState) => ({
-    width: "100%" as const,
-    flexDirection: "row" as const,
-    alignItems: "center" as const,
-    overflow: "hidden" as const,
-    minHeight: 28,
-    paddingVertical: 4,
-    paddingHorizontal: 8,
-    borderRadius: 8,
-    backgroundColor: hovered ? theme.colors.surface2 : undefined,
-  });
-}
 
 function todayOf(report: UsageReport) {
   return report.daily[report.daily.length - 1];
@@ -66,7 +53,7 @@ export function UsageSidebarItem({ theme, host, openPopover }: PluginSidebarItem
   const typical = meter?.typical;
   const tokens = formatTokens(today?.usage.totalTokens ?? preview?.totalTokens ?? 0);
   const cost = today ? formatUsageCost(today.usage) : "—";
-  const labelWidth = ICON_SIZE + ICON_GAP + tokens.length * DIGIT_WIDTH;
+  const labelWidth = tokens.length * DIGIT_WIDTH;
   const costWidth = labelWidth + TEXT_GAP + cost.length * DIGIT_WIDTH;
   const meterWidth = costWidth + MIN_METER_WIDTH + TEXT_GAP;
   const width = available ?? meterWidth;
@@ -77,87 +64,45 @@ export function UsageSidebarItem({ theme, host, openPopover }: PluginSidebarItem
   const label = today
     ? `${formatPeriodLong("daily", today.period, undefined, locale)}, ${t("tokensUnit", { value: tokens })}${pace}, ${cost}`
     : preview ? `${formatPeriodLong("daily", preview.today, undefined, locale)}, ${t("tokensUnit", { value: tokens })}` : t("tokenUsageUnavailable");
+  const k = kit(theme);
+  const figure = [tabular, { fontSize: FOOTER.font, fontWeight: "600" as const, color: k.c.fg }];
 
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      onPress={() => openPopover(UsagePopover)}
-      style={triggerStyle(theme)}
-    >
-      <View
-        onLayout={onLayout}
-        style={{
-          flex: 1,
-          minWidth: 0,
-          flexDirection: "row",
-          alignItems: "center",
-          overflow: "hidden",
-        }}
-      >
-        <Icon name="Coins" size={ICON_SIZE} color={theme.colors.foregroundMuted} />
-        {today && data ? (
-          <>
-            {width >= labelWidth ? (
-              <Text style={{
-                marginLeft: ICON_GAP, fontSize: FONT.body,
-                color: theme.colors.foreground, fontVariant: ["tabular-nums"],
-              }}>
-                {tokens}
-              </Text>
-            ) : null}
-            {width >= meterWidth ? (
-              <View accessible accessibilityRole="image"
-                accessibilityLabel={meter?.measure === "cost" ? t("costByAgentA11y") : t("tokenByAgentA11y")}
-                style={{ flex: 1, minWidth: MIN_METER_WIDTH, marginLeft: TEXT_GAP }}>
-                <PaceBar
-                  theme={theme}
-                  segments={agentSegments(theme, data.agents, today, meter?.measure ?? "totalTokens")}
-                  typical={typical?.cost}
-                  estimated={typical?.estimated}
-                />
-              </View>
-            ) : (
-              <View style={{ flex: 1 }} />
-            )}
-            {width >= costWidth ? (
-              <Text
-                numberOfLines={1}
-                style={{
-                  marginLeft: TEXT_GAP,
-                  fontSize: FONT.body,
-                  color: theme.colors.foregroundMuted,
-                  fontVariant: ["tabular-nums"],
-                }}
-              >
-                {cost}
-              </Text>
-            ) : null}
-          </>
-        ) : preview ? (
-          <>
-            <Text style={{ marginLeft: ICON_GAP, fontSize: FONT.body, color: theme.colors.foreground, fontVariant: ["tabular-nums"] }}>
-              {tokens}
-            </Text>
-            <View accessibilityLabel={t("usageHistoryLoadingA11y")} style={{ flex: 1, minWidth: MIN_METER_WIDTH, marginLeft: TEXT_GAP }}>
-              <PaceBar theme={theme} segments={[]} />
+    <FooterItem theme={theme} testID="ccusage-footer" icon="Coins" accessibilityLabel={label}
+      onPress={() => openPopover(UsagePopover)} onLayout={onLayout}>
+      {today && data ? (
+        <>
+          {width >= labelWidth ? <Text numberOfLines={1} style={figure}>{tokens}</Text> : null}
+          {width >= meterWidth ? (
+            <View accessible accessibilityRole="image"
+              accessibilityLabel={meter?.measure === "cost" ? t("costByAgentA11y") : t("tokenByAgentA11y")}
+              style={{ flex: 1, minWidth: MIN_METER_WIDTH }}>
+              <PaceBar
+                theme={theme}
+                segments={agentSegments(theme, data.agents, today, meter?.measure ?? "totalTokens")}
+                typical={typical?.cost}
+                estimated={typical?.estimated}
+              />
             </View>
-            <Text style={{ marginLeft: TEXT_GAP, color: theme.colors.foregroundMuted, fontSize: FONT.body }}>…</Text>
-          </>
-        ) : (
-          <Text
-            numberOfLines={1}
-            style={{
-              marginLeft: ICON_GAP,
-              fontSize: FONT.body,
-              color: theme.colors.foregroundMuted,
-            }}
-          >
-            {t("usageUnavailable")}
-          </Text>
-        )}
-      </View>
-    </Pressable>
+          ) : (
+            <View style={{ flex: 1 }} />
+          )}
+          {width >= costWidth ? (
+            <Text numberOfLines={1} style={[tabular, { fontSize: FOOTER.font, color: k.c.muted }]}>{cost}</Text>
+          ) : null}
+        </>
+      ) : preview ? (
+        <>
+          <Text numberOfLines={1} style={figure}>{tokens}</Text>
+          <View accessibilityLabel={t("usageHistoryLoadingA11y")} style={{ flex: 1, minWidth: MIN_METER_WIDTH }}>
+            <PaceBar theme={theme} segments={[]} />
+          </View>
+          <Text style={{ color: k.c.muted, fontSize: FOOTER.font }}>…</Text>
+        </>
+      ) : (
+        <Text numberOfLines={1} style={{ fontSize: FOOTER.font, color: k.c.muted }}>{t("usageUnavailable")}</Text>
+      )}
+    </FooterItem>
   );
 }
 

@@ -1,9 +1,10 @@
 import { useSettings, useTranslation, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { SettingsAction, SettingsCard, SettingsSection, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
+import { Icon, SettingsAction, SettingsCard, SettingsSection, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text, View } from "react-native";
 import { layoutPreset, layoutSettings, presets, type Layout } from "../shared/layout";
 import { RowContent } from "./sidebar";
 import { messages } from "./messages";
+import { font, kit, motion, Notice, tabular, type PressState } from "./ui-kit";
 
 const dimensions = {
   groupGap: [0, 4, 8, 12, 16, 24, 32], rowGap: [0, 2, 4, 6, 8, 12, 16],
@@ -19,34 +20,50 @@ export function LayoutScreen({ theme }: PluginSurfaceProps) {
   const prefs = settings.values;
   const preset = layoutPreset(prefs);
   const save = (patch: Partial<Layout>) => { void settings.save({ ...prefs, ...patch }, settings.revision); };
-  return <View style={{ padding: 12, gap: 12 }}>
+  const k = kit(theme);
+  return <View style={{ padding: 12, gap: 16 }}>
     <SettingsSection title={t("preview")}><SettingsCard>
-      <View style={{ padding: 10, gap: 0 }}>
-        <Text style={{ color: theme.colors.foregroundMuted, marginBottom: 5, marginTop: prefs.groupGap }}>{t("sampleGroup")}</Text>
-        <RowContent theme={theme} layout={prefs} title={t("sample")} indicator="running" time="10:24"
-          details={[prefs.showBranch && "main", prefs.showPath && "~/research", prefs.showLabels && "QA", prefs.showChanges && "+12 −3"].filter((s): s is string => !!s)}
-          activity={{ workspaceId: "preview", count: 2, heartbeat: true }} />
-        <View style={{ marginTop: 12 + prefs.rowGap }}>
+      <View style={{ margin: 12, padding: 8, paddingTop: 4, borderRadius: 12, backgroundColor: k.c.well, borderWidth: 1, borderColor: k.c.lineSoft }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: prefs.groupGap, marginBottom: 4, paddingHorizontal: 6 }}>
+          <Icon name="ChevronDown" size={12} color={k.c.faint} />
+          <Text style={{ flex: 1, color: k.c.muted, fontWeight: "600", fontSize: Math.max(12, prefs.fontSize - 2) }}>{t("sampleGroup")}</Text>
+          <Text style={[tabular, { color: k.c.faint, fontSize: 11 }]}>2</Text>
+        </View>
+        <View style={{ paddingVertical: 6, paddingLeft: 8, paddingRight: 9, borderRadius: 8, backgroundColor: k.c.overlay }}>
+          <View pointerEvents="none" style={{ position: "absolute", left: 0, top: 8, bottom: 8, width: 2, borderRadius: 1, backgroundColor: k.c.accent }} />
+          <RowContent theme={theme} layout={prefs} title={t("sample")} indicator="running" time="10:24"
+            details={[prefs.showBranch && "main", prefs.showPath && "~/research", prefs.showLabels && "QA"].filter((s): s is string => !!s)}
+            changes={prefs.showChanges ? { additions: 12, deletions: 3 } : null}
+            activity={{ workspaceId: "preview", count: 2, heartbeat: true }} />
+        </View>
+        <View style={{ marginTop: prefs.rowGap, paddingVertical: 6, paddingLeft: 8, paddingRight: 9 }}>
           <RowContent theme={theme} layout={prefs} title={t("sampleTwo")} indicator="done" time="09:12" details={[]} />
         </View>
       </View>
     </SettingsCard></SettingsSection>
     <SettingsSection title={t("spacing")}><SettingsCard>
-      <View style={{ gap: 8, paddingHorizontal: 14, paddingVertical: 12 }}>
-        <Text style={{ fontSize: 14, fontWeight: "500", color: theme.colors.foreground }}>
+      <View style={{ gap: 10, paddingHorizontal: 14, paddingVertical: 12 }}>
+        <Text style={[font.label, { color: k.c.fg }]}>
           {t("preset")}{preset === "custom" ? " · " + t("custom") : ""}
         </Text>
-        <View accessibilityRole="radiogroup" accessibilityLabel={t("preset")}
-          style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, backgroundColor: theme.colors.surface2, borderRadius: 8, padding: 3 }}>
-          {(["compact", "standard", "spacious"] as const).map(value => <Pressable accessibilityRole="radio"
-            accessibilityState={{ checked: preset === value, disabled: settings.saving }} key={value}
-            disabled={settings.saving} onPress={() => save(presets[value])} style={({ pressed }) => ({
-              flex: 1, minWidth: 66, minHeight: 40, paddingHorizontal: 4, justifyContent: "center", alignItems: "center",
-              borderRadius: 6, backgroundColor: preset === value || pressed ? theme.colors.surface0 : "transparent",
-            })}>
-            <Text style={{ fontSize: 13, fontWeight: preset === value ? "600" : "400",
-              color: preset === value ? theme.colors.accent : theme.colors.foregroundMuted }}>{t(value)}</Text>
-          </Pressable>)}
+        <View accessibilityRole="radiogroup" accessibilityLabel={t("preset")} style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          {(["compact", "standard", "spacious"] as const).map(value => {
+            const selected = preset === value;
+            const p = presets[value];
+            return <Pressable accessibilityRole="radio" accessibilityState={{ checked: selected, disabled: settings.saving }} key={value}
+              disabled={settings.saving} onPress={() => save(p)} style={({ hovered, pressed }: PressState) => [{
+                flex: 1, minWidth: 88, minHeight: 64, padding: 10, gap: 8, borderRadius: 10, borderWidth: selected ? 1.5 : 1,
+                borderColor: selected ? k.c.accent : k.c.lineSoft,
+                backgroundColor: selected ? k.tone("accent").soft : pressed ? k.c.press : hovered ? k.c.hover : k.c.raised,
+              }, motion()]}>
+              <View style={{ gap: Math.max(2, p.rowGap + 2), height: 22, justifyContent: "center" }}>
+                {[0.9, 0.62, 0.78].slice(0, value === "spacious" ? 2 : 3).map((w, i) => <View key={i}
+                  style={{ height: value === "spacious" ? 5 : value === "standard" ? 4 : 3, width: `${w * 100}%`, borderRadius: 2,
+                    backgroundColor: selected ? k.tone("accent").line : k.c.track }} />)}
+              </View>
+              <Text style={[font.small, { fontWeight: selected ? "600" : "500", color: selected ? k.tone("accent").fg : k.c.muted }]}>{t(value)}</Text>
+            </Pressable>;
+          })}
         </View>
       </View>
       {(Object.keys(dimensions) as (keyof typeof dimensions)[]).map(key => <SettingsSelect key={key} label={t(key)}
@@ -63,6 +80,6 @@ export function LayoutScreen({ theme }: PluginSurfaceProps) {
       <SettingsAction label={t("layout")} actionLabel={t("reset")} disabled={settings.saving} onPress={() => { void settings.reset(); }} />
       {settings.saveError ? <SettingsAction label={settings.saveError} actionLabel={t("reload")} onPress={() => { void settings.reload(); }} /> : null}
     </SettingsCard></SettingsSection>
-    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{t("layoutHint")}</Text>
+    <Notice theme={theme} icon="Info" body={t("layoutHint")} />
   </View>;
 }

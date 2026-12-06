@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, TextInput, View } from "react-native";
 import { historySettings } from "../../shared/recovery/settings";
 import { closedAgentsRpc, restoreAgentRpc, type ClosedAgent } from "../../shared/recovery/agents";
+import { kit, radius, tabular } from "../ui-kit";
 
 import { recoveryText } from "./settings-screen";
 
@@ -20,7 +21,7 @@ export function ClosedAgentsPanel(props: PluginWorkspacePanelProps) {
 }
 
 function WorkspaceClosedAgents({ theme, host, layout, workspaceId, navigation }: PluginWorkspacePanelProps) {
-  const { t } = useTranslation(recoveryText);
+  const { t, locale } = useTranslation(recoveryText);
   const settings = useSettings(historySettings);
   const listClosed = useRpc(closedAgentsRpc);
   const restore = useRpc(restoreAgentRpc);
@@ -54,8 +55,8 @@ function WorkspaceClosedAgents({ theme, host, layout, workspaceId, navigation }:
     }
   }
 
+  const k = kit(theme);
   const padding = layout.compact ? 12 : 16;
-  const muted = theme.colors.foregroundMuted;
   const limit = settings.status === "ready" ? Number(settings.values.limit) : 50;
   const agents = closed.data?.agents.slice(0, limit) ?? [];
 
@@ -66,51 +67,63 @@ function WorkspaceClosedAgents({ theme, host, layout, workspaceId, navigation }:
   }) : agents;
 
   return (
-    <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: padding, paddingVertical: 12 }}>
-        <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontSize: 17, fontWeight: "600" }}>{t("heading")}</Text>
-        {!!agents.length && <Text accessibilityLiveRegion="polite" accessibilityLabel={words.length ? t("matches", { n: matches.length, total: agents.length }) : undefined}
-          style={{ color: muted, fontSize: 12, fontVariant: ["tabular-nums"] }}>
-          {words.length ? `${matches.length} / ${agents.length}` : agents.length}
-        </Text>}
+    <View style={{ flex: 1, backgroundColor: k.c.bg }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: padding, paddingTop: 14, paddingBottom: 10 }}>
+        <View style={{ width: 30, height: 30, borderRadius: 9, alignItems: "center", justifyContent: "center",
+          backgroundColor: k.tone("accent").soft, borderWidth: 1, borderColor: k.tone("accent").line }}>
+          <Icon name="ArchiveRestore" size={15} color={k.tone("accent").fg} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text accessibilityRole="header" numberOfLines={1} style={{ color: k.c.fg, fontSize: 15, lineHeight: 20, fontWeight: "600" }}>{t("heading")}</Text>
+          <Text numberOfLines={1} style={{ color: k.c.muted, fontSize: 11, lineHeight: 15 }}>{t("description")}</Text>
+        </View>
+        {!!agents.length && <View style={{ paddingHorizontal: 8, minHeight: 20, borderRadius: radius.pill, justifyContent: "center", backgroundColor: k.c.well,
+          borderWidth: 1, borderColor: k.c.lineSoft }}>
+          <Text accessibilityLiveRegion="polite" accessibilityLabel={words.length ? t("matches", { n: matches.length, total: agents.length }) : undefined}
+            style={[tabular, { color: k.c.muted, fontSize: 11, fontWeight: "600" }]}>
+            {words.length ? `${matches.length} / ${agents.length}` : agents.length}
+          </Text>
+        </View>}
       </View>
       {!closed.isError && agents.length > 0 && (agents.length > 1 || !!search) && (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginHorizontal: padding, marginBottom: 8,
-          paddingLeft: 10, borderWidth: 1, borderRadius: 8, borderColor: searchFocused ? theme.colors.accent : theme.colors.border, backgroundColor: theme.colors.surface1 }}>
-          <Icon name="Search" size={15} color={muted} />
+          paddingLeft: 10, borderWidth: 1, borderRadius: radius.md, borderColor: searchFocused ? k.c.accent : k.c.lineSoft,
+          backgroundColor: searchFocused ? k.c.raised : k.c.well }}>
+          <Icon name="Search" size={14} color={searchFocused ? k.c.accent : k.c.muted} />
           <TextInput accessibilityLabel={t("search")} placeholder={t("search")}
-            placeholderTextColor={muted} autoCapitalize="none" autoCorrect={false} returnKeyType="search"
+            placeholderTextColor={k.c.faint} autoCapitalize="none" autoCorrect={false} returnKeyType="search"
             value={search} onChangeText={setSearch} onFocus={() => setSearchFocused(true)} onBlur={() => setSearchFocused(false)}
             style={[
-              { flex: 1, minWidth: 0, minHeight: layout.compact ? 44 : 36, fontSize: 14, color: theme.colors.foreground },
+              { flex: 1, minWidth: 0, minHeight: layout.compact ? 44 : 34, fontSize: 13, color: k.c.fg },
               Platform?.OS === "web" ? ({ outlineWidth: 0, outlineStyle: "none" } as unknown as Record<string, never>) : undefined,
             ]} />
           {!!search && <Pressable accessibilityRole="button" accessibilityLabel={t("clear")}
-            onPress={() => setSearch("")} style={{ width: layout.compact ? 44 : 36, alignSelf: "stretch",
+            onPress={() => setSearch("")} style={{ width: layout.compact ? 44 : 34, alignSelf: "stretch",
               alignItems: "center", justifyContent: "center" }}>
-            <Icon name="X" size={15} color={muted} />
+            <Icon name="CircleX" size={14} color={k.c.muted} />
           </Pressable>}
         </View>
       )}
       {closed.isError ? (
-        <Empty theme={theme} icon="TriangleAlert" text={String(closed.error)} />
+        <Empty theme={theme} icon="TriangleAlert" tone="danger" text={String(closed.error)} />
       ) : !closed.data || settings.status === "loading" ? (
         <Empty theme={theme} loading text={t("loading")} />
       ) : agents.length === 0 ? (
         <Empty theme={theme} icon="ArchiveRestore" text={t("empty")} />
       ) : matches.length === 0 ? (
-        <Empty theme={theme} icon="Search" text={t("noMatch")} />
+        <Empty theme={theme} icon="SearchX" text={t("noMatch")} />
       ) : (
         <FlatList
           data={matches}
           keyboardShouldPersistTaps="handled"
           keyExtractor={(agent) => agent.id}
-          contentContainerStyle={{ paddingHorizontal: 6, paddingBottom: 24 }}
+          contentContainerStyle={{ paddingHorizontal: layout.compact ? 6 : 8, paddingBottom: 24, gap: 2 }}
           renderItem={({ item }) => (
             <AgentRow
               theme={theme}
               compact={layout.compact}
               agent={item}
+              locale={locale}
               busy={restoring === item.id || opening === item.id}
               disabled={restoring !== null || opening !== null}
               onReopen={() => void reopen(item)}
@@ -180,6 +193,7 @@ function AgentRow({
   theme,
   compact,
   agent,
+  locale,
   busy,
   disabled,
   onReopen,
@@ -187,13 +201,15 @@ function AgentRow({
   theme: PluginTheme;
   compact: boolean;
   agent: ClosedAgent;
+  locale: string;
   busy: boolean;
   disabled: boolean;
   onReopen(): void;
 }) {
   const { t } = useTranslation(recoveryText);
-  const muted = theme.colors.foregroundMuted;
+  const k = kit(theme);
   const model = agent.model ? `${agent.provider} · ${agent.model}` : agent.provider;
+  const closedAt = Date.parse(agent.archivedAt);
   return (
     <Pressable
       accessibilityRole="button"
@@ -201,57 +217,82 @@ function AgentRow({
       accessibilityState={{ disabled: busy || disabled, busy }}
       disabled={busy || disabled}
       onPress={onReopen}
-      style={(state) => ({
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 10,
-        paddingHorizontal: compact ? 12 : 16,
-        minHeight: 52, paddingVertical: 8, borderRadius: 8,
-        opacity: disabled ? 0.5 : 1,
-        backgroundColor:
-          (state as { hovered?: boolean }).hovered || state.pressed ? theme.colors.surface1 : "transparent",
-      })}
+      style={(state) => {
+        const hovered = !!(state as { hovered?: boolean }).hovered;
+        return {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 10,
+          paddingHorizontal: compact ? 10 : 12,
+          minHeight: compact ? 56 : 52, paddingVertical: 8, borderRadius: radius.md,
+          opacity: disabled && !busy ? 0.5 : 1,
+          backgroundColor: state.pressed ? k.c.press : hovered ? k.c.hover : "transparent",
+        };
+      }}
     >
-      <View style={{ width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.surface2 }}>
-        <Icon name="Bot" size={17} color={muted} />
+      <View style={{ width: 32, height: 32, borderRadius: 9, alignItems: "center", justifyContent: "center",
+        backgroundColor: k.c.well, borderWidth: 1, borderColor: k.c.lineSoft }}>
+        <Icon name="Bot" size={16} color={k.c.muted} />
       </View>
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-        <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "500" }}>
+        <Text numberOfLines={1} style={{ color: k.c.fg, fontSize: 13, lineHeight: 18, fontWeight: "500" }}>
           {agent.title ?? t("untitled")}
         </Text>
-        <Text numberOfLines={1} style={{ color: muted, fontSize: 11 }}>
-          {t("closedAt", { time: new Date(agent.archivedAt).toLocaleString() })} · {model}
+        <Text numberOfLines={1} style={[tabular, { color: k.c.muted, fontSize: 11, lineHeight: 15 }]}>
+          {t("closedAt", { time: Number.isFinite(closedAt) ? formatAgo(closedAt, Date.now(), locale) : agent.archivedAt })}
+          <Text style={{ color: k.c.faint }}>{"  ·  "}</Text>
+          {model}
         </Text>
       </View>
       {busy ? (
-        <ActivityIndicator size="small" color={muted} />
+        <ActivityIndicator size="small" color={k.c.accent} />
       ) : (
         <View
           style={{
             flexDirection: "row",
             alignItems: "center",
-            gap: 6,
-            paddingHorizontal: 10,
-            paddingVertical: 5,
-            borderRadius: 6,
+            gap: 5,
+            minHeight: 26,
+            paddingHorizontal: compact ? 7 : 9,
+            borderRadius: radius.pill,
+            backgroundColor: k.tone("accent").soft,
           }}
         >
-          <Icon name="RotateCcw" size={15} color={theme.colors.accent} />
-          {compact ? null : <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>{t("open")}</Text>}
+          <Icon name="RotateCcw" size={13} color={k.tone("accent").fg} />
+          {compact ? null : <Text style={{ color: k.tone("accent").fg, fontSize: 12, fontWeight: "600" }}>{t("open")}</Text>}
         </View>
       )}
     </Pressable>
   );
 }
 
-function Empty({ theme, text, icon, loading }: { theme: PluginTheme; text: string; icon?: string; loading?: boolean }) {
+function Empty({ theme, text, icon, loading, tone }: { theme: PluginTheme; text: string; icon?: string; loading?: boolean; tone?: "danger" }) {
+  const k = kit(theme);
+  const color = tone ? k.tone(tone).fg : k.c.muted;
   return (
     <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 32 }}>
-      {loading ? <ActivityIndicator color={theme.colors.foregroundMuted} /> : null}
-      {icon ? <Icon name={icon} size={24} color={theme.colors.foregroundMuted} /> : null}
-      <Text selectable style={{ color: theme.colors.foregroundMuted, textAlign: "center", maxWidth: 360 }}>
+      {loading ? <ActivityIndicator color={k.c.muted} /> : null}
+      {icon ? <View style={{ width: 40, height: 40, borderRadius: 12, alignItems: "center", justifyContent: "center",
+        backgroundColor: tone ? k.tone(tone).soft : k.c.well, borderWidth: 1, borderColor: tone ? k.tone(tone).line : k.c.lineSoft }}>
+        <Icon name={icon} size={18} color={color} />
+      </View> : null}
+      <Text selectable style={{ color: tone ? color : k.c.muted, fontSize: 13, lineHeight: 19, textAlign: "center", maxWidth: 360 }}>
         {text}
       </Text>
     </View>
   );
 }
+
+function formatAgo(timeMs: number, now = Date.now(), locale = "en"): string {
+  const seconds = Math.max(0, Math.round((now - timeMs) / 1000));
+  const zh = locale.startsWith("zh");
+  if (seconds < 60) return zh ? "刚刚" : "just now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return zh ? `${minutes} 分钟前` : `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return zh ? `${hours} 小时前` : `${hours}h ago`;
+  const days = Math.round(hours / 24);
+  if (days < 30) return zh ? `${days} 天前` : `${days}d ago`;
+  return new Date(timeMs).toLocaleDateString(locale);
+}
+

@@ -13,7 +13,8 @@ import { ACCOUNT, assigned, cancelLogin, display, edit, finishLogin, isAgy, logi
 import { quotaChoiceLabel } from "./quota-windows";
 import { supportsVariant } from "../shared/models";
 import { messages } from "./messages";
-import { AccountHeader, Quotas, RefreshButton, queryKey, selectable, useAccounts, useQuotaPanel, type Entry, type Theme } from "./quotas";
+import { AccountHeader, Quotas, RefreshButton, quotaColor, queryKey, selectable, useAccounts, useQuotaPanel, type Entry, type Theme } from "./quotas";
+import { FOOTER, FooterItem, kit, Meter, mix, tabular } from "./ui-kit";
 const loginMessages = {
   "invalid-code": "loginInvalidCode",
   "different-attempt": "loginDifferentAttempt",
@@ -592,13 +593,39 @@ function QuotaPopover({ theme, host, close, openScreen }: PluginPopoverProps) {
   </ScrollView>;
 }
 
-export function QuotaShortcut({ theme, openPopover }: PluginSidebarItemProps) {
-  const { t } = useTranslation(messages);
+/** Least remaining known window for the account the footer represents. */
+function footerReading(entries: readonly Entry[], defaultId: string) {
+  const ready = entries.filter(selectable);
+  const lowest = (entry: Entry) => {
+    let min: number | null = null;
+    for (const bucket of entry.quota?.windows ?? []) if (bucket.remaining !== null && (min === null || bucket.remaining < min)) min = bucket.remaining;
+    return min;
+  };
+  const chosen = ready.find(entry => entry.id === defaultId)
+    ?? ready.slice().sort((a, b) => (lowest(b) ?? -1) - (lowest(a) ?? -1))[0];
+  return chosen ? { entry: chosen, remaining: lowest(chosen), auto: chosen.id !== defaultId } : null;
+}
+
+export function QuotaShortcut({ theme, host, openPopover }: PluginSidebarItemProps) {
+  const { t, locale } = useTranslation(messages);
   const settings = useSettings(display);
-  if (settings.status !== "ready" || !settings.values.showQuotaShortcut) return null;
-  return <Pressable accessibilityRole="button" onPress={() => openPopover(QuotaPopover)}
-    style={{ minHeight: 34, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10 }}>
-    <Icon name="Gauge" size={15} color={theme.colors.accent} />
-    <Text style={{ color: theme.colors.foreground, fontSize: 13 }}>{t("quotaTitle")}</Text>
-  </Pressable>;
+  const enabled = settings.status === "ready" && settings.values.showQuotaShortcut;
+  const state = useAccounts(host.id, enabled).data;
+  if (!enabled) return null;
+  const k = kit(theme);
+  const reading = state ? footerReading(state.entries, state.defaultId) : null;
+  const remaining = reading?.remaining ?? null;
+  const percent = remaining === null ? "—" : new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }).format(remaining);
+  const tone = remaining === null ? k.c.muted : remaining <= 0.2 ? quotaColor(theme, remaining) : k.c.fg;
+  const name = reading ? (reading.auto ? t("auto") + " · " : "") + reading.entry.label : t("quotaTitle");
+  return <FooterItem theme={theme} testID="agy-quota-footer" icon="Gauge" onPress={() => openPopover(QuotaPopover)}
+    iconColor={remaining !== null && remaining <= 0.2 ? quotaColor(theme, remaining) : k.c.muted}
+    accessibilityLabel={[t("quotaTitle"), reading?.entry.label, reading && t("remainingLabel") + " " + percent].filter(Boolean).join(", ")}>
+    <Text numberOfLines={1} style={{ flexShrink: 1, maxWidth: "45%", fontSize: FOOTER.font, fontWeight: "500", color: k.c.fg }}>{name}</Text>
+    {reading ? <>
+      <Meter theme={theme} value={remaining} height={FOOTER.meter} style={{ flex: 1, minWidth: 16 }}
+        color={remaining === null ? undefined : remaining <= 0.2 ? quotaColor(theme, remaining) : mix(k.c.muted, k.c.track, 0.75)} />
+      <Text numberOfLines={1} style={[tabular, { fontSize: FOOTER.font, color: tone, minWidth: 30, textAlign: "right" }]}>{percent}</Text>
+    </> : <View style={{ flex: 1 }} />}
+  </FooterItem>;
 }
