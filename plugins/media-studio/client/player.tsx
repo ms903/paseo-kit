@@ -31,7 +31,7 @@ import {
   type StreamSession,
   type VideoLike,
 } from "./web";
-import { kit } from "./ui-kit";
+import { kit, mono, motion } from "./ui-kit";
 
 export interface ViewerProps {
   theme: PluginTheme;
@@ -121,16 +121,20 @@ function MediaHeader({
   const where = describeLocation(info.path, workspaceRoot);
   return (
     <View style={{ gap: 6 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <View style={{ flex: 1, gap: 2 }}>
-          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 15, fontWeight: "600" }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+        <View style={{ width: 32, height: 32, borderRadius: 9, alignItems: "center", justifyContent: "center",
+          backgroundColor: kit(theme).tone("accent").soft, borderWidth: 1, borderColor: kit(theme).tone("accent").line }}>
+          <Icon name={info.hasVideo ? "Film" : info.hasAudio ? "AudioLines" : "Image"} size={15} color={kit(theme).tone("accent").fg} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 15, lineHeight: 20, fontWeight: "600", letterSpacing: -0.1 }}>
             {where.name}
           </Text>
           {where.folder || where.host ? (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               {where.host ? <Badge theme={theme} label={where.host} tone="accent" /> : null}
               {where.folder ? (
-                <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11, flexShrink: 1 }}>
+                <Text numberOfLines={1} style={[mono(), { color: kit(theme).c.muted, fontSize: 11, flexShrink: 1 }]}>
                   {where.folder}
                 </Text>
               ) : null}
@@ -141,8 +145,9 @@ function MediaHeader({
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
         {metaChips(info, mode).map((chip) => (
-          <View key={chip} style={{ height: 20, paddingHorizontal: 7, borderRadius: 5, justifyContent: "center", backgroundColor: kit(theme).c.well }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontVariant: ["tabular-nums"] }}>{chip}</Text>
+          <View key={chip} style={{ height: 20, paddingHorizontal: 8, borderRadius: 999, justifyContent: "center", backgroundColor: kit(theme).c.well,
+            borderWidth: 1, borderColor: kit(theme).c.lineSoft }}>
+            <Text style={{ color: kit(theme).c.muted, fontSize: 11, fontWeight: "500", fontVariant: ["tabular-nums"] }}>{chip}</Text>
           </View>
         ))}
       </View>
@@ -156,8 +161,10 @@ const STAGE = "#0d0d10";
 function SectionTitle({ theme, label, count, action }: { theme: PluginTheme; label: string; count?: number; action?: ReactNode }) {
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 22 }}>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "700", letterSpacing: 0.6, textTransform: "uppercase" }}>{label}</Text>
-      {count ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontVariant: ["tabular-nums"] }}>{count}</Text> : null}
+      <Text style={{ color: kit(theme).c.muted, fontSize: 10, fontWeight: "600", letterSpacing: 0.6, textTransform: "uppercase" }}>{label}</Text>
+      {count ? <View style={{ minWidth: 18, height: 16, paddingHorizontal: 5, borderRadius: 8, alignItems: "center", justifyContent: "center", backgroundColor: kit(theme).c.well }}>
+        <Text style={{ color: kit(theme).c.muted, fontSize: 10, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{count}</Text>
+      </View> : null}
       {action ? <View style={{ flex: 1, alignItems: "flex-end" }}>{action}</View> : null}
     </View>
   );
@@ -195,12 +202,12 @@ function DetailsTable({ theme, info, workspaceRoot }: { theme: PluginTheme; info
     [t("details.path"), relativeTo(workspaceRoot, info.path)],
   ];
   return (
-    <View style={{ gap: 6 }}>
-      {info.hasAudio ? <LoudnessRow theme={theme} info={info} /> : null}
-      {rows.map(([label, value]) => (
-        <View key={label} style={{ flexDirection: "row", gap: 10 }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: 12, width: 78 }}>{label}</Text>
-          <Text selectable numberOfLines={label === rows.at(-1)![0] ? 3 : 1} style={{ color: colors.foreground, fontSize: 12, flex: 1, fontVariant: ["tabular-nums"] }}>
+    <View style={{ gap: 0 }}>
+      {info.hasAudio ? <View style={{ marginBottom: 8 }}><LoudnessRow theme={theme} info={info} /></View> : null}
+      {rows.map(([label, value], index) => (
+        <View key={label} style={{ flexDirection: "row", gap: 10, paddingVertical: 6, borderTopWidth: index ? 1 : 0, borderTopColor: kit(theme).c.lineSoft }}>
+          <Text style={{ color: kit(theme).c.muted, fontSize: 12, width: 84 }}>{label}</Text>
+          <Text selectable numberOfLines={label === rows.at(-1)![0] ? 3 : 1} style={[label === rows.at(-1)![0] ? mono() : null, { color: colors.foreground, fontSize: 12, fontWeight: "500", flex: 1, fontVariant: ["tabular-nums"] }]}>
             {value}
           </Text>
         </View>
@@ -769,21 +776,25 @@ function Player({ theme, compact, info, workspaceId, workspaceRoot, agentId, var
         accessibilityRole="button"
         accessibilityLabel={kind === "in" ? t("viewer.markInLong") : t("viewer.markOutLong")}
         onPress={kind === "in" ? markIn : markOut}
-        style={({ pressed }) => ({
+        style={(state) => [{
           flexDirection: "row",
           alignItems: "center",
-          gap: 5,
+          gap: 6,
           height: 30,
           paddingHorizontal: 8,
-          borderRadius: 7,
-          backgroundColor: pressed ? kit(theme).c.press : "transparent",
-        })}
+          borderRadius: 8,
+          backgroundColor: state.pressed ? kit(theme).c.press : (state as { hovered?: boolean }).hovered ? kit(theme).c.hover
+            : value !== null ? kit(theme).tone("accent").soft : "transparent",
+        }, motion()]}
       >
-        <Text style={{ color: value !== null ? colors.accent : colors.foregroundMuted, fontSize: 11, fontWeight: "700", textTransform: "uppercase" }}>
-          {kind === "in" ? t("viewer.markIn") : t("viewer.markOut")}
-        </Text>
+        <View style={{ paddingHorizontal: 4, minWidth: 26, height: 16, borderRadius: 4, alignItems: "center", justifyContent: "center",
+          backgroundColor: value !== null ? colors.accent : kit(theme).c.track }}>
+          <Text style={{ color: value !== null ? kit(theme).c.onAccent : kit(theme).c.muted, fontSize: 10, fontWeight: "700", letterSpacing: 0.4, textTransform: "uppercase" }}>
+            {kind === "in" ? t("viewer.markIn") : t("viewer.markOut")}
+          </Text>
+        </View>
         {value !== null && !inline ? (
-          <Text style={{ color: colors.foreground, fontSize: 12, fontVariant: ["tabular-nums"] }}>{formatTimecodeShort(value, fps, info.duration)}</Text>
+          <Text style={[mono(), { color: kit(theme).tone("accent").fg, fontSize: 12, fontWeight: "600" }]}>{formatTimecodeShort(value, fps, info.duration)}</Text>
         ) : null}
       </Pressable>
     );
@@ -898,7 +909,8 @@ function Player({ theme, compact, info, workspaceId, workspaceRoot, agentId, var
         ) : null}
       </View>
 
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap",
+        ...(inline ? null : { padding: 6, borderRadius: 14, borderWidth: 1, borderColor: kit(theme).c.lineSoft, backgroundColor: kit(theme).c.raised }) }}>
         {streaming ? (
           <Group theme={theme}>
             {!inline ? <IconButton theme={theme} icon="SkipBack" size="sm" label={t("viewer.toStart")} onPress={() => seek(inPoint ?? 0)} /> : null}
@@ -927,7 +939,8 @@ function Player({ theme, compact, info, workspaceId, workspaceRoot, agentId, var
             } as object)}
             accessibilityLabel={t("viewer.goto")}
             style={[
-              { width: 132, height: 30, paddingHorizontal: 8, borderRadius: 7, borderWidth: 1, borderColor: colors.accent, color: colors.foreground, fontSize: 14, fontWeight: "600", fontVariant: ["tabular-nums"] },
+              mono(),
+              { width: 140, height: 34, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1.5, borderColor: colors.accent, backgroundColor: kit(theme).c.well, color: colors.foreground, fontSize: 14, fontWeight: "600" },
               NO_OUTLINE,
             ]}
           />
@@ -939,11 +952,13 @@ function Player({ theme, compact, info, workspaceId, workspaceRoot, agentId, var
               video?.pause();
               setGoto(formatTimecode(timeRef.current, fps), true);
             }}
-            style={({ pressed }) => ({ paddingHorizontal: 6, height: 30, justifyContent: "center", borderRadius: 7, backgroundColor: pressed ? kit(theme).c.press : "transparent" })}
+            style={(state) => [{ paddingHorizontal: inline ? 6 : 10, height: inline ? 30 : 34, justifyContent: "center", borderRadius: 8,
+              borderWidth: inline ? 0 : 1, borderColor: kit(theme).c.lineSoft,
+              backgroundColor: state.pressed ? kit(theme).c.press : (state as { hovered?: boolean }).hovered ? kit(theme).c.hover : inline ? "transparent" : kit(theme).c.well }, motion()]}
           >
-            <Text style={{ color: colors.foreground, fontSize: inline ? 12 : 14, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+            <Text style={[mono(), { color: colors.foreground, fontSize: inline ? 12 : 14, fontWeight: "600", letterSpacing: 0.2 }]}>
               {formatTimecode(shownTime, fps)}
-              <Text style={{ color: colors.foregroundMuted, fontWeight: "400", fontSize: inline ? 11 : 12 }}> / {formatTimecode(duration, fps)}</Text>
+              <Text style={{ color: kit(theme).c.faint, fontWeight: "400", fontSize: inline ? 11 : 12 }}> / {formatTimecode(duration, fps)}</Text>
             </Text>
           </Pressable>
         )}
@@ -966,7 +981,7 @@ function Player({ theme, compact, info, workspaceId, workspaceRoot, agentId, var
         </Group>
         <View style={{ flex: 1 }} />
         {streaming ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+          <Group theme={theme} style={inline ? { borderWidth: 0, backgroundColor: "transparent", padding: 0 } : undefined}>
             <IconButton theme={theme} icon="Repeat" size="sm" active={loop} label={t("viewer.loop")} onPress={() => setLoop((value) => !value)} />
             {!inline ? (
               <>
@@ -985,7 +1000,7 @@ function Player({ theme, compact, info, workspaceId, workspaceRoot, agentId, var
                 {info.hasVideo ? <IconButton theme={theme} icon="Maximize" size="sm" label={t("viewer.fullscreen")} onPress={() => toggleFullscreen(surfaceRef.current)} /> : null}
               </>
             ) : null}
-          </View>
+          </Group>
         ) : null}
         {inline ? (
           <>

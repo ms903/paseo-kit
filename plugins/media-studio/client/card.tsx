@@ -84,23 +84,24 @@ export function MediaCard({ agentId, item, theme, layout }: PluginTimelineItemPr
         marginVertical: 6,
         borderWidth: 1,
         borderColor: kit(theme).c.lineSoft,
-        borderRadius: 12,
-        backgroundColor: colors.surface0,
-        padding: layout.compact ? 10 : 12,
-        gap: 10,
+        borderRadius: 14,
+        backgroundColor: kit(theme).c.raised,
+        padding: layout.compact ? 12 : 14,
+        gap: 12,
         maxWidth: 780,
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <View style={{ width: 28, height: 28, borderRadius: 8, backgroundColor: kit(theme).c.well, alignItems: "center", justifyContent: "center" }}>
-          <Icon name={changedOnly ? "FolderClock" : "Clapperboard"} size={15} color={colors.accent} />
+        <View style={{ width: 30, height: 30, borderRadius: 9, backgroundColor: kit(theme).tone("accent").soft, borderWidth: 1, borderColor: kit(theme).tone("accent").line,
+          alignItems: "center", justifyContent: "center" }}>
+          <Icon name={changedOnly ? "FolderClock" : "Clapperboard"} size={15} color={kit(theme).tone("accent").fg} />
         </View>
         <View style={{ flex: 1, gap: 1 }}>
           <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 13, fontWeight: "600" }}>
             {title}
           </Text>
           {count > 1 || data.title?.trim() ? (
-            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+            <Text numberOfLines={1} style={{ color: kit(theme).c.muted, fontSize: 11, fontVariant: ["tabular-nums"] }}>
               {t("card.files", { count })}
             </Text>
           ) : null}
@@ -109,7 +110,10 @@ export function MediaCard({ agentId, item, theme, layout }: PluginTimelineItemPr
       </View>
       {data.note?.trim() ? <Text style={{ color: colors.foreground, fontSize: 13, lineHeight: 19 }}>{data.note.trim()}</Text> : null}
       {data.state === "failed" ? (
-        <Text style={{ color: kit(theme).tone("danger").fg, fontSize: 12 }}>{data.error ?? t("card.failed")}</Text>
+        <View style={{ flexDirection: "row", gap: 8, padding: 10, borderRadius: 8, backgroundColor: kit(theme).tone("danger").soft, borderWidth: 1, borderColor: kit(theme).tone("danger").line }}>
+          <Icon name="CircleAlert" size={14} color={kit(theme).tone("danger").fg} />
+          <Text style={{ flex: 1, color: kit(theme).tone("danger").fg, fontSize: 12, lineHeight: 17 }}>{data.error ?? t("card.failed")}</Text>
+        </View>
       ) : null}
       {data.paths.length > 1 ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
@@ -117,8 +121,8 @@ export function MediaCard({ agentId, item, theme, layout }: PluginTimelineItemPr
             <Tile key={path} theme={theme} path={path} cwd={cwd} selected={selected === index} onPress={() => setSelected(selected === index ? null : index)} />
           ))}
           {data.more > 0 ? (
-            <Pressable onPress={() => open(null)} style={{ width: 84, height: 84, borderRadius: 8, backgroundColor: kit(theme).c.well, alignItems: "center", justifyContent: "center" }}>
-              <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("card.more", { count: data.more })}</Text>
+            <Pressable onPress={() => open(null)} style={{ width: 84, height: 84, borderRadius: 10, backgroundColor: kit(theme).c.well, borderWidth: 1, borderStyle: "dashed", borderColor: kit(theme).c.line, alignItems: "center", justifyContent: "center" }}>
+              <Text style={{ color: kit(theme).c.muted, fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{t("card.more", { count: data.more })}</Text>
             </Pressable>
           ) : null}
         </View>

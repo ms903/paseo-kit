@@ -3,11 +3,12 @@ import { SettingsAction, SettingsCard, SettingsSection, SettingsSelect, Settings
 import { Text, View } from "react-native";
 import { refreshSeconds, settingsDefinition } from "../shared/settings";
 import { useLabels } from "./messages";
+import { Skeleton } from "./ui-kit";
 
 export function ColabSettingsScreen({ theme }: PluginSurfaceProps) {
   const settings = useSettings(settingsDefinition);
   const { t } = useLabels();
-  if (settings.status === "loading") return <Text style={{ color: theme.colors.foregroundMuted }}>{t("loading")}</Text>;
+  if (settings.status === "loading") return <View accessibilityLabel={t("loading")} style={{ gap: 8, padding: 12 }}><Skeleton theme={theme} width="40%" /><Skeleton theme={theme} height={44} /><Skeleton theme={theme} height={44} /></View>;
   if (settings.status !== "ready") {
     const invalid = settings.status === "invalid";
     return <SettingsCard><SettingsAction label={settings.error} actionLabel={t(invalid ? "reset" : "retry")} disabled={settings.saving}
@@ -24,6 +25,6 @@ export function ColabSettingsScreen({ theme }: PluginSurfaceProps) {
           onValueChange={value => { void settings.save({ ...values, showRate: value }, revision); }} />
       </SettingsCard>
     </SettingsSection>
-    {settings.saveError && <SettingsAction label={settings.saveError} actionLabel={t("retry")} onPress={() => { void settings.reload(); }} />}
+    {settings.saveError && <SettingsCard><SettingsAction label={settings.saveError} actionLabel={t("retry")} onPress={() => { void settings.reload(); }} /></SettingsCard>}
   </View>;
 }

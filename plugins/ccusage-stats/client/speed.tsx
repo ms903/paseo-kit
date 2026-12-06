@@ -16,7 +16,7 @@ import { useSpeedMessages } from "./speed-messages";
 import { FONT } from "./summary";
 import { useLiveSpeed, type TurnSpeedRuntime } from "./turn-speed";
 import { TREND_SECONDS } from "./turn-speed/trend";
-import { kit } from "./ui-kit";
+import { Button, font, kit, motion, Notice, tabular, type PressState } from "./ui-kit";
 
 type SpeedTarget = { agentId: string } | { sessionId: string; provider: string };
 type Copy = ReturnType<typeof useSpeedMessages>;
@@ -161,7 +161,7 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
   const clockFormat = clock ?? new Intl.DateTimeFormat(locale, {
     month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
   });
-  const muted: TextStyle = { fontSize: FONT.caption, color: theme.colors.foregroundMuted };
+  const muted: TextStyle = { fontSize: FONT.caption, color: kit(theme).c.muted, fontVariant: ["tabular-nums"] };
   const speedNote = pause ? t(pause) : main?.approximate ? t("estimated") : !main && active ? t("collecting") : undefined;
 
   const turnDetails = liveDetails && <>
@@ -181,18 +181,17 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
           {t("speedReference", { value: `${outputRate(reference.rate, false, copy)} · ${t(basisLabels[reference.basis])}` })}
         </Text> : null}
         {observed?.trend.length ? <OutputTrend points={observed.trend} theme={theme} dense={dense} /> : null}
-        {query.isError && (main || active) ? <Text style={muted}>{t(active || useObserved ? "historyError" : "error")}</Text> : null}
         {query.isError ? (
-          <Pressable accessibilityRole="button" onPress={() => void query.refetch()} style={{ alignSelf: "flex-start", paddingVertical: 6 }}>
-            <Text style={{ color: theme.colors.accent, fontSize: FONT.body }}>{t("retry")}</Text>
-          </Pressable>
+          <Notice theme={theme} tone="warning" body={(main || active) ? t(active || useObserved ? "historyError" : "error") : null}
+            action={<Button theme={theme} size="sm" variant="ghost" icon="RefreshCw" label={t("retry")} onPress={() => void query.refetch()} />} />
         ) : null}
         {!dense && turnDetails}
         {history.length ? (
           <>
             <SpeedExpander dense={dense} label={t("recentTurns")} expanded={expanded} onChange={setExpanded} theme={theme} testID="usage-session-speed-history" />
             {expanded ? history.map((turn) => (
-              <View key={turn[0]!.turnId} style={{ borderTopWidth: 1, borderTopColor: kit(theme).c.lineSoft, paddingTop: 6, gap: 3 }}>
+              <View key={turn[0]!.turnId} style={{ padding: 10, gap: 5, borderRadius: 10, backgroundColor: kit(theme).c.well,
+                borderWidth: 1, borderColor: kit(theme).c.lineSoft }}>
                 <SpeedNote sample={turn[0]!} copy={copy} clock={clockFormat} style={muted} />
                 {turn.map((sample) => <SpeedRow key={`${sample.basis}:${sample.source}`} sample={sample} copy={copy} theme={theme}
                   chartMaximum={chartSeries.includes(sample) ? chartMaximum : 0} />)}
@@ -216,20 +215,22 @@ const OutputTrend = memo(function OutputTrend({ points, theme, dense }: {
   const peak = Math.max(...points.map((point) => point ?? 0));
   if (peak <= 0) return null;
   const color = chartColors(theme)[0];
+  const k = kit(theme);
   const label = copy.t("trend", { value: String(TREND_SECONDS) });
   const scale = copy.t("trendPeak", { value: outputRate(peak, true, copy) });
   const start = TREND_SECONDS - points.length;
   return <View testID="usage-speed-trend" accessibilityRole="image" accessibilityLabel={`${label}. ${scale}`} style={{ gap: 4 }}>
     <View style={{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
-      <Text style={{ fontSize: FONT.caption, color: theme.colors.foregroundMuted }}>{label}</Text>
-      <Text style={{ fontSize: FONT.caption, fontVariant: ["tabular-nums"], color: theme.colors.foregroundMuted }}>{scale}</Text>
+      <Text style={[font.micro, { color: k.c.muted }]}>{label}</Text>
+      <Text style={[font.caption, tabular, { color: k.c.muted }]}>{scale}</Text>
     </View>
-    <View importantForAccessibility="no-hide-descendants" style={{ flexDirection: "row", alignItems: "flex-end", gap: 1, height: dense ? 18 : 30,
-      backgroundColor: theme.colors.surface2, borderRadius: 4, overflow: "hidden" }}>
+    <View importantForAccessibility="no-hide-descendants" style={{ flexDirection: "row", alignItems: "flex-end", gap: 1, height: dense ? 20 : 34,
+      backgroundColor: k.c.well, borderRadius: 6, overflow: "hidden", borderWidth: 1, borderColor: k.c.lineSoft, paddingHorizontal: 2, paddingTop: 2 }}>
       {Array.from({ length: TREND_SECONDS }, (_, index) => {
         const point = points[index - start];
         return <View key={index} style={{ flex: 1, minWidth: 0, minHeight: point ? 1 : 0,
-          height: `${point ? point / peak * 100 : 0}%`, borderTopLeftRadius: 1, borderTopRightRadius: 1, backgroundColor: color }} />;
+          height: `${point ? point / peak * 100 : 0}%`, borderTopLeftRadius: 1, borderTopRightRadius: 1, backgroundColor: color,
+          opacity: 0.35 + 0.65 * (index / TREND_SECONDS) }} />;
       })}
     </View>
   </View>;
@@ -245,9 +246,11 @@ function SpeedExpander({ label, expanded, onChange, theme, testID, dense }: {
 }) {
   return (
     <Pressable accessibilityRole="button" accessibilityState={{ expanded }} testID={testID} onPress={() => onChange(!expanded)}
-      style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6, minHeight: dense ? 26 : 36 }}>
-      <Text style={{ flexShrink: 1, color: theme.colors.foreground, fontSize: FONT.body }}>{label}</Text>
-      <Icon name={expanded ? "ChevronUp" : "ChevronDown"} size={14} color={theme.colors.foregroundMuted} />
+      style={({ hovered, pressed }: PressState) => [{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6,
+        minHeight: dense ? 28 : 36, marginHorizontal: -6, paddingHorizontal: 6, borderRadius: 8,
+        backgroundColor: pressed ? kit(theme).c.press : hovered ? kit(theme).c.hover : undefined }, motion()]}>
+      <Text style={{ flexShrink: 1, color: kit(theme).c.fg, fontSize: FONT.body, fontWeight: "600" }}>{label}</Text>
+      <Icon name={expanded ? "ChevronUp" : "ChevronDown"} size={14} color={kit(theme).c.faint} />
     </Pressable>
   );
 }
@@ -271,17 +274,17 @@ function SpeedRow({ sample, copy, theme, chartMaximum = 0 }: {
   return (
     <View style={{ gap: 3 }}>
       <View style={{ flexDirection: "row", alignItems: "baseline", flexWrap: "wrap", columnGap: 8 }}>
-        <Text style={{ flexGrow: 1, fontSize: FONT.body, color: theme.colors.foregroundMuted }}>
+        <Text style={{ flexGrow: 1, fontSize: FONT.caption, color: kit(theme).c.muted }}>
           {sourceLabel(sample, copy)}
         </Text>
-        <Text style={{ fontSize: FONT.body, color: theme.colors.foreground, fontVariant: ["tabular-nums"] }}>
+        <Text style={{ fontSize: FONT.body, fontWeight: "600", color: kit(theme).c.fg, fontVariant: ["tabular-nums"] }}>
           {labelRate(sample, copy)}
         </Text>
       </View>
       {chartMaximum > 0 ? (
-        <View style={{ height: 4, borderRadius: 2, backgroundColor: theme.colors.surface2, overflow: "hidden" }}>
+        <View style={{ height: 4, borderRadius: 2, backgroundColor: kit(theme).c.track, overflow: "hidden" }}>
           <View importantForAccessibility="no" style={{
-            height: "100%", minWidth: 1, width: `${sample.tokensPerSecond / chartMaximum * 100}%`, backgroundColor: chartColors(theme)[0],
+            height: "100%", minWidth: 1, borderRadius: 2, width: `${sample.tokensPerSecond / chartMaximum * 100}%`, backgroundColor: chartColors(theme)[0],
           }} />
         </View>
       ) : null}

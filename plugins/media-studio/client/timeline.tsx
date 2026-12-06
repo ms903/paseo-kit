@@ -2,7 +2,9 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { memo, useMemo, useRef, useState } from "react";
 import { Image, Text, View, type GestureResponderEvent, type LayoutChangeEvent } from "react-native";
 import { formatDuration, formatTimecode } from "../shared/media";
-import { kit } from "./ui-kit";
+import { useTranslation } from "@getpaseo/plugin/client";
+import { messages } from "./i18n";
+import { alpha, kit, mix, mono } from "./ui-kit";
 
 export interface FilmFrame {
   time: number;
@@ -51,7 +53,7 @@ const Ruler = memo(function Ruler({ theme, width, duration, height }: { theme: P
         return (
           <View key={tick} style={{ position: "absolute", left, top: 0, bottom: 0, justifyContent: "flex-end" }}>
             {left < width - 30 ? (
-              <Text style={{ position: "absolute", top: 0, left: 4, color: theme.colors.foregroundMuted, fontSize: 9, fontVariant: ["tabular-nums"] }}>
+              <Text style={{ position: "absolute", top: 0, left: 4, color: kit(theme).c.faint, fontSize: 9, fontWeight: "500", fontVariant: ["tabular-nums"] }}>
                 {formatDuration(tick)}
               </Text>
             ) : null}
@@ -145,6 +147,9 @@ export function Timeline(props: TimelineProps) {
   const shown = drag ?? time;
   const marker = hover ?? drag;
   const thumbWidth = (stripHeight * 16) / 9;
+  const k = kit(theme);
+  const warn = k.tone("warning").solid;
+  const { t } = useTranslation(messages);
 
   return (
     <View onLayout={onLayout} style={{ height: height + 2, position: "relative" }}>
@@ -153,8 +158,8 @@ export function Timeline(props: TimelineProps) {
           {rulerHeight > 0 ? <Ruler theme={theme} width={width} duration={safeDuration} height={rulerHeight} /> : null}
           {hasVideoLane ? <Filmstrip theme={theme} width={width} frames={frames} height={stripHeight} /> : null}
           {peaks !== undefined ? (
-            <View style={{ position: "absolute", left: 0, top: waveTop, width, height: waveHeight, borderRadius: 5, backgroundColor: kit(theme).c.well, overflow: "hidden" }} pointerEvents="none">
-              <WaveBars bars={bars} width={width} height={waveHeight} color={colors.foregroundMuted} />
+            <View style={{ position: "absolute", left: 0, top: waveTop, width, height: waveHeight, borderRadius: 6, backgroundColor: k.c.well, borderWidth: 1, borderColor: k.c.lineSoft, overflow: "hidden" }} pointerEvents="none">
+              <WaveBars bars={bars} width={width} height={waveHeight} color={mix(k.c.muted, k.c.well, 0.6)} />
               <View style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: x(shown), overflow: "hidden" }}>
                 <WaveBars bars={bars} width={width} height={waveHeight} color={colors.accent} />
               </View>
@@ -166,49 +171,63 @@ export function Timeline(props: TimelineProps) {
             {buffered.map(([start, end]) => (
               <View
                 key={`${start}`}
-                style={{ position: "absolute", left: x(start), width: Math.max(1, x(end) - x(start)), height: 2, borderRadius: 1, backgroundColor: colors.foregroundMuted, opacity: 0.35 }}
+                style={{ position: "absolute", left: x(start), width: Math.max(1, x(end) - x(start)), height: 2, borderRadius: 1, backgroundColor: k.c.track }}
               />
             ))}
           </View>
 
           {inPoint !== null || outPoint !== null ? (
-            <View
-              pointerEvents="none"
-              style={{
-                position: "absolute",
-                top: lanesTop,
-                height: height - lanesTop,
-                left: x(inPoint ?? 0),
-                width: Math.max(2, x(outPoint ?? safeDuration) - x(inPoint ?? 0)),
-                borderRadius: 4,
-                borderWidth: 2,
-                borderColor: colors.accent,
-                borderLeftWidth: inPoint !== null ? 3 : 0,
-                borderRightWidth: outPoint !== null ? 3 : 0,
-              }}
-            >
-              <View style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, backgroundColor: colors.accent, opacity: 0.12 }} />
-            </View>
+            <>
+              {/* Outside the IN/OUT range steps back, so the selected cut reads as the working region. */}
+              {inPoint !== null && x(inPoint) > 0 ? <View pointerEvents="none" style={{ position: "absolute", top: lanesTop, height: height - lanesTop,
+                left: 0, width: x(inPoint), backgroundColor: alpha(k.c.bg, 0.55), borderTopLeftRadius: 5, borderBottomLeftRadius: 5 }} /> : null}
+              {outPoint !== null && x(outPoint) < width ? <View pointerEvents="none" style={{ position: "absolute", top: lanesTop, height: height - lanesTop,
+                left: x(outPoint), right: 0, backgroundColor: alpha(k.c.bg, 0.55), borderTopRightRadius: 5, borderBottomRightRadius: 5 }} /> : null}
+              <View
+                pointerEvents="none"
+                style={{
+                  position: "absolute",
+                  top: lanesTop,
+                  height: height - lanesTop,
+                  left: x(inPoint ?? 0),
+                  width: Math.max(2, x(outPoint ?? safeDuration) - x(inPoint ?? 0)),
+                  borderRadius: 5,
+                  borderWidth: 1.5,
+                  borderColor: colors.accent,
+                  borderLeftWidth: inPoint !== null ? 3 : 0,
+                  borderRightWidth: outPoint !== null ? 3 : 0,
+                  backgroundColor: alpha(colors.accent, 0.1),
+                }}
+              />
+              {inPoint !== null ? <View pointerEvents="none" style={{ position: "absolute", top: Math.max(0, lanesTop - 12), left: x(inPoint),
+                paddingHorizontal: 4, height: 12, borderTopLeftRadius: 3, borderTopRightRadius: 3, borderBottomRightRadius: 3, justifyContent: "center", backgroundColor: colors.accent }}>
+                <Text style={{ color: k.c.onAccent, fontSize: 8, fontWeight: "800", letterSpacing: 0.5, textTransform: "uppercase" }}>{t("viewer.markIn")}</Text>
+              </View> : null}
+              {outPoint !== null ? <View pointerEvents="none" style={{ position: "absolute", top: Math.max(0, lanesTop - 12), left: Math.max(0, x(outPoint) - 28),
+                width: 28, height: 12, borderTopLeftRadius: 3, borderTopRightRadius: 3, borderBottomLeftRadius: 3, alignItems: "center", justifyContent: "center", backgroundColor: colors.accent }}>
+                <Text style={{ color: k.c.onAccent, fontSize: 8, fontWeight: "800", letterSpacing: 0.5, textTransform: "uppercase" }}>{t("viewer.markOut")}</Text>
+              </View> : null}
+            </>
           ) : null}
 
           {(markers ?? []).map((note, index) =>
             note.end !== null ? (
               <View key={`n${index}`} pointerEvents="none" style={{ position: "absolute", top: Math.max(0, lanesTop - 7), height: height - Math.max(0, lanesTop - 7), left: x(note.time), width: Math.max(4, x(note.end) - x(note.time)) }}>
                 {/* A bar along the ruler, and a light wash over the lanes, so a commented range reads at a glance. */}
-                <View style={{ height: 5, borderRadius: 3, backgroundColor: colors.statusWarning }} />
-                <View style={{ flex: 1, marginTop: 2, backgroundColor: colors.statusWarning, opacity: 0.12, borderRadius: 3 }} />
+                <View style={{ height: 5, borderRadius: 3, backgroundColor: warn }} />
+                <View style={{ flex: 1, marginTop: 2, backgroundColor: alpha(warn, 0.12), borderRadius: 3, borderLeftWidth: 1, borderRightWidth: 1, borderColor: alpha(warn, 0.4) }} />
               </View>
             ) : (
               <View key={`n${index}`} pointerEvents="none" style={{ position: "absolute", top: lanesTop, left: x(note.time) - 4, alignItems: "center" }}>
-                <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.statusWarning, borderWidth: 1.5, borderColor: colors.surface0 }} />
-                <View style={{ width: 2, height: Math.max(0, height - lanesTop - 8), backgroundColor: colors.statusWarning, opacity: 0.55 }} />
+                <View style={{ width: 9, height: 9, borderRadius: 2, transform: [{ rotate: "45deg" }], backgroundColor: warn, borderWidth: 1.5, borderColor: k.c.raised }} />
+                <View style={{ width: 1.5, height: Math.max(0, height - lanesTop - 8), backgroundColor: alpha(warn, 0.6) }} />
               </View>
             ),
           )}
 
           {marker !== null ? (
             <>
-              <View pointerEvents="none" style={{ position: "absolute", top: lanesTop, height: height - lanesTop, left: x(marker), width: 1, backgroundColor: colors.foreground, opacity: 0.5 }} />
+              <View pointerEvents="none" style={{ position: "absolute", top: lanesTop, height: height - lanesTop, left: x(marker), width: 1, backgroundColor: alpha(k.c.fg, 0.45) }} />
               {hasVideoLane && hoverUri && hover !== null ? (
                 <View
                   pointerEvents="none"
@@ -239,11 +258,11 @@ export function Timeline(props: TimelineProps) {
                     width: 86,
                     alignItems: "center",
                     justifyContent: "center",
-                    borderRadius: 4,
-                    backgroundColor: colors.foreground,
+                    borderRadius: 5,
+                    backgroundColor: k.c.fg,
                   }}
                 >
-                  <Text style={{ color: colors.surface0, fontSize: 10, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{formatTimecode(marker, fps)}</Text>
+                  <Text style={[mono(), { color: k.c.bg, fontSize: 10, fontWeight: "600" }]}>{formatTimecode(marker, fps)}</Text>
                 </View>
               ) : null}
             </>
@@ -251,7 +270,8 @@ export function Timeline(props: TimelineProps) {
 
           {/* Playhead: a line through the lanes with a knob on top. */}
           <View pointerEvents="none" style={{ position: "absolute", top: Math.max(0, lanesTop - 4), height: height - lanesTop + 6, left: x(shown) - 1, width: 2, borderRadius: 1, backgroundColor: colors.accent }} />
-          <View pointerEvents="none" style={{ position: "absolute", top: Math.max(0, lanesTop - 7), left: x(shown) - 5, width: 10, height: 10, borderRadius: 5, backgroundColor: colors.accent, borderWidth: 2, borderColor: colors.surface0 }} />
+          <View pointerEvents="none" style={{ position: "absolute", top: Math.max(0, lanesTop - 8), left: x(shown) - 6, width: 12, height: 12, borderRadius: 6, backgroundColor: colors.accent, borderWidth: 2, borderColor: k.c.raised,
+            shadowColor: colors.accent, shadowOpacity: 0.4, shadowRadius: 4, shadowOffset: { width: 0, height: 0 } }} />
 
           {/* Takes every touch and pointer event, so locationX is always relative to the whole timeline. */}
           <View

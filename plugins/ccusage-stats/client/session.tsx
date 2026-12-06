@@ -20,7 +20,7 @@ import { useSpeedMessages } from "./speed-messages";
 import { UsagePillIcon, type SpeedPillLabel } from "./speed-pill";
 import { createTurnSpeedRuntime, type TurnSpeedRuntime } from "./turn-speed";
 import { useRequestText } from "./request-messages";
-import { kit } from "./ui-kit";
+import { Button, font, IconButton, IconTile, kit, Meter, Notice, Skeleton, tabular } from "./ui-kit";
 
 const PILL_ID = "session-usage";
 const PILL_REFRESH_MS = 60_000;
@@ -49,11 +49,13 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
   const { used, limit } = data?.context ?? {};
   const occupied = used !== undefined && limit !== undefined && limit > 0 ? used / limit : undefined;
   const context = used !== undefined
-    ? (limit === undefined ? formatTokens(used) + " tokens" : formatTokens(used) + " / " + formatTokens(limit))
+    ? (limit === undefined ? t("contextUsed", { value: formatTokens(used) }) : formatTokens(used) + " / " + formatTokens(limit))
     : (limit === undefined ? "—" : t("contextLimit", { value: formatTokens(limit) }));
   const checkedAt = data?.usageCheckedAt ?? (data?.context ? data.checkedAt : undefined);
   const lastActivity = Date.parse(session?.lastActivity ?? "");
-  const muted = { fontSize: 12, color: theme.colors.foregroundMuted };
+  const k = kit(theme);
+  const muted = { fontSize: 12, color: k.c.muted };
+  const eyebrow = [font.micro, { color: k.c.muted }];
   const targetLabel = session ? agentLabel(session.agent, locale) + " · " + shortSessionId(session.id) : undefined;
   const busy = refresh.isPending;
   const dense = layout.platform === "web" && !layout.compact;
@@ -68,67 +70,68 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
   const stamp = (at: number) => new Date(at).toLocaleString(locale, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const breakdown = usage && <Composition theme={theme} usage={usage} dense={dense} legend={[t("inputLabel"), t("outputLabel"), t("cacheWriteLabel"), t("cacheReadLabel")]} />;
   const summary = <>
-    {usage && <View style={dense ? { paddingHorizontal: 3 } : [cardSurface(theme), { padding: 14, gap: 14 }]}>
+    {usage && <View style={dense ? { paddingHorizontal: 3 } : [cardSurface(theme), { padding: 16, gap: 14 }]}>
       <View style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
         <View style={[{ gap: 4 }, inlineMetric]}>
-          <Text style={muted}>{t(session?.recorded ? "recorded" : "totalUsage")}</Text>
-          <Text style={{ color: theme.colors.foreground, fontSize: dense ? 18 : 24, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{formatTokens(usage.totalTokens)}</Text>
+          <Text style={eyebrow}>{t(session?.recorded ? "recorded" : "totalUsage")}</Text>
+          <Text style={[tabular, { color: k.c.fg, fontSize: dense ? 18 : 26, lineHeight: dense ? 23 : 31, letterSpacing: -0.6, fontWeight: "600" }]}>{formatTokens(usage.totalTokens)}</Text>
         </View>
         {usage.cost !== null && <View style={[{ gap: 4, alignItems: "flex-end" }, inlineMetric]}>
-          <Text style={muted}>{t("costLabel")}</Text>
-          <Text style={{ color: theme.colors.foreground, fontSize: dense ? 16 : 18, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{formatUsageCost(usage)}</Text>
+          <Text style={eyebrow}>{t("costLabel")}</Text>
+          <Text style={[tabular, { color: k.c.fg, fontSize: dense ? 16 : 20, lineHeight: dense ? 21 : 25, fontWeight: "600" }]}>{formatUsageCost(usage)}</Text>
         </View>}
       </View>
       {!dense && breakdown}
     </View>}
     {(cacheHit !== null || used !== undefined || limit !== undefined) && <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 12, rowGap: dense ? 2 : 12, paddingHorizontal: 3 }}>
-      {cacheHit !== null && <View style={[{ flexGrow: 1, gap: 3 }, inlineMetric]}>
-        <Text style={muted}>{t("cacheLabel")}</Text>
-        <Text style={{ color: theme.colors.foreground, fontSize: dense ? 13 : 14, fontWeight: "600" }}>{formatPercent(cacheHit)}</Text>
+      {cacheHit !== null && <View style={[{ flexGrow: 1, flexBasis: dense ? undefined : 140, gap: 4 }, inlineMetric]}>
+        <Text style={eyebrow}>{t("cacheLabel")}</Text>
+        <Text style={[tabular, { color: k.c.fg, fontSize: dense ? 13 : 14, fontWeight: "600" }]}>{formatPercent(cacheHit)}</Text>
+        {!dense ? <Meter theme={theme} value={cacheHit} tone={cacheHit < 0.5 ? "warning" : "success"} height={3} /> : null}
       </View>}
-      {(used !== undefined || limit !== undefined) && <View style={[{ flexGrow: 1, gap: 3 }, inlineMetric]}>
-        <Text style={muted}>{t("context")}</Text>
-        <Text style={{ color: theme.colors.foreground, fontSize: dense ? 13 : 14, fontWeight: "600" }}>{context}{occupied === undefined ? "" : " · " + formatPercent(occupied)}</Text>
+      {(used !== undefined || limit !== undefined) && <View style={[{ flexGrow: 1, flexBasis: dense ? undefined : 140, gap: 4 }, inlineMetric]}>
+        <Text style={eyebrow}>{t("context")}</Text>
+        <Text style={[tabular, { color: k.c.fg, fontSize: dense ? 13 : 14, fontWeight: "600" }]}>{context}{occupied === undefined ? "" : " · " + formatPercent(occupied)}</Text>
+        {!dense && occupied !== undefined ? <Meter theme={theme} value={occupied} tone={occupied > 0.9 ? "danger" : occupied > 0.7 ? "warning" : "accent"} height={3} /> : null}
       </View>}
     </View>}
   </>;
   const additional = <>
     {session?.models.length ? <ModelRows theme={theme} models={session.models} /> : null}
-    {!usage && !refresh.isError && !query.isError && <Text style={muted}>{t(query.isPending ? "loadingUsage" : match?.status === "unknown" ? "noSession" : "emptyUsage")}</Text>}
-    {(refresh.isError || (query.isError && !data)) && <Text accessibilityLiveRegion="polite" style={{ ...muted, color: kit(theme).tone("warning").fg }}>{t("refreshFailed")}</Text>}
+    {!usage && !refresh.isError && !query.isError && (query.isPending
+      ? <View accessibilityLabel={t("loadingUsage")} style={{ gap: 6 }}><Skeleton theme={theme} width="40%" height={10} /><Skeleton theme={theme} height={26} /></View>
+      : <Notice theme={theme} icon="Inbox" body={t(match?.status === "unknown" ? "noSession" : "emptyUsage")} />)}
+    {(refresh.isError || (query.isError && !data)) && <Notice theme={theme} tone="warning" body={t("refreshFailed")} />}
     {(targetLabel || checkedAt !== undefined) && <View style={{ gap: 3 }}>
-      {targetLabel && <Text style={muted}>{targetLabel}{Number.isFinite(lastActivity) ? " · " + t("activeAgo", { value: stamp(lastActivity) }) : ""}</Text>}
-      {checkedAt !== undefined && <Text style={muted}>{t("checked", { value: stamp(checkedAt) })}</Text>}
+      {targetLabel && <Text style={[muted, tabular, { fontSize: 11 }]}>{targetLabel}{Number.isFinite(lastActivity) ? " · " + t("activeAgo", { value: stamp(lastActivity) }) : ""}</Text>}
+      {checkedAt !== undefined && <Text style={[muted, tabular, { fontSize: 11, color: k.c.faint }]}>{t("checked", { value: stamp(checkedAt) })}</Text>}
     </View>}
   </>;
   return (
     <View style={{ gap: dense ? 4 : 8, padding: layout.compact ? 4 : 0, minWidth: dense || layout.compact ? 0 : 260,
       width: dense ? 390 : undefined, maxWidth: dense ? "100%" : undefined }}>
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <Text accessibilityRole="header" style={{ flexShrink: 1, fontSize: dense ? 16 : 19, fontWeight: "600", letterSpacing: -0.4, color: theme.colors.foreground }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+        {!dense ? <IconTile theme={theme} icon="Gauge" tone="accent" size={30} /> : null}
+        <Text accessibilityRole="header" style={[font.title, { flex: 1, flexShrink: 1, fontSize: dense ? 15 : 17, color: k.c.fg }]}>
           {t(!session && usage ? "latestRequest" : "sessionUsage")}
         </Text>
-        <Pressable accessibilityRole="button" accessibilityLabel={t("sessionRefresh")} accessibilityState={{ busy, disabled: busy || !agentId }}
-          disabled={busy || !agentId} onPress={() => {
+        <IconButton theme={theme} icon="RefreshCw" label={t("sessionRefresh")} busy={busy} disabled={!agentId} size={dense ? 30 : 40}
+          onPress={() => {
             void queryClient.invalidateQueries({ queryKey: speedQueryKey(host.id, { agentId }) });
             void queryClient.invalidateQueries({ queryKey: ["usage-diagnostics", host.id, "agent", agentId] });
             void queryClient.invalidateQueries({ queryKey: ["usage-agy-request-metrics", host.id, "agent", agentId] });
             refresh.mutate();
-          }} style={({ pressed }) => ({ alignItems: "center", justifyContent: "center", minWidth: dense ? 30 : 42, minHeight: dense ? 30 : 42,
-            borderRadius: 8, opacity: busy ? 0.5 : 1, backgroundColor: pressed ? theme.colors.surface2 : undefined })}>
-          <Icon name="RefreshCw" size={16} color={theme.colors.foregroundMuted} />
-        </Pressable>
+          }} />
       </View>
       {agentId ? <SessionSpeed key={host.id + ":" + agentId} theme={theme} hostId={host.id}
         target={{ agentId }} readAgentComposer={readAgentComposer} runtime={turnSpeed} dense={dense} usageSummary={summary} tokenBreakdown={dense ? breakdown : undefined}>
         {additional}
       </SessionSpeed> : <>{summary}{dense && breakdown}{additional}</>}
       {recordProvider && recordSession && ["antigravity", "codex", "grok"].includes(recordProvider) && onOpenRecords &&
-        <Pressable accessibilityRole="button" onPress={() => onOpenRecords(recordProvider, recordSession)}
-          style={{ minHeight: 30, flexDirection: "row", alignItems: "center", gap: 5 }}>
-          <Icon name="List" size={13} color={theme.colors.accent} />
-          <Text style={{ color: theme.colors.accent, fontSize: 12 }}>{requestText.t("requests")}</Text>
-        </Pressable>}
+        <View style={{ alignSelf: "flex-start" }}>
+          <Button theme={theme} size="sm" variant="ghost" icon="List" trailingIcon="ArrowUpRight" label={requestText.t("requests")}
+            onPress={() => onOpenRecords(recordProvider, recordSession)} />
+        </View>}
     </View>
   );
 }

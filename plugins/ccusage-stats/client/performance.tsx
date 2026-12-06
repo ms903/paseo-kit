@@ -9,8 +9,8 @@ import { agyPerformanceRpc, diagnosticsRpc, metricIds, rosterRpc,
 import type { SessionSpeedSample } from "../shared/speed";
 import { formatDuration, outputRate, type ObservedTurn } from "./live-speed-display";
 import { useSpeedMessages } from "./speed-messages";
-import { cardGrid, cardSurface, KpiCard, StatusBadge, Tabs } from "./tremor/blocks";
-import { kit } from "./ui-kit";
+import { cardGrid, cardSurface, KpiCard, StatusBadge, Tabs, toneColors } from "./tremor/blocks";
+import { EmptyState, font, kit, mono, Notice, Skeleton, tabular } from "./ui-kit";
 
 type Copy = ReturnType<typeof useSpeedMessages>;
 type Key = Parameters<Copy["t"]>[0];
@@ -61,27 +61,36 @@ function Roster({ hostId, agentId, theme, copy, dense }: { hostId: string; agent
   const [scope, setScope] = useState<"session" | "active">("session");
   const { t } = copy;
   const query = useQuery({ queryKey: ["usage-roster", hostId, agentId, scope], queryFn: () => read({ agentId, scope }), refetchInterval: 5000, retry: false });
-  const muted = { color: theme.colors.foregroundMuted, fontSize: 12 };
-  return <View style={{ gap: dense ? 6 : 10 }}>
+  const k = kit(theme);
+  const muted = { color: k.c.muted, fontSize: 12, lineHeight: 17 };
+  return <View style={{ gap: dense ? 6 : 8 }}>
     <Tabs<"session" | "active"> theme={theme} label={t("roster")} solid dense={dense} selected={scope} onSelect={setScope}
       items={[{ key: "session", text: t("sessionTree") }, { key: "active", text: t("hostActive") }]} />
-    {query.data?.members.map(m => <View key={m.id} style={[cardSurface(theme), { padding: dense ? 8 : 13, gap: dense ? 3 : 7, marginLeft: m.parent ? 12 : 0 }]}>
+    {query.data?.members.map(m => <View key={m.id} style={{ flexDirection: "row", gap: 8, marginLeft: m.parent ? 14 : 0 }}>
+      {m.parent ? <View style={{ width: 10, alignItems: "flex-start" }}>
+        <View style={{ width: 1, flex: 1, backgroundColor: k.c.line, marginLeft: 4 }} />
+      </View> : null}
+      <View style={[cardSurface(theme), { flex: 1, minWidth: 0, padding: dense ? 9 : 13, gap: dense ? 3 : 6, overflow: "hidden",
+        borderLeftWidth: 3, borderLeftColor: toneColors(theme, phaseTones[m.phase])[0] }]}>
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <Icon name={m.parent ? "GitBranch" : "Bot"} size={14} color={theme.colors.foregroundMuted} />
-          <Text style={muted}>{t(m.parent ? "subagent" : "agent")}</Text>
+          <Icon name={m.parent ? "GitBranch" : "Bot"} size={13} color={k.c.muted} />
+          <Text style={[font.micro, { color: k.c.muted }]}>{t(m.parent ? "subagent" : "agent")}</Text>
         </View>
         <StatusBadge theme={theme} tone={phaseTones[m.phase]} label={t(m.phase)} dot />
       </View>
-      <Text style={{ fontSize: 15, lineHeight: 21, color: theme.colors.foreground, fontWeight: "600" }}>{m.title}</Text>
+      <Text numberOfLines={2} style={[font.label, { fontSize: 14, color: k.c.fg }]}>{m.title}</Text>
       <Text style={muted}>{[m.model || m.provider, m.mode, m.effort, m.thinking && t("thinkingAt", { value: reading("thinking", m.thinking, copy) })].filter(Boolean).join(" · ")}</Text>
-      {m.request && <View style={{ borderTopWidth: 1, borderColor: kit(theme).c.lineSoft, paddingTop: dense ? 4 : 7 }}>
-        <Text style={muted}>{[t("lastRequestMeta"), m.request.model, m.request.mode,
+      {m.request && <View style={{ borderTopWidth: 1, borderColor: k.c.lineSoft, paddingTop: dense ? 4 : 7 }}>
+        <Text style={[muted, tabular, { fontSize: 11 }]}>{[t("lastRequestMeta"), m.request.model, m.request.mode,
           m.request.thinking && t("thinkingAt", { value: reading("thinking", m.request.thinking, copy) })].filter(Boolean).join(" · ")}</Text>
       </View>}
+      </View>
     </View>)}
-    {(query.isPending || query.isError || !query.data?.members.length) && <Text style={muted}>{t(query.isPending ? "loadingRoster" : query.isError ? "rosterError" : "noActive")}</Text>}
-    {query.data?.partial && <Text style={muted}>{t("rosterPartial")}</Text>}
+    {query.isPending ? <View style={{ gap: 6 }}><Skeleton theme={theme} height={dense ? 48 : 72} /><Skeleton theme={theme} height={dense ? 48 : 72} /></View>
+      : query.isError ? <Notice theme={theme} tone="danger" body={t("rosterError")} />
+      : !query.data?.members.length ? <EmptyState theme={theme} compact icon="Bot" title={t("noActive")} /> : null}
+    {query.data?.partial && <Notice theme={theme} tone="warning" body={t("rosterPartial")} />}
   </View>;
 }
 
@@ -115,7 +124,8 @@ export function PerformancePanel({ theme, hostId, target, active, observed, save
   const streamFirst = first != null && (active || (last ? last.basis === "observed" || last.basis === "clientStream"
     : (observed?.turnId === latestId && current != null) || (saved?.turnId === latestId && saved?.source === "observed")));
   const waiting = active && observed?.phase === "running" && !observed.summary.partial && observed.state.firstTextAt === null;
-  const muted = { color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 17 };
+  const k = kit(theme);
+  const muted = { color: k.c.muted, fontSize: 12, lineHeight: 17 };
   const tabs: { key: Section; text: string; id: string }[] = [{ key: "overview", text: t("overviewTab"), id: "usage-overview" }];
   if ("agentId" in target) tabs.push({ key: "agents", text: t("agentsTab"), id: "usage-agent-roster" });
   tabs.push({ key: "diagnostics", text: t("diagnosticsTab"), id: "usage-performance" });
@@ -136,20 +146,25 @@ export function PerformancePanel({ theme, hostId, target, active, observed, save
     </>}
     {section === "agents" && "agentId" in target && <Roster agentId={target.agentId} hostId={hostId} theme={theme} copy={copy} dense={dense} />}
     {details && <View style={{ gap: dense ? 7 : 12 }}>
-      <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontSize: 17, fontWeight: "600" }}>{t("performance")}</Text>
+      <Text accessibilityRole="header" style={[font.title, { color: k.c.fg }]}>{t("performance")}</Text>
       {native.data && turn && <Tabs<"turn" | "requests"> theme={theme} label={t("measure")} solid dense={dense} selected={requests ? "requests" : "turn"} onSelect={setSource}
         items={[{ key: "turn", text: t("turnTab") }, { key: "requests", text: t("requestsTab") }]} />}
-      {sample && <View style={{ gap: 2 }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>{sample.model || t(requests ? "requestsTab" : "turnTab")}</Text>
-        <Text style={muted}>{[!turn && requests && t("requestsTab"), requests && native.data?.mode, new Date(sample.at).toLocaleString(copy.locale),
-          requests && native.data && t("requestCount", { value: String(native.data.requests) })].filter(Boolean).join(" · ")}</Text>
+      {sample && <View style={{ flexDirection: "row", alignItems: "center", gap: 10, padding: 10, borderRadius: 10, backgroundColor: k.c.well,
+        borderWidth: 1, borderColor: k.c.lineSoft }}>
+        <Icon name={requests ? "List" : "Activity"} size={15} color={k.c.muted} />
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <Text numberOfLines={1} style={[mono(), { color: k.c.fg, fontSize: 12, fontWeight: "600" }]}>{sample.model || t(requests ? "requestsTab" : "turnTab")}</Text>
+          <Text style={[muted, tabular, { fontSize: 11 }]}>{[!turn && requests && t("requestsTab"), requests && native.data?.mode, new Date(sample.at).toLocaleString(copy.locale),
+            requests && native.data && t("requestCount", { value: String(native.data.requests) })].filter(Boolean).join(" · ")}</Text>
+        </View>
       </View>}
       {sample ? <Metrics values={sample.values} baseline={baseline} theme={theme} copy={copy} requests={requests} dense={dense} />
-        : <Text style={muted}>{t(q.isPending || native.isFetching ? "loading" : q.isError ? "diagnosticsError" : "noTurn")}</Text>}
-      {sample && !hasComparison && <Text style={muted}>
-        {t(!requests && q.data?.backfilling ? "backfilling" : "noComparison")}
-      </Text>}
-      {native.isError && <Text style={muted}>{t("agyReadError")}</Text>}
+        : q.isPending || native.isFetching ? <View style={{ flexDirection: "row", gap: 8 }}>{[0, 1].map(i => <View key={i} style={{ flex: 1 }}><Skeleton theme={theme} height={dense ? 56 : 92} /></View>)}</View>
+        : q.isError ? <Notice theme={theme} tone="danger" body={t("diagnosticsError")} />
+        : <EmptyState theme={theme} compact icon="Gauge" title={t("noTurn")} />}
+      {sample && !hasComparison && <Notice theme={theme} icon={!requests && q.data?.backfilling ? "Hourglass" : "Info"}
+        body={t(!requests && q.data?.backfilling ? "backfilling" : "noComparison")} />}
+      {native.isError && <Notice theme={theme} tone="warning" body={t("agyReadError")} />}
     </View>}
   </View>;
 }

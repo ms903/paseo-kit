@@ -2,6 +2,7 @@ import { useWorkspace, type PluginFilePanelProps } from "@getpaseo/plugin/client
 import { useEffect, useState } from "react";
 import { ScrollView, View } from "react-native";
 import { MediaViewer } from "./player";
+import { kit } from "./ui-kit";
 
 /** Video, audio and the image formats Paseo cannot show, opened from the Explorer or a file link. */
 export function MediaFilePanel({ theme, layout, workspaceId, file }: PluginFilePanelProps) {
@@ -25,7 +26,7 @@ export function MediaFilePanel({ theme, layout, workspaceId, file }: PluginFileP
     />
   );
   return (
-    <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }} onLayout={(event) => setHeight(event.nativeEvent.layout.height)}>
+    <View style={{ flex: 1, backgroundColor: kit(theme).c.bg }} onLayout={(event) => setHeight(event.nativeEvent.layout.height)}>
       {fill ? (
         <View style={{ flex: 1, paddingHorizontal: 20, paddingVertical: 16 }}>{viewer}</View>
       ) : (

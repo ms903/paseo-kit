@@ -4,7 +4,7 @@ import { Text, View } from "react-native";
 import { CCUSAGE_SETTINGS, SPEED_WINDOWS } from "../shared/settings";
 import { ModelPricingSettings } from "./model-pricing";
 import { useSpeedMessages } from "./speed-messages";
-import { kit } from "./ui-kit";
+import { kit, Skeleton } from "./ui-kit";
 
 const windows = SPEED_WINDOWS.map((seconds) => String(seconds));
 const bases = { first: "firstLatency", live: "liveBasis", decode: "decodeBasis", "whole-turn": "adjustedTurn" } as const;
@@ -16,7 +16,7 @@ export function UsageSettings({ theme, host, layout }: PluginSurfaceProps) {
   return (
     <View style={{ gap: 20 }}>
       {settings.status === "loading" ? (
-        <Text style={{ color: theme.colors.foregroundMuted }}>{t("settingsLoading")}</Text>
+        <View accessibilityLabel={t("settingsLoading")} style={{ gap: 8 }}><Skeleton theme={theme} width="40%" /><Skeleton theme={theme} height={44} /></View>
       ) : settings.status !== "ready" ? (
         <SettingsSection title={t("settings")}>
           <SettingsCard>

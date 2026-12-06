@@ -242,10 +242,15 @@ function TransferRow({ theme, transfer, onShow }: { theme: PluginTheme; transfer
                 : (transfer.error ?? t("transfers.failed"));
   const active = transfer.status === "running" || transfer.status === "retrying" || transfer.status === "paused";
   return (
-    <View style={{ gap: 4, paddingVertical: 4 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <Icon name={transfer.kind === "upload" ? "Upload" : "Download"} size={13} color={colors.foregroundMuted} />
-        <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12, flex: 1 }}>
+    <View style={{ gap: 6, padding: 10, borderRadius: 10, borderWidth: 1, backgroundColor: kit(theme).c.raised,
+      borderColor: transfer.status === "failed" ? kit(theme).tone("danger").line : kit(theme).c.lineSoft }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <View style={{ width: 26, height: 26, borderRadius: 8, alignItems: "center", justifyContent: "center",
+          backgroundColor: kit(theme).tone(transfer.status === "failed" ? "danger" : transfer.status === "done" ? "success" : transfer.status === "retrying" ? "warning" : "accent").soft }}>
+          <Icon name={transfer.status === "done" ? "Check" : transfer.status === "failed" ? "CircleAlert" : transfer.kind === "upload" ? "Upload" : "Download"} size={13}
+            color={kit(theme).tone(transfer.status === "failed" ? "danger" : transfer.status === "done" ? "success" : transfer.status === "retrying" ? "warning" : "accent").fg} />
+        </View>
+        <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12, fontWeight: "600", flex: 1 }}>
           {transfer.name}
         </Text>
         {transfer.status === "done" && transfer.resultPath ? (
@@ -268,8 +273,9 @@ function TransferRow({ theme, transfer, onShow }: { theme: PluginTheme; transfer
       <Text
         numberOfLines={2}
         style={{
-          color: transfer.status === "failed" ? colors.statusDanger : transfer.status === "retrying" ? colors.statusWarning : colors.foregroundMuted,
-          fontSize: 10,
+          color: transfer.status === "failed" ? kit(theme).tone("danger").fg : transfer.status === "retrying" ? kit(theme).tone("warning").fg : kit(theme).c.muted,
+          fontSize: 11,
+          fontVariant: ["tabular-nums"],
         }}
       >
         {status}
@@ -298,11 +304,12 @@ function PendingUploads({
   const { colors } = theme;
   if (uploads.length === 0) return null;
   return (
-    <View style={{ borderTopWidth: 1, borderTopColor: kit(theme).c.lineSoft, padding: 10, gap: 4 }}>
-      <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>{t("pending.title")}</Text>
-      <Text style={{ color: colors.foregroundMuted, fontSize: 10 }}>{t("pending.hint")}</Text>
+    <View style={{ borderTopWidth: 1, borderTopColor: kit(theme).c.lineSoft, padding: 10, gap: 6 }}>
+      <Text style={{ color: kit(theme).c.muted, fontSize: 10, fontWeight: "600", letterSpacing: 0.6, textTransform: "uppercase" }}>{t("pending.title")}</Text>
+      <Text style={{ color: kit(theme).c.muted, fontSize: 11, lineHeight: 15 }}>{t("pending.hint")}</Text>
       {uploads.map((upload) => (
-        <View key={upload.uploadId} style={{ gap: 4, paddingVertical: 4 }}>
+        <View key={upload.uploadId} style={{ gap: 6, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: kit(theme).tone("warning").line,
+          backgroundColor: kit(theme).tone("warning").soft }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <Icon name="CloudUpload" size={13} color={colors.foregroundMuted} />
             <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12, flex: 1 }}>
@@ -312,7 +319,7 @@ function PendingUploads({
             <Button theme={theme} compact icon="Trash2" accessibilityLabel={t("pending.discard")} onPress={() => onDiscard(upload)} />
           </View>
           {upload.size > 0 && <ProgressBar theme={theme} label={upload.name} value={upload.receivedBytes / upload.size} />}
-          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 10 }}>
+          <Text numberOfLines={1} style={{ color: kit(theme).c.muted, fontSize: 11, fontVariant: ["tabular-nums"] }}>
             {t("pending.progress", {
               done: formatBytes(upload.receivedBytes),
               total: formatBytes(upload.size),
@@ -525,8 +532,15 @@ export function MediaPanel({ theme, layout, workspaceId, tab }: PluginWorkspaceP
     <View style={{ width: narrow ? "100%" : 330, flexShrink: 0, borderRightWidth: narrow ? 0 : 1, borderRightColor: kit(theme).c.lineSoft, flex: narrow ? 1 : undefined }}>
       <View style={{ paddingHorizontal: 12, paddingTop: 12, paddingBottom: 8, gap: 10 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <View style={{ width: 28, height: 28, borderRadius: 8, alignItems: "center", justifyContent: "center",
+            backgroundColor: kit(theme).tone("accent").soft, borderWidth: 1, borderColor: kit(theme).tone("accent").line }}>
+            <Icon name="Clapperboard" size={14} color={kit(theme).tone("accent").fg} />
+          </View>
           <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 15, lineHeight: 20, fontWeight: "600", letterSpacing: -0.1 }}>{t("panel.title")}</Text>
-          {listing.data ? <Text style={{ color: colors.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}>{counts.all}</Text> : null}
+          {listing.data ? <View style={{ minWidth: 20, height: 18, paddingHorizontal: 6, borderRadius: 9, alignItems: "center", justifyContent: "center", backgroundColor: kit(theme).c.well,
+            borderWidth: 1, borderColor: kit(theme).c.lineSoft }}>
+            <Text style={{ color: kit(theme).c.muted, fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{counts.all}</Text>
+          </View> : null}
           <View style={{ flex: 1 }} />
           <IconButton theme={theme} icon="RefreshCw" size="sm" label={t("panel.refresh")} onPress={() => void listing.refetch()} />
           {isWeb ? (
@@ -654,14 +668,16 @@ export function MediaPanel({ theme, layout, workspaceId, tab }: PluginWorkspaceP
               style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minHeight: narrow ? 44 : 36 }}>
               <Icon name={queueExpanded ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} />
               <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>{t("transfers.title")} · {queueSize}</Text>
-              {queue.active.length > 0 && <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("transfers.active", { count: queue.active.length })}</Text>}
+              {queue.active.length > 0 && <View style={{ paddingHorizontal: 7, height: 18, borderRadius: 9, justifyContent: "center", backgroundColor: kit(theme).tone("accent").soft }}>
+                <Text style={{ color: kit(theme).tone("accent").fg, fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{t("transfers.active", { count: queue.active.length })}</Text>
+              </View>}
             </Pressable>
             {queue.finished.length > 0 && <Pressable onPress={clearFinishedTransfers} accessibilityRole="button"
               style={{ minHeight: narrow ? 44 : 36, justifyContent: "center" }}>
-              <Text style={{ color: colors.accent, fontSize: 11 }}>{t("transfers.clear")}</Text>
+              <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "600" }}>{t("transfers.clear")}</Text>
             </Pressable>}
           </View>
-          {queueExpanded && <ScrollView nestedScrollEnabled style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 8, gap: 2 }}>
+          {queueExpanded && <ScrollView nestedScrollEnabled style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 8, gap: 6 }}>
             {[...queue.active, ...queue.attention].map((transfer) => (
               <TransferRow key={transfer.id} theme={theme} transfer={transfer} onShow={(path) => update({ selected: path })} />
             ))}

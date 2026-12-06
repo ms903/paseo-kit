@@ -8,7 +8,7 @@ import { notesListRpc, notesRemoveRpc, type MediaInfo, type ReviewNote } from ".
 import type { FilmFrame } from "./timeline";
 import { messages } from "./i18n";
 import { timeAgo } from "./ui";
-import { kit } from "./ui-kit";
+import { Badge as KitBadge, kit, mono, motion } from "./ui-kit";
 
 /** Notes sent about a file, newest first; shared by every client through the daemon. */
 export function useNotes(path: string) {
@@ -45,38 +45,45 @@ export function NotesList({
   const short = (value: number) => formatTimecodeShort(value, info.fps, info.duration);
   if (notes.length === 0) {
     return (
-      <View style={{ paddingVertical: 18, alignItems: "center", gap: 6 }}>
-        <Icon name="MessagesSquare" size={18} color={colors.foregroundMuted} />
-        <Text style={{ color: colors.foregroundMuted, fontSize: 12, textAlign: "center" }}>{t("notes.empty")}</Text>
+      <View style={{ paddingVertical: 22, alignItems: "center", gap: 8 }}>
+        <View style={{ width: 36, height: 36, borderRadius: 11, alignItems: "center", justifyContent: "center", backgroundColor: kit(theme).c.well,
+          borderWidth: 1, borderColor: kit(theme).c.lineSoft }}>
+          <Icon name="MessageSquareDashed" size={16} color={kit(theme).c.muted} />
+        </View>
+        <Text style={{ color: kit(theme).c.muted, fontSize: 12, lineHeight: 17, textAlign: "center", maxWidth: 260 }}>{t("notes.empty")}</Text>
       </View>
     );
   }
   return (
-    <View style={{ gap: 2 }}>
+    <View style={{ gap: 6 }}>
       {notes.map(note => {
         const stale = note.fileModifiedAt !== info.modifiedAt;
         const at = note.inPoint ?? note.time;
         const where = note.inPoint !== null ? `${short(at)} → ${short(note.outPoint ?? at)}` : short(at);
         const frame = !stale && frames?.length ? frames.reduce((nearest, candidate) =>
           Math.abs(candidate.time - at) < Math.abs(nearest.time - at) ? candidate : nearest) : undefined;
-        return <View key={note.id} style={{ flexDirection: "row", alignItems: "center", borderBottomWidth: 1, borderColor: kit(theme).c.lineSoft }}>
+        return <View key={note.id} style={{ flexDirection: "row", alignItems: "center", borderRadius: 10, borderWidth: 1, overflow: "hidden",
+          borderColor: stale ? kit(theme).tone("warning").line : kit(theme).c.lineSoft, backgroundColor: kit(theme).c.raised,
+          borderLeftWidth: 3, borderLeftColor: stale ? kit(theme).tone("warning").solid : note.inPoint !== null ? colors.accent : kit(theme).c.line }}>
           <Pressable accessibilityRole="button" accessibilityLabel={where + " · " + note.text} onPress={() => onJump(note)}
-            style={state => ({ flex: 1, minWidth: 0, minHeight: 56, flexDirection: "row", alignItems: "center",
-              paddingVertical: 8, paddingHorizontal: 6, gap: 9, borderRadius: 7,
-              backgroundColor: state.pressed ? kit(theme).c.press : (state as { hovered?: boolean }).hovered ? kit(theme).c.hover : "transparent" })}>
-            <View style={{ width: 52, height: 34, borderRadius: 5, overflow: "hidden", alignItems: "center",
-              justifyContent: "center", backgroundColor: kit(theme).c.well }} aria-hidden>
+            style={state => [{ flex: 1, minWidth: 0, minHeight: 60, flexDirection: "row", alignItems: "flex-start",
+              paddingVertical: 10, paddingHorizontal: 10, gap: 10,
+              backgroundColor: state.pressed ? kit(theme).c.press : (state as { hovered?: boolean }).hovered ? kit(theme).c.hover : "transparent" }, motion()]}>
+            <View style={{ width: 56, height: 36, borderRadius: 6, overflow: "hidden", alignItems: "center",
+              justifyContent: "center", backgroundColor: kit(theme).c.well, borderWidth: 1, borderColor: kit(theme).c.lineSoft }} aria-hidden>
               {frame ? <Image source={{ uri: frame.uri }} resizeMode="cover" style={{ width: "100%", height: "100%" }} /> :
                 <Icon name={info.hasVideo ? "Film" : "AudioLines"} size={16} color={colors.foregroundMuted} />}
             </View>
             <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-              <Text style={{ color: colors.foreground, fontSize: 14, lineHeight: 19, fontWeight: "500" }} numberOfLines={4}>{note.text}</Text>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: 7, rowGap: 2 }}>
-                <Text style={{ color: colors.accent, fontSize: 12, fontVariant: ["tabular-nums"], fontWeight: "600" }}>{where}</Text>
-                <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{timeAgo(note.createdAt, locale)}</Text>
-                {stale && <Text style={{ color: kit(theme).tone("warning").fg, fontSize: 11 }}>{t("notes.stale")}</Text>}
+              <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 6, rowGap: 3 }}>
+                <View style={{ paddingHorizontal: 6, height: 18, borderRadius: 5, justifyContent: "center", backgroundColor: kit(theme).tone("accent").soft }}>
+                  <Text style={[mono(), { color: kit(theme).tone("accent").fg, fontSize: 11, fontWeight: "600" }]}>{where}</Text>
+                </View>
+                <Text style={{ color: kit(theme).c.faint, fontSize: 11 }}>{timeAgo(note.createdAt, locale)}</Text>
+                {stale && <KitBadge theme={theme} size="xs" tone="warning" icon="History" label={t("notes.stale")} />}
               </View>
-              {(note.agentTitle || note.framePath) && <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+              <Text style={{ color: colors.foreground, fontSize: 13, lineHeight: 19 }} numberOfLines={4}>{note.text}</Text>
+              {(note.agentTitle || note.framePath) && <Text numberOfLines={1} style={{ color: kit(theme).c.muted, fontSize: 11 }}>
                 {[note.agentTitle, note.framePath && t("notes.withFrame")].filter(Boolean).join(" · ")}
               </Text>}
             </View>
@@ -85,9 +92,9 @@ export function NotesList({
             onPress={() => { void remove({ path: info.path, id: note.id })
               .then(() => queryClient.invalidateQueries({ queryKey: ["media-studio", "notes", info.path] }))
               .catch(error => toast.error(error instanceof Error ? error.message : String(error))); }}
-            style={({ pressed }) => ({ width: 40, height: 44, alignItems: "center", justifyContent: "center",
-              borderRadius: 6, backgroundColor: pressed ? kit(theme).c.press : "transparent" })}>
-            <Icon name="Trash2" size={15} color={colors.foregroundMuted} />
+            style={(state) => [{ width: 40, alignSelf: "stretch", alignItems: "center", justifyContent: "center",
+              backgroundColor: state.pressed ? kit(theme).tone("danger").soft : (state as { hovered?: boolean }).hovered ? kit(theme).c.hover : "transparent" }, motion()]}>
+            <Icon name="Trash2" size={14} color={kit(theme).c.faint} />
           </Pressable>
         </View>;
       })}

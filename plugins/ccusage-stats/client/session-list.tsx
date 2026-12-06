@@ -11,7 +11,7 @@ import { agentLabel, formatTokens, formatUsageCost, shortSessionId } from "./for
 import { useUsageMessages } from "./messages";
 import { SessionSpeed } from "./speed";
 import { Composition, FONT, ModelRows, UsageAmounts, UsageTableHeader, usageColumns } from "./summary";
-import { kit } from "./ui-kit";
+import { EmptyState, font, kit, mix, mono, motion, Notice, Skeleton, tabular } from "./ui-kit";
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
 
@@ -30,18 +30,18 @@ function SessionControl({ theme, icon, label, onPress, active, expanded, disable
       accessibilityState={{ selected: active, expanded, disabled }}
       disabled={disabled}
       onPress={onPress}
-      style={({ hovered, pressed }: HoverState) => ({
-        flexDirection: "row", alignItems: "center", gap: 6, minHeight: 38,
-        paddingHorizontal: 9, borderRadius: 6, borderWidth: 1,
-        borderColor: kit(theme).c.lineSoft,
-        backgroundColor: active || pressed ? kit(theme).c.press : hovered ? kit(theme).c.hover : theme.colors.surface0,
+      style={({ hovered, pressed }: HoverState) => [{
+        flexDirection: "row", alignItems: "center", gap: 6, minHeight: 36,
+        paddingHorizontal: 11, borderRadius: 8, borderWidth: 1,
+        borderColor: active ? kit(theme).tone("accent").line : kit(theme).c.lineSoft,
+        backgroundColor: pressed ? kit(theme).c.press : active ? kit(theme).tone("accent").soft : hovered ? kit(theme).c.hover : kit(theme).c.raised,
         opacity: disabled ? 0.5 : 1,
-      })}
+      }, motion()]}
     >
-      {icon ? <Icon name={icon} size={14} color={theme.colors.foregroundMuted} /> : null}
-      <Text style={{ fontSize: FONT.body, color: theme.colors.foreground }}>{label}</Text>
+      {icon ? <Icon name={icon} size={14} color={active ? kit(theme).tone("accent").fg : kit(theme).c.muted} /> : null}
+      <Text style={{ fontSize: FONT.body, fontWeight: active ? "600" : "500", color: active ? kit(theme).tone("accent").fg : kit(theme).c.fg }}>{label}</Text>
       {expanded !== undefined ? (
-        <Icon name={expanded ? "ChevronUp" : "ChevronDown"} size={14} color={theme.colors.foregroundMuted} />
+        <Icon name={expanded ? "ChevronUp" : "ChevronDown"} size={14} color={kit(theme).c.faint} />
       ) : null}
     </Pressable>
   );
@@ -100,8 +100,9 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
   const first = result?.offset ?? 0;
   const total = result?.total ?? rows.length;
   const columns = narrow ? undefined : usageColumns(rows.map((session) => session.usage));
-  const muted = { fontSize: FONT.body, color: theme.colors.foregroundMuted };
-  const title = { fontSize: FONT.body, fontWeight: "600" as const, color: theme.colors.foreground };
+  const k = kit(theme);
+  const muted = { fontSize: FONT.body, color: k.c.muted };
+  const peakTokens = Math.max(1, ...rows.map((session) => session.usage.totalTokens));
   const pageTo = (next: number) => {
     setPage({ filter, offset: next });
     setExpanded(null);
@@ -113,9 +114,9 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
         <View style={{
           flexDirection: "row", alignItems: "center", gap: 7, minHeight: 38,
           flexBasis: narrow ? "100%" : 220, flexGrow: 1, minWidth: 0, paddingHorizontal: 9,
-          borderRadius: 6, borderWidth: 1, borderColor: kit(theme).c.lineSoft, backgroundColor: theme.colors.surface0,
+          borderRadius: 8, borderWidth: 1, borderColor: k.c.lineSoft, backgroundColor: k.c.well,
         }}>
-          <Icon name="Search" size={14} color={theme.colors.foregroundMuted} />
+          <Icon name="Search" size={14} color={k.c.muted} />
           <TextInput
             accessibilityLabel={t("searchSessionsA11y")}
             placeholder={t("searchSessionsPlaceholder")}
@@ -126,12 +127,12 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
             autoCorrect={false}
             returnKeyType="search"
             maxLength={120}
-            style={{ flex: 1, minWidth: 0, minHeight: 36, color: theme.colors.foreground, fontSize: narrow ? 16 : FONT.body }}
+            style={{ flex: 1, minWidth: 0, minHeight: 36, color: k.c.fg, fontSize: narrow ? 16 : FONT.body }}
           />
           {text ? (
             <Pressable accessibilityRole="button" accessibilityLabel={t("clearSessionSearch")} hitSlop={8}
               onPress={() => { setText(""); setSearch(""); setExpanded(null); }}>
-              <Icon name="X" size={14} color={theme.colors.foregroundMuted} />
+              <Icon name="CircleX" size={14} color={k.c.muted} />
             </Pressable>
           ) : null}
         </View>
@@ -156,12 +157,12 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
         </View>
       ) : null}
       {report.sessionRefreshError ? (
-        <Text style={[muted, { color: kit(theme).tone("warning").fg }]}>{t("sessionRefreshFailedBanner", { error: report.sessionRefreshError })}</Text>
+        <Notice theme={theme} tone="warning" body={t("sessionRefreshFailedBanner", { error: report.sessionRefreshError })} />
       ) : null}
       {rows.length ? (
-        <View>
-          <UsageTableHeader theme={theme} label={t("sessionHeader")} columns={columns} trailing={14} />
-          {rows.map((session, index) => {
+        <View style={{ gap: 6 }}>
+          {!narrow ? <UsageTableHeader theme={theme} label={t("sessionHeader")} columns={columns} trailing={14} /> : null}
+          {rows.map((session) => {
             const key = JSON.stringify([session.agent, session.id]);
             const open = expanded === key;
             const name = agentLabel(session.agent, locale);
@@ -169,39 +170,48 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
             const lastActivity = Date.parse(session.lastActivity ?? "");
             const date = Number.isFinite(lastActivity) ? clock.format(lastActivity) : null;
             const model = session.models[0]?.model;
-            const caption = model && date ? `${model} · ${date}` : model ?? date;
+            const swatch = agentSwatch(theme, swatchOrder, session.agent);
+            const share = session.usage.totalTokens / peakTokens;
             return (
-              <View key={key} style={{ borderTopWidth: index > 0 ? 1 : 0, borderTopColor: kit(theme).c.lineSoft }}>
+              <View key={key} style={{ borderRadius: 12, borderWidth: 1, overflow: "hidden",
+                borderColor: open ? mix(swatch.color, k.c.raised, 0.45) : k.c.lineSoft, backgroundColor: k.c.raised }}>
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`${name} ${t("sessionHeader")} ${id}, ${t("tokensUnit", { value: formatTokens(session.usage.totalTokens) })}, ${formatUsageCost(session.usage)}`}
                   accessibilityState={{ expanded: open }}
                   aria-expanded={open}
                   onPress={() => setExpanded(open ? null : key)}
-                  style={({ hovered, pressed }: HoverState) => ({
-                    flexDirection: "row", alignItems: "center", gap: 10, minHeight: 46, paddingVertical: 8,
-                    marginHorizontal: -6, paddingHorizontal: 6, borderRadius: 6,
-                    backgroundColor: open || pressed ? kit(theme).c.press : hovered ? kit(theme).c.hover : undefined,
-                  })}
+                  style={({ hovered, pressed }: HoverState) => [{
+                    flexDirection: "row", alignItems: "center", gap: 12, minHeight: narrow ? 60 : 54, paddingVertical: 9, paddingHorizontal: 12,
+                    backgroundColor: pressed ? k.c.press : open ? k.c.overlay : hovered ? k.c.hover : undefined,
+                  }, motion()]}
                 >
-                  <SwatchDot swatch={agentSwatch(theme, swatchOrder, session.agent)} />
-                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                    <Text style={{ fontSize: FONT.body, color: theme.colors.foreground }}>
-                      {name}
-                      <Text style={{ color: theme.colors.foregroundMuted, fontVariant: ["tabular-nums"] }}>
-                        {`  ${id}`}
-                      </Text>
+                  <View style={{ width: 30, height: 30, borderRadius: 9, alignItems: "center", justifyContent: "center",
+                    backgroundColor: mix(swatch.color, k.c.raised, k.dark ? 0.22 : 0.14) }}>
+                    <Text style={{ color: swatch.color, fontSize: 13, fontWeight: "700" }}>{name.trim()[0]?.toUpperCase() ?? "·"}</Text>
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                    <View style={{ flexDirection: "row", alignItems: "baseline", gap: 7, minWidth: 0 }}>
+                      <Text numberOfLines={1} style={{ fontSize: FONT.body, fontWeight: "600", color: k.c.fg, flexShrink: 1 }}>{name}</Text>
+                      <Text numberOfLines={1} style={[mono(), { fontSize: 11, color: k.c.faint }]}>{id}</Text>
+                    </View>
+                    <Text numberOfLines={1} style={[tabular, { fontSize: FONT.caption, color: k.c.muted }]}>
+                      {[model, date].filter(Boolean).join("  ·  ")}
                     </Text>
-                    {caption ? <Text style={[muted, { fontSize: FONT.caption }]}>{caption}</Text> : null}
+                    <View style={{ height: 3, borderRadius: 2, backgroundColor: k.c.track, overflow: "hidden", maxWidth: 260 }}>
+                      <View style={{ height: 3, borderRadius: 2, width: `${Math.max(2, share * 100)}%`, backgroundColor: swatch.color }} />
+                    </View>
                   </View>
                   <UsageAmounts theme={theme} usage={session.usage} columns={columns} />
-                  <Icon name={open ? "ChevronUp" : "ChevronDown"} size={14} color={theme.colors.foregroundMuted} />
+                  <Icon name={open ? "ChevronUp" : "ChevronDown"} size={14} color={k.c.faint} />
                 </Pressable>
                 {open ? (
-                  <View style={{ gap: 10, marginVertical: 6, padding: 12, borderRadius: 6, backgroundColor: theme.colors.surface0 }}>
+                  <View style={{ gap: 14, padding: narrow ? 12 : 16, borderTopWidth: 1, borderTopColor: k.c.lineSoft, backgroundColor: k.c.well }}>
                     <SessionSpeed theme={theme} hostId={hostId} target={{ sessionId: session.id, provider: session.agent }} clock={clock} />
-                    <Text accessibilityRole="header" style={title}>{t("tokenBreakdown")}</Text>
-                    <Composition theme={theme} usage={session.usage} />
+                    <View style={{ gap: 8 }}>
+                      <Text accessibilityRole="header" style={[font.micro, { color: k.c.muted }]}>{t("tokenBreakdown")}</Text>
+                      <Composition theme={theme} usage={session.usage} />
+                    </View>
                     {session.models.length ? (
                       <View>
                         <UsageTableHeader theme={theme} label={t("modelHeader")} columns={columns} />
@@ -216,18 +226,22 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
         </View>
       ) : null}
       {query.isError && ready ? (
-        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-          <Text style={muted}>{t("loadSessionsFailed")}</Text>
-          <SessionControl theme={theme} label={t("tryAgain")} onPress={() => void query.refetch()} />
-        </View>
+        <Notice theme={theme} tone="danger" body={t("loadSessionsFailed")}
+          action={<SessionControl theme={theme} icon="RefreshCw" label={t("tryAgain")} onPress={() => void query.refetch()} />} />
       ) : !result || !result.complete ? (
-        report.sessionRefreshError || report.refreshError ? null : <Text style={muted}>{t("readingSessionHistory")}</Text>
+        report.sessionRefreshError || report.refreshError ? null : (
+          <View accessibilityLabel={t("readingSessionHistory")} style={{ gap: 6 }}>
+            {rows.length ? null : [0, 1, 2].map((i) => <Skeleton key={i} theme={theme} height={54} />)}
+            <Text style={[muted, { fontSize: FONT.caption }]}>{t("readingSessionHistory")}</Text>
+          </View>
+        )
       ) : !rows.length ? (
-        <Text style={muted}>{agent !== null || search || dateRange ? t("noMatchingSessions") : t("noSessionsYet")}</Text>
+        <EmptyState theme={theme} compact icon={agent !== null || search || dateRange ? "SearchX" : "MessagesSquare"}
+          title={agent !== null || search || dateRange ? t("noMatchingSessions") : t("noSessionsYet")} />
       ) : null}
       {total > SESSION_PAGE_SIZE ? (
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-          <Text accessibilityLiveRegion="polite" style={[muted, { flexGrow: 1 }]}>
+          <Text accessibilityLiveRegion="polite" style={[muted, tabular, { flexGrow: 1 }]}>
             {t("pageRange", { start: first + 1, end: first + rows.length, total })}
           </Text>
           {first > 0 ? (

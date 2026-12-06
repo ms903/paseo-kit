@@ -6,7 +6,7 @@ import { formatRate } from "./speed-format";
 import type { useSpeedMessages } from "./speed-messages";
 import { FONT } from "./summary";
 import type { useLiveSpeed } from "./turn-speed";
-import { kit } from "./ui-kit";
+import { Badge, font, kit, tabular } from "./ui-kit";
 
 type Copy = ReturnType<typeof useSpeedMessages>;
 export type ObservedTurn = NonNullable<ReturnType<typeof useLiveSpeed>>;
@@ -62,9 +62,9 @@ export function observedMeasurement(turn: ObservedTurn | undefined | null): {
 
 function Metric({ label, value, theme, style }: { label: string; value: string; theme: PluginTheme; style?: ViewStyle }) {
   return (
-    <View style={[{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }, style]}>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.body, flexShrink: 1 }}>{label}</Text>
-      <Text style={{ color: theme.colors.foreground, fontSize: FONT.body, fontVariant: ["tabular-nums"], flexShrink: 1 }}>{value}</Text>
+    <View style={[{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", flexWrap: "wrap", gap: 8, minHeight: 20 }, style]}>
+      <Text style={{ color: kit(theme).c.muted, fontSize: FONT.body, flexShrink: 1 }}>{label}</Text>
+      <Text style={{ color: kit(theme).c.fg, fontSize: FONT.body, fontWeight: "500", fontVariant: ["tabular-nums"], flexShrink: 1, textAlign: "right" }}>{value}</Text>
     </View>
   );
 }
@@ -106,10 +106,11 @@ export function LiveTurnDetails({ turn, theme, copy, dense = false }: {
   if (summary.steps > 0) add("steps", String(summary.steps));
 
   return (
-    <View testID="usage-live-turn-details" style={{ gap: 6, borderTopWidth: 1, borderTopColor: kit(theme).c.lineSoft, paddingTop: 8 }}>
-      {summary.partial ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.caption }}>{t("partial")}</Text> : null}
+    <View testID="usage-live-turn-details" style={{ gap: 8, padding: dense ? 10 : 12, borderRadius: 10, backgroundColor: kit(theme).c.well,
+      borderWidth: 1, borderColor: kit(theme).c.lineSoft }}>
+      {summary.partial ? <View style={{ alignSelf: "flex-start" }}><Badge theme={theme} size="xs" tone="warning" label={t("partial")} /></View> : null}
       {lines.length > 0 ? (
-        <View style={dense ? { flexDirection: "row", flexWrap: "wrap", columnGap: 16, rowGap: 4 } : { gap: 6 }}>
+        <View style={dense ? { flexDirection: "row", flexWrap: "wrap", columnGap: 16, rowGap: 4 } : { gap: 4 }}>
           {lines.map(({ key, value }) => (
             <Metric key={key} label={t(key)} value={value} theme={theme}
               style={dense ? { flexBasis: key === "model" ? "100%" : 164, minWidth: "46%", maxWidth: "100%", flexGrow: 1, flexShrink: 1, rowGap: 1 } : undefined} />
@@ -117,8 +118,8 @@ export function LiveTurnDetails({ turn, theme, copy, dense = false }: {
         </View>
       ) : null}
       {team?.members.length ? (
-        <View style={{ gap: 5, marginTop: 2 }}>
-          <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{t("team")}</Text>
+        <View style={{ gap: 5, marginTop: 2, paddingTop: 8, borderTopWidth: 1, borderTopColor: kit(theme).c.lineSoft }}>
+          <Text accessibilityRole="header" style={[font.micro, { color: kit(theme).c.muted }]}>{t("team")}</Text>
           {team.members.slice(0, MAX_CHILDREN).map((member) => {
             const activity = positive(member.liveTokPerSec) ? outputRate(member.liveTokPerSec, true, copy) : t(member.running ? "running" : "finished");
             const tokens = member.estTokens > 0 ? t("tokens", { value: `${member.approx ? "≈" : ""}${formatTokens(member.estTokens)}` }) : null;
@@ -129,7 +130,7 @@ export function LiveTurnDetails({ turn, theme, copy, dense = false }: {
             <Metric theme={theme} label={t("teamRate")} value={outputRate(team.liveTokPerSec, true, copy)} />
           ) : null}
           {team.members.length > MAX_CHILDREN ? (
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT.caption }}>
+            <Text style={[tabular, { color: kit(theme).c.faint, fontSize: FONT.caption }]}>
               {t("moreChildren", { value: String(team.members.length - MAX_CHILDREN) })}
             </Text>
           ) : null}

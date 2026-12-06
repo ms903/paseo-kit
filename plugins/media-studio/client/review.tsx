@@ -7,9 +7,9 @@ import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { formatTimecode, formatTimecodeShort, relativeTo } from "../shared/media";
 import { grabRpc, notesAddRpc, type MediaInfo } from "../shared/rpc";
 import { messages } from "./i18n";
-import { Chip, IconButton, NO_OUTLINE } from "./ui";
+import { Chip, IconButton, Kbd, NO_OUTLINE } from "./ui";
 import { isMac, isWeb } from "./web";
-import { kit } from "./ui-kit";
+import { kit, motion } from "./ui-kit";
 
 const PARENT_LABEL = "paseo.parent-agent-id";
 
@@ -102,6 +102,7 @@ export function ReviewBox({
   const [note, setNote] = useState("");
   const [attachFrame, setAttachFrame] = useState(target.info.hasVideo);
   const [sending, setSending] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [picking, setPicking] = useState(false);
   const sendingRef = useRef(false);
   const { colors } = theme;
@@ -177,16 +178,16 @@ export function ReviewBox({
   return (
     <View
 
-      style={{
+      style={[{
         borderWidth: 1,
-        borderColor: kit(theme).c.lineSoft,
+        borderColor: focused ? colors.accent : kit(theme).c.lineSoft,
         borderRadius: 12,
-        backgroundColor: kit(theme).c.well,
-        paddingHorizontal: 10,
-        paddingTop: 8,
+        backgroundColor: focused ? kit(theme).c.raised : kit(theme).c.well,
+        paddingHorizontal: 12,
+        paddingTop: 10,
         paddingBottom: 6,
-        gap: 4,
-      }}
+        gap: 6,
+      }, motion()]}
     >
       <TextInput
         value={note}
@@ -194,6 +195,8 @@ export function ReviewBox({
         placeholder={target.info.kind === "image" ? t("review.placeholderImage") : t("review.placeholder")}
         placeholderTextColor={kit(theme).c.faint}
         multiline
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
         {...({
           onKeyPress: (event: { nativeEvent: { key?: string; metaKey?: boolean; ctrlKey?: boolean }; preventDefault?: () => void }) => {
             const { key, metaKey, ctrlKey } = event.nativeEvent;
@@ -206,7 +209,7 @@ export function ReviewBox({
 
         style={[{ minHeight: compact ? 22 : 40, maxHeight: 160, color: colors.foreground, fontSize: 13, paddingVertical: 2 }, NO_OUTLINE]}
       />
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexWrap: "wrap" }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexWrap: "wrap", paddingTop: 6, borderTopWidth: 1, borderTopColor: kit(theme).c.lineSoft }}>
         {where ? <Chip theme={theme} icon={ranged ? "SquareSplitHorizontal" : "Clock"} label={where} mono /> : null}
         {target.info.hasVideo ? (
           <Chip
@@ -233,11 +236,14 @@ export function ReviewBox({
         ) : null}
         {stacked ? <View style={{ flex: 1 }} /> : null}
         {hint ? (
-          <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: 11, flexShrink: 1, marginRight: 6 }}>
+          <Text numberOfLines={2} style={{ color: kit(theme).tone("warning").fg, fontSize: 11, flexShrink: 1, marginRight: 6 }}>
             {hint}
           </Text>
         ) : isWeb && !compact ? (
-          <Text style={{ color: colors.foregroundMuted, fontSize: 11, marginRight: 6 }}>{t("review.sendHint", { key: isMac ? "⌘" : "Ctrl" })}</Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 3, marginRight: 6 }} accessibilityLabel={t("review.sendHint", { key: isMac ? "⌘" : "Ctrl" })}>
+            <Kbd theme={theme}>{isMac ? "⌘" : "Ctrl"}</Kbd>
+            <Kbd theme={theme}>↵</Kbd>
+          </View>
         ) : null}
         {sending ? (
           <View style={{ width: 30, height: 30, alignItems: "center", justifyContent: "center" }}>
