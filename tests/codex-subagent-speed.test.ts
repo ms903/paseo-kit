@@ -186,3 +186,116 @@ test("parser rev7 invalidates existing SQLite source signatures and restores spe
   const page = await index.query(requestFilters.parse({ range: "24h" })); assert.equal(page.total, 3);
   for (const row of page.rows) { assert.equal(row.status, "success"); assert.equal(row.speed, 100 / 1.8); }
 });
+
+test("F1 cumulative reasoning is differenced with output counters and resets with them", async t => {
+  for (const direct of [false, true]) {
+    const cumulative = (at: number, output: number, reasoning: number) => {
+      const total = { ...usage(output), reasoning_output_tokens: reasoning };
+      return direct ? e(at, "token_usage_record", { response_id: String(at), thread_token_usage: total }) :
+        ev(at, "token_count", { info: { total_token_usage: total } });
+    };
+    const { file } = await fixture(t, [meta, cumulative(0, 1000, 800),
+      ev(1000, "task_started"), model(5657, 4868, 5657), cumulative(5657, 1198, 935), ev(5657, "task_complete"),
+      ev(6000, "task_started"), model(10657, 9868, 10657), cumulative(10657, 1396, 935), ev(10657, "task_complete"),
+      ev(11000, "task_started"), model(15657, 14868, 15657), cumulative(15657, 198, 135), ev(15657, "task_complete"),
+    ]);
+    const rows = (await read(file)).rows.slice(1);
+    assert.deepEqual(rows.map(row => [row.output, row.ttftMs, row.decodeMs, row.durationMs]),
+      [[198, 3868, null, 4657], [198, 3868, 789, 4657], [198, 3868, null, 4657]]);
+    assert.deepEqual(requestSpeed(rows[0]), { speed: 198000 / 4657, speedBasis: "whole" });
+  }
+});
+
+test("F2 explicit timings infer total duration and obey silent reasoning and outlier guards", async t => {
+  for (const includeDuration of [false, true]) {
+    for (const outlier of [false, true]) {
+      const timings = { ttft_ms: 3868, streaming_ms: 789, ...(includeDuration ? { duration_ms: 4657 } : {}) };
+      const { file } = await fixture(t, [meta, ev(0, "task_started"), model(4657, 3868, 4657),
+        e(4657, "token_usage_record", { response_id: "explicit", usage: { ...usage(outlier ? 10000 : 198), reasoning_output_tokens: outlier ? 0 : 135 }, timings }),
+        ev(4660, "task_complete", { duration_ms: 4660 })]);
+      const row = (await read(file)).rows[0];
+      assert.deepEqual([row.ttftMs, row.decodeMs, row.durationMs], outlier ? [null, null, null] : [3868, null, 4657]);
+      assert.deepEqual(requestSpeed(row), outlier ? { speed: null, speedBasis: null } : { speed: 198000 / 4657, speedBasis: "whole" });
+    }
+  }
+});
+
+test("F3 a single response retains model duration when turn completion includes tool waits", async t => {
+  const tools = [e(1900, "response_item", { type: "function_call" }), e(1900, "response_item", { type: "custom_tool_call" }),
+    e(61900, "response_item", { type: "mcp_tool_call_output" }),
+    ev(61900, "item_completed", { item: { type: "CommandExecution" } }), ev(61900, "item_completed", { item: { type: "McpToolCall" } })];
+  for (const tool of tools) {
+    const beforeResponse = Date.parse(tool.timestamp) < base + 2000;
+    const { file } = await fixture(t, [meta, ev(0, "task_started"), model(1800, 300, 1800),
+      ...(beforeResponse ? [tool] : []), call(2000, "single"), ...(beforeResponse ? [] : [tool]),
+      ev(62000, "task_complete", { duration_ms: 62000, time_to_first_token_ms: 300 })]);
+    const row = (await read(file)).rows[0];
+    assert.deepEqual([row.durationMs, row.ttftMs, row.decodeMs], [2000, 300, 1700]);
+  }
+  const { file } = await fixture(t, [meta, ev(0, "task_started"), e(500, "response_item", { type: "function_call" }),
+    call(2000, "tool-only"), e(62000, "response_item", { type: "function_call_output" }),
+    ev(62000, "task_complete", { duration_ms: 62000, time_to_first_token_ms: 300 })]);
+  const row = (await read(file)).rows[0];
+  assert.deepEqual([row.durationMs, row.ttftMs, row.decodeMs], [2000, 300, 1700]);
+});
+
+test("F4 aborted direct responses and legacy residual counts never enter the successful turn set", async t => {
+  for (const direct of [false, true]) {
+    const { file } = await fixture(t, [meta, ev(0, "task_started"), ev(500, "turn_aborted"),
+      direct ? call(800, "late") : ev(800, "token_count", { info: { last_token_usage: usage() } }),
+      ev(1000, "task_complete", { duration_ms: 1000, time_to_first_token_ms: 200 })]);
+    const { rows } = await read(file);
+    assert.deepEqual(rows.map(row => row.status), ["error", "recorded"]);
+    assert.deepEqual([rows[1].durationMs, rows[1].ttftMs, rows[1].decodeMs], [null, null, null]);
+  }
+});
+
+test("F5 fresh context or user messages reset aborted and completed turn state without task_started", async t => {
+  const starts = [e(1000, "turn_context", { turn_id: "new" }), e(1000, "turn_context", {}),
+    e(1000, "response_item", { type: "message", role: "user" }), ev(1000, "item_completed", { item: { type: "UserMessage" } })];
+  for (const aborted of [false, true]) {
+    for (const start of starts) {
+      const { file } = await fixture(t, [meta, ev(0, "task_started", { turn_id: "old" }),
+        ev(500, aborted ? "turn_aborted" : "task_complete"), start, model(2800, 1300, 2800),
+        ev(3000, "token_count", { info: { last_token_usage: usage() } }), ev(3000, "task_complete")]);
+      const row = (await read(file)).rows.at(-1)!;
+      assert.deepEqual([row.status, row.durationMs, row.ttftMs, row.decodeMs], ["success", 2000, 300, 1700]);
+    }
+  }
+  const { file } = await fixture(t, [meta, e(0, "turn_context", { turn_id: "first" }), call(1000, "first"),
+    e(2000, "turn_context", { turn_id: "second" }), model(3800, 2300, 3800), call(4000, "second"), ev(4000, "task_complete")]);
+  assert.equal((await read(file)).rows[0].status, "success");
+  assert.equal((await read(file)).rows[1].durationMs, 2000);
+});
+
+test("F6 native and saved provider speeds win ties while rollout supersedes observed estimates", async t => {
+  const { dir } = await fixture(t, []), home = join(dir, "codex"), archive = join(home, "archived_sessions");
+  const previous = process.env.CODEX_HOME; process.env.CODEX_HOME = home;
+  t.after(() => { if (previous === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previous; });
+  await mkdir(archive, { recursive: true }); await writeFile(join(archive, `rollout-test-${id}.jsonl`), jsonl(multi()));
+  const agent = { id: "background", provider: "codex", status: "closed", persistence: { provider: "codex", sessionId: id } };
+  const native = { provider: "codex", turnId: "multi", seqEnd: 1, timestamp: new Date(base + 27200).toISOString(),
+    item: { type: "assistant_message" }, turnMetrics: [{ label: "Speed", value: "77 tok/s" }] };
+  const paseo = { agents: { ref: () => ({ refresh: async () => ({ agent }), timeline: { refetch: async () => ({ agent, entries: [native], epoch: "one", hasOlder: false }) } }),
+    list: async () => ({ entries: [], pageInfo: {} }) } } as unknown as Parameters<ReturnType<typeof createSessionSpeed>["read"]>[1];
+  const live = createSessionSpeed({ store: createUsageStore("UTC", join(dir, "native")) }); t.after(() => live.stop());
+  assert.equal((await live.read({ agentId: agent.id }, paseo)).turns[0].tokensPerSecond, 77);
+  await live.stop();
+  // The completion path must persist the native sample ahead of the same rollout sample.
+  const completedStore = createUsageStore("UTC", join(dir, "complete")), completed = createSessionSpeed({ store: completedStore });
+  t.after(() => completed.stop()); await completed.complete(paseo, agent.id, "multi");
+  assert.equal((await completed.read({ provider: "codex", sessionId: id }, paseo)).turns[0].tokensPerSecond, 77);
+  await completed.stop();
+  for (const source of ["provider", "observed"] as const) {
+    const store = createUsageStore("UTC", join(dir, source)), index = store.fileIndex("turn-speed", sessionSpeedSample.array());
+    await index.set(JSON.stringify(["codex", id]), "2", [
+      { turnId: "multi", measuredAt: native.timestamp, tokensPerSecond: 77, basis: "model-time", source, approximate: false },
+      { turnId: "saved-only", measuredAt: native.timestamp, tokensPerSecond: 44, basis: "decode", source, approximate: false },
+    ]); await index.flush();
+    const speed = createSessionSpeed({ store }); t.after(() => speed.stop());
+    const merged = await speed.read({ provider: "codex", sessionId: id }, paseo);
+    assert.equal(merged.turns.find(turn => turn.turnId === "multi")?.tokensPerSecond, source === "provider" ? 77 : 50);
+    assert.equal(merged.turns.find(turn => turn.turnId === "saved-only")?.tokensPerSecond, 44);
+    await speed.stop();
+  }
+});

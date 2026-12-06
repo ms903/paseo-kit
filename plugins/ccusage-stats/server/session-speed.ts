@@ -148,7 +148,7 @@ export function createSessionSpeed({ now = Date.now, store = createUsageStore("U
     const [target, result] = await Promise.all([resolved, measured]);
     if (target && currentGeneration === generation) {
       const rollout = target.provider === "codex" ? await readCodexRolloutSpeed(target.sessionId, result?.agent?.createdAt) : undefined;
-      const samples = mergeSamples(rollout?.turns ?? [], result?.samples ?? []);
+      const samples = mergeSamples(result?.samples ?? [], rollout?.turns ?? []);
       if (samples.length && currentGeneration === generation) await save(sessionKey(target.provider, target.sessionId), samples);
     }
   }
@@ -217,7 +217,7 @@ export function createSessionSpeed({ now = Date.now, store = createUsageStore("U
       if (currentGeneration !== generation) return;
       const rollout = expected.provider === "codex" ? await readCodexRolloutSpeed(expected.sessionId, snapshot?.createdAt) : undefined;
       const native = snapshot ? await readHistory(paseo.agents.ref(snapshot.id), expected) : { turns: [] };
-      native.turns = mergeSamples(rollout?.turns ?? [], native.turns);
+      native.turns = mergeSamples(native.turns, rollout?.turns ?? []);
       if (native.turns.length && currentGeneration === generation) await save(key, native.turns);
     }).catch(() => {}).finally(() => { enriching = false; });
   }
@@ -232,7 +232,7 @@ export function createSessionSpeed({ now = Date.now, store = createUsageStore("U
       if (!expected) return emptySpeed;
       const saved = await savedFor(expected);
       const rollout = expected.provider === "codex" ? await readCodexRolloutSpeed(expected.sessionId) : undefined;
-      const samples = mergeSamples(rollout?.turns ?? [], saved.turns);
+      const samples = mergeSamples(saved.turns, rollout?.turns ?? []);
       const turns = samples.slice(0, MAX_SAMPLES);
       if (currentGeneration !== generation) return emptySpeed;
       if (turns.length) {
@@ -251,7 +251,7 @@ export function createSessionSpeed({ now = Date.now, store = createUsageStore("U
     ]);
     if (currentGeneration !== generation) return emptySpeed;
     const rollout = target.provider === "codex" ? await readCodexRolloutSpeed(target.sessionId, snapshot?.createdAt) : undefined;
-    const samples = mergeSamples(rollout?.turns ?? [], native.turns, saved ?? []);
+    const samples = mergeSamples(native.turns, saved ?? [], rollout?.turns ?? []);
     const turns = samples.slice(0, MAX_SAMPLES);
     if ((native.turns.length || rollout?.turns.length) && JSON.stringify(turns) !== JSON.stringify(saved)) {
       void save(sessionKey(target.provider, target.sessionId), turns).catch(() => {});
