@@ -1,55 +1,523 @@
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
-import { useRpc, useTranslation, type PluginButtonContentProps, type PluginClientContext,
-  type PluginHostProps, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
-import type { z } from "zod";
-import { compactTool, tasks, toolCard, toolKind, type Step } from "../shared/tools";
+import {
+  useRpc,
+  useTranslation,
+  type PluginButtonContentProps,
+  type PluginClientContext,
+  type PluginHostProps,
+  type PluginTimelineItemProps,
+} from "@getpaseo/plugin/client";
+import { Icon, Markdown } from "@getpaseo/plugin/client/ui";
+import { compactTool, tasks, toolCard, toolKind, type Step, type SubagentToolMeta, type ToolCardData } from "../shared/tools";
+import type { SubagentStatus, SubagentSummary } from "../shared/subagents";
 import { messages } from "./messages";
-import { EmptyState, font, kit, Meter, Notice, Skeleton, tabular } from "./ui-kit";
+import {
+  hasSubagentModalHost,
+  openSubagentModal,
+  shortModelName,
+  SubagentInspectorModal,
+  subagentTone,
+  useSubagentsList,
+} from "./subagents";
+import {
+  Badge,
+  Button,
+  Dot,
+  EmptyState,
+  font,
+  kit,
+  Meter,
+  mono,
+  motion,
+  Notice,
+  radius,
+  Skeleton,
+  space,
+  tabular,
+  type PressState,
+} from "./ui-kit";
 import { routingNote, routingNoteKind } from "../shared/routing";
 
 type Theme = PluginHostProps["theme"];
 
 function StepList({ entries, theme }: { entries: Step[]; theme: Theme }) {
   const k = kit(theme);
-  const done = entries.filter(entry => entry.status === "done").length;
-  return <View style={{ gap: 8 }}>
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-      <Meter theme={theme} value={entries.length ? done / entries.length : 0} tone="success" height={4} style={{ flex: 1 }} />
-      <Text style={[font.caption, tabular, { color: k.c.muted }]}>{done}/{entries.length}</Text>
+  const done = entries.filter((entry) => entry.status === "done").length;
+  return (
+    <View style={{ gap: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Meter theme={theme} value={entries.length ? done / entries.length : 0} tone="success" height={4} style={{ flex: 1 }} />
+        <Text style={[font.caption, tabular, { color: k.c.muted }]}>{done}/{entries.length}</Text>
+      </View>
+      {entries.map((entry, index) => {
+        const active = entry.status === "in_progress";
+        const finished = entry.status === "done" || entry.status === "skipped";
+        return (
+          <View key={index} style={{ flexDirection: "row", alignItems: "flex-start", gap: 9, paddingVertical: 2 }}>
+            <View style={{ paddingTop: 1 }}>
+              <Icon
+                name={
+                  entry.status === "done"
+                    ? "CircleCheck"
+                    : entry.status === "skipped"
+                      ? "CircleMinus"
+                      : entry.status === "failed"
+                        ? "CircleX"
+                        : active
+                          ? "CircleDot"
+                          : "Circle"
+                }
+                size={15}
+                color={
+                  entry.status === "done"
+                    ? theme.colors.statusSuccess
+                    : entry.status === "failed"
+                      ? theme.colors.statusDanger
+                      : active
+                        ? k.c.accent
+                        : k.c.faint
+                }
+              />
+            </View>
+            <Text
+              style={[
+                font.body,
+                {
+                  flex: 1,
+                  color: finished ? k.c.muted : k.c.fg,
+                  fontWeight: active ? "600" : "400",
+                  textDecorationLine: entry.status === "done" ? "line-through" : "none",
+                },
+              ]}
+            >
+              {entry.title}
+            </Text>
+          </View>
+        );
+      })}
     </View>
-    {entries.map((entry, index) => {
-      const active = entry.status === "in_progress";
-      const finished = entry.status === "done" || entry.status === "skipped";
-      return <View key={index} style={{ flexDirection: "row", alignItems: "flex-start", gap: 9, paddingVertical: 2 }}>
-        <View style={{ paddingTop: 1 }}>
-          <Icon name={entry.status === "done" ? "CircleCheck" : entry.status === "skipped" ? "CircleMinus" : entry.status === "failed" ? "CircleX" : active ? "CircleDot" : "Circle"}
-            size={15} color={entry.status === "done" ? theme.colors.statusSuccess : entry.status === "failed" ? theme.colors.statusDanger : active ? k.c.accent : k.c.faint} />
-        </View>
-        <Text style={[font.body, { flex: 1, color: finished ? k.c.muted : k.c.fg, fontWeight: active ? "600" : "400",
-          textDecorationLine: entry.status === "done" ? "line-through" : "none" }]}>{entry.title}</Text>
-      </View>;
-    })}
-  </View>;
+  );
 }
 
-function ToolCard({ theme, item }: PluginTimelineItemProps<z.infer<typeof toolCard>>) {
+function fallbackSubagentStatus(toolStatus: ToolCardData["status"]): SubagentStatus {
+  if (toolStatus === "running") return "running";
+  if (toolStatus === "failed") return "failed";
+  if (toolStatus === "canceled") return "stopped";
+  return "running";
+}
+
+function statusKey(status: SubagentStatus) {
+  if (status === "running") return "subagentStatusRunning" as const;
+  if (status === "completed") return "subagentStatusCompleted" as const;
+  if (status === "failed") return "subagentStatusFailed" as const;
+  return "subagentStatusStopped" as const;
+}
+
+function SubagentSpawnCard({
+  theme,
+  host,
+  layout,
+  agentId,
+  data,
+  meta,
+}: PluginHostProps & {
+  agentId: string;
+  data: ToolCardData;
+  meta: SubagentToolMeta;
+}) {
+  const { t } = useTranslation(messages);
+  const k = kit(theme);
+  const [expanded, setExpanded] = useState(false);
+  const [localModalChild, setLocalModalChild] = useState<string | null | undefined>(undefined);
+
+  const listQuery = useSubagentsList(host.id, agentId, false);
+  const allItems = listQuery.data?.items ?? [];
+  const byId = new Map<string, SubagentSummary>(allItems.map((entry) => [entry.conversationId, entry]));
+
+  let matched = meta.childConversationIds.flatMap((id) => {
+    const item = byId.get(id);
+    return item ? [item] : [];
+  });
+  if (matched.length === 0 && meta.role) {
+    const byRole = allItems.filter((entry) => entry.role === meta.role);
+    if (byRole.length === 1) matched = byRole;
+  }
+
+  const primary = matched[0] ?? null;
+  const primaryId = primary?.conversationId ?? meta.childConversationIds[0] ?? null;
+  const multi = matched.length > 1;
+  const runningCount = matched.filter((entry) => entry.status === "running").length;
+  const completedCount = matched.filter((entry) => entry.status === "completed").length;
+  const failedCount = matched.filter((entry) => entry.status === "failed").length;
+
+  const effectiveStatus: SubagentStatus = multi
+    ? runningCount > 0
+      ? "running"
+      : failedCount > 0
+        ? "failed"
+        : completedCount === matched.length
+          ? "completed"
+          : "stopped"
+    : primary?.status ?? (data.status === "completed" && !primaryId ? "completed" : fallbackSubagentStatus(data.status));
+
+  const tone = subagentTone(effectiveStatus);
+  const roleTitle = primary && !multi
+    ? primary.role
+    : meta.role ?? primary?.role ?? meta.typeName ?? t(data.name === "swarm" ? "swarm" : "invoke_subagent");
+
+  const modelLabel = shortModelName(primary?.model ?? meta.model);
+  const typeLabel = meta.kind === "swarm" ? "swarm" : (primary?.typeName ?? meta.typeName);
+  const metaSubtitle = [modelLabel, typeLabel].filter(Boolean).join(" · ");
+
+  const badgeLabel = multi
+    ? runningCount > 0
+      ? `${t("subagentStatusRunning")} · ${runningCount}/${matched.length}`
+      : `${t(statusKey(effectiveStatus))} · ${matched.length}`
+    : primary && primary.stepCount > 0
+      ? `${t(statusKey(effectiveStatus))} · ${t("subagentSteps", { count: primary.stepCount })}`
+      : t(statusKey(effectiveStatus));
+
+  const canInspect = !!primaryId || allItems.length > 0;
+
+  function openTrace(targetId: string | null) {
+    if (hasSubagentModalHost(host.id, agentId)) {
+      openSubagentModal(host.id, agentId, targetId);
+    } else {
+      setLocalModalChild(targetId);
+    }
+  }
+
+  const briefPreview = meta.prompt ?? primary?.promptPreview ?? null;
+
+  return (
+    <View style={{ gap: 6 }}>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 6,
+          minHeight: 34,
+          paddingHorizontal: 8,
+          paddingVertical: 4,
+          borderRadius: radius.md,
+          borderWidth: 1,
+          borderColor: effectiveStatus === "running" ? k.tone("accent").line : k.c.lineSoft,
+          backgroundColor: effectiveStatus === "running" ? k.tone("accent").soft : k.c.raised,
+        }}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          onPress={() => setExpanded((prev) => !prev)}
+          style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 7, minHeight: 26 }}
+        >
+          <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={13} color={k.c.muted} />
+          <Icon
+            name={meta.kind === "swarm" ? "Network" : "Bot"}
+            size={14}
+            color={tone === "neutral" ? k.c.muted : k.tone(tone).fg}
+          />
+          <Text numberOfLines={1} style={[font.label, { color: k.c.fg, flexShrink: 1 }]}>
+            {roleTitle}
+            {multi ? ` ×${matched.length}` : ""}
+          </Text>
+          {metaSubtitle ? (
+            <Text numberOfLines={1} style={[font.caption, { color: k.c.muted, flexShrink: 2 }]}>
+              {metaSubtitle}
+            </Text>
+          ) : null}
+          <Badge theme={theme} size="xs" dot tone={tone} label={badgeLabel} />
+        </Pressable>
+
+        {canInspect ? (
+          <Button
+            theme={theme}
+            size="sm"
+            variant="ghost"
+            icon="PanelRightOpen"
+            label={t("subagentViewTrace")}
+            onPress={() => openTrace(primaryId)}
+          />
+        ) : null}
+      </View>
+
+      {expanded ? (
+        <View
+          style={{
+            padding: space.md,
+            borderRadius: radius.md,
+            borderWidth: 1,
+            borderColor: k.c.lineSoft,
+            backgroundColor: k.c.raised,
+            gap: space.sm,
+          }}
+        >
+          {briefPreview ? (
+            <View
+              style={{
+                padding: space.sm + 2,
+                borderRadius: radius.sm,
+                backgroundColor: k.c.well,
+                borderWidth: 1,
+                borderColor: k.c.lineSoft,
+                gap: 4,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                <Icon name="FileText" size={12} color={k.c.muted} />
+                <Text style={[font.caption, { fontWeight: "600", color: k.c.muted }]}>{t("subagentPrompt")}</Text>
+              </View>
+              <Text selectable numberOfLines={4} style={[font.small, { color: k.c.fg }]}>
+                {briefPreview}
+              </Text>
+            </View>
+          ) : null}
+
+          {multi ? (
+            <View style={{ gap: 6 }}>
+              {matched.map((worker) => {
+                const workerTone = subagentTone(worker.status);
+                return (
+                  <Pressable
+                    key={worker.conversationId}
+                    accessibilityRole="button"
+                    onPress={() => openTrace(worker.conversationId)}
+                    style={({ hovered, pressed }: PressState) => [
+                      {
+                        paddingHorizontal: 9,
+                        paddingVertical: 7,
+                        borderRadius: radius.sm,
+                        borderWidth: 1,
+                        borderColor: k.c.lineSoft,
+                        backgroundColor: pressed ? k.c.press : hovered ? k.c.hover : k.c.well,
+                        gap: 3,
+                      },
+                      motion(),
+                    ]}
+                  >
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                      <Dot theme={theme} tone={workerTone} size={6} ring={worker.status === "running"} />
+                      <Text numberOfLines={1} style={[font.small, { flex: 1, fontWeight: "600", color: k.c.fg }]}>
+                        {worker.role}
+                      </Text>
+                      <Badge
+                        theme={theme}
+                        size="xs"
+                        tone={workerTone}
+                        label={`${t(statusKey(worker.status))} · ${t("subagentSteps", { count: worker.stepCount })}`}
+                      />
+                    </View>
+                    {worker.latestActivity ? (
+                      <Text numberOfLines={2} style={[font.caption, { color: k.c.muted }]}>
+                        {worker.latestActivity}
+                      </Text>
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : primary ? (
+            primary.status === "completed" && primary.latestActivity ? (
+              <View
+                style={{
+                  padding: space.sm + 2,
+                  borderRadius: radius.sm,
+                  backgroundColor: k.c.bg,
+                  borderWidth: 1,
+                  borderColor: k.c.lineSoft,
+                }}
+              >
+                <Markdown>{primary.latestActivity}</Markdown>
+              </View>
+            ) : primary.latestActivity ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Icon name="Activity" size={13} color={k.c.accent} />
+                <Text selectable numberOfLines={2} style={[font.small, mono(), { flex: 1, color: k.c.muted }]}>
+                  {primary.latestActivity}
+                </Text>
+              </View>
+            ) : null
+          ) : data.detail ? (
+            <Text selectable numberOfLines={6} style={[font.caption, mono(), { color: k.c.muted }]}>
+              {data.detail}
+            </Text>
+          ) : null}
+
+          {canInspect ? (
+            <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
+              <Button
+                theme={theme}
+                size="sm"
+                icon="Maximize2"
+                label={t("subagentViewTrace")}
+                onPress={() => openTrace(primaryId)}
+              />
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      {localModalChild !== undefined ? (
+        <SubagentInspectorModal
+          open
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setLocalModalChild(undefined);
+          }}
+          theme={theme}
+          host={host}
+          layout={layout}
+          agentId={agentId}
+          initialChildId={localModalChild}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+function SubagentControlCard({
+  theme,
+  host,
+  layout,
+  agentId,
+  data,
+  meta,
+}: PluginHostProps & {
+  agentId: string;
+  data: ToolCardData;
+  meta: SubagentToolMeta;
+}) {
+  const { t } = useTranslation(messages);
+  const k = kit(theme);
+  const [expanded, setExpanded] = useState(false);
+  const [localModalChild, setLocalModalChild] = useState<string | null | undefined>(undefined);
+
+  const action = meta.action ?? "";
+  let title = t(data.name === "swarm" ? "swarm" : "manage_subagents");
+  if (data.name === "manage_subagents") {
+    if (action === "kill_all") title = t("subagentManageKillAll");
+    else if (action === "kill") title = t("subagentManageKill");
+    else if (action === "list") title = t("subagentManageList");
+  } else if (data.name === "swarm") {
+    title = [t("swarm"), action, meta.role].filter(Boolean).join(" · ");
+  }
+
+  const targetChildId = meta.childConversationIds[0] ?? null;
+
+  function openTrace(targetId: string | null) {
+    if (hasSubagentModalHost(host.id, agentId)) {
+      openSubagentModal(host.id, agentId, targetId);
+    } else {
+      setLocalModalChild(targetId);
+    }
+  }
+
+  return (
+    <View style={{ gap: 6 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 31 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          onPress={() => setExpanded((prev) => !prev)}
+          style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 7 }}
+        >
+          <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={13} color={k.c.muted} />
+          <Icon name={data.name === "swarm" ? "Network" : "Bot"} size={13} color={k.c.muted} />
+          <Text numberOfLines={1} style={[font.small, { color: k.c.muted, flexShrink: 1 }]}>
+            {title}
+          </Text>
+          {meta.tasks.length > 0 ? <Badge theme={theme} size="xs" label={String(meta.tasks.length)} /> : null}
+        </Pressable>
+        {targetChildId ? (
+          <Button
+            theme={theme}
+            size="sm"
+            variant="ghost"
+            icon="PanelRightOpen"
+            label={t("subagentViewTrace")}
+            onPress={() => openTrace(targetChildId)}
+          />
+        ) : null}
+      </View>
+      {expanded ? (
+        <Text selectable style={[font.caption, mono(), { color: k.c.muted }]}>
+          {data.detail || data.status}
+        </Text>
+      ) : null}
+      {localModalChild !== undefined ? (
+        <SubagentInspectorModal
+          open
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setLocalModalChild(undefined);
+          }}
+          theme={theme}
+          host={host}
+          layout={layout}
+          agentId={agentId}
+          initialChildId={localModalChild}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+function ToolCard({ theme, host, layout, agentId, item }: PluginTimelineItemProps<ToolCardData>) {
   const { t } = useTranslation(messages);
   const [expanded, setExpanded] = useState(false);
-  const { steps, name, detail } = item.data;
-  const label = steps ? t("taskCount", { done: steps.filter((step) => step.status === "done").length,
-    total: steps.length }) : t(name === "update_steps" ? "tasks" : name);
-  return <View style={{ gap: 6 }}>
-    <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded((value) => !value)}
-      style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 31 }}>
-      <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={13} color={theme.colors.foregroundMuted} />
-      <Text style={{ color: theme.colors.foregroundMuted }}>{label}</Text>
-    </Pressable>
-    {expanded && (steps ? <StepList entries={steps} theme={theme} /> :
-      <Text selectable style={{ color: theme.colors.foregroundMuted }}>{detail || item.data.status}</Text>)}
-  </View>;
+  const { steps, name, detail, subagent } = item.data;
+
+  if (subagent && (name === "invoke_subagent" || (name === "swarm" && subagent.action === "add"))) {
+    return (
+      <SubagentSpawnCard
+        theme={theme}
+        host={host}
+        layout={layout}
+        agentId={agentId}
+        data={item.data}
+        meta={subagent}
+      />
+    );
+  }
+
+  if (subagent && (name === "manage_subagents" || name === "swarm")) {
+    return (
+      <SubagentControlCard
+        theme={theme}
+        host={host}
+        layout={layout}
+        agentId={agentId}
+        data={item.data}
+        meta={subagent}
+      />
+    );
+  }
+
+  const label = steps
+    ? t("taskCount", { done: steps.filter((step) => step.status === "done").length, total: steps.length })
+    : t(name === "update_steps" ? "tasks" : name);
+
+  return (
+    <View style={{ gap: 6 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        onPress={() => setExpanded((value) => !value)}
+        style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 31 }}
+      >
+        <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={13} color={theme.colors.foregroundMuted} />
+        <Text style={{ color: theme.colors.foregroundMuted }}>{label}</Text>
+      </Pressable>
+      {expanded &&
+        (steps ? (
+          <StepList entries={steps} theme={theme} />
+        ) : (
+          <Text selectable style={{ color: theme.colors.foregroundMuted }}>
+            {detail || item.data.status}
+          </Text>
+        ))}
+    </View>
+  );
 }
 
 export function TaskPopover(props: PluginButtonContentProps & { report(done: number, total: number): void }) {
@@ -60,8 +528,12 @@ export function TaskPopover(props: PluginButtonContentProps & { report(done: num
 function TaskSnapshot({ theme, agentId, host, report }: PluginHostProps & { agentId: string; report(done: number, total: number): void }) {
   const { t } = useTranslation(messages);
   const read = useRpc(tasks);
-  const result = useQuery({ queryKey: ["kit-agy-tasks", host.id, agentId], queryFn: () => read({ agentId }),
-    staleTime: 1_000, refetchInterval: 4_000 });
+  const result = useQuery({
+    queryKey: ["kit-agy-tasks", host.id, agentId],
+    queryFn: () => read({ agentId }),
+    staleTime: 1_000,
+    refetchInterval: 4_000,
+  });
   const entries = result.data?.steps;
   useEffect(() => {
     if (entries) report(entries.filter(({ status }) => status === "done").length, entries.length);
@@ -75,23 +547,36 @@ function TaskSnapshot({ theme, agentId, host, report }: PluginHostProps & { agen
 
 export function contributeTools(client: PluginClientContext) {
   const stop = [
-    client.addTimelineTransformer({ id: "kit-agy-tools", query: { itemType: "tool_call" }, transform({ item }) {
-      const tool = compactTool(item);
-      if (tool) return { items: [{ type: "plugin", kind: toolKind, version: 1, data: tool }] };
-    } }),
+    client.addTimelineTransformer({
+      id: "kit-agy-tools",
+      query: { itemType: "tool_call" },
+      transform({ item }) {
+        const tool = compactTool(item);
+        if (tool) return { items: [{ type: "plugin", kind: toolKind, version: 1, data: tool }] };
+      },
+    }),
     client.addTimelineRenderer({ kind: toolKind, version: 1, schema: toolCard, Component: ToolCard }),
-    client.addTimelineRenderer({ kind: routingNoteKind, version: 1, schema: routingNote, Component: ({ theme, item }) => {
-      const { t } = useTranslation(messages);
-      const data = item.data;
-      const reasons = { quota: "routeQuota", auth: "routeAuth", transient: "routeTransient", "low-quota": "routeLow" } as const;
-      return <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 4 }}>
-        <Icon name="RefreshCw" size={13} color={theme.colors.accent} />
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, flex: 1 }}>
-          {data.action === "retry" ? t("retried", { attempt: data.attempt, account: data.from }) :
-            t("routed", { from: data.from, to: data.to })} · {t(reasons[data.reason])}
-        </Text>
-      </View>;
-    } }),
+    client.addTimelineRenderer({
+      kind: routingNoteKind,
+      version: 1,
+      schema: routingNote,
+      Component: ({ theme, item }) => {
+        const { t } = useTranslation(messages);
+        const data = item.data;
+        const reasons = { quota: "routeQuota", auth: "routeAuth", transient: "routeTransient", "low-quota": "routeLow" } as const;
+        return (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 4 }}>
+            <Icon name="RefreshCw" size={13} color={theme.colors.accent} />
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, flex: 1 }}>
+              {data.action === "retry"
+                ? t("retried", { attempt: data.attempt, account: data.from })
+                : t("routed", { from: data.from, to: data.to })}{" "}
+              · {t(reasons[data.reason])}
+            </Text>
+          </View>
+        );
+      },
+    }),
   ];
   return () => stop.forEach((off) => off());
 }

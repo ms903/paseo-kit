@@ -1,0 +1,1182 @@
+import { constants as fs } from "node:fs";
+import { lstat, open, opendir, realpath, type FileHandle } from "node:fs/promises";
+import path from "node:path";
+import type { RpcOutput } from "@getpaseo/plugin";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import { conversation } from "./attribution";
+import type { Profiles } from "./profiles";
+import {
+  cleanArg,
+  cleanString,
+  cleanStringList,
+  extractConversationIds,
+  extractSwarmWorkers,
+  listSubagents,
+  MAX_SUBAGENT_DEPTH,
+  MAX_SUBAGENT_ENTRIES,
+  MAX_SUBAGENTS,
+  readSubagent,
+  stripToolHeader,
+  subagentUuid,
+  type SubagentDetail,
+  type SubagentEntry,
+  type SubagentKind,
+  type SubagentStatus,
+  type SubagentSummary,
+} from "../shared/subagents";
+
+type Paseo = PluginHandlerContext["paseo"];
+
+const DIR_FLAGS = fs.O_RDONLY | fs.O_DIRECTORY | fs.O_NOFOLLOW;
+const FILE_FLAGS = fs.O_RDONLY | fs.O_NOFOLLOW | fs.O_NONBLOCK;
+
+const TAIL_BUDGET_BYTES = 512 * 1024;
+const HEAD_PROMPT_BYTES = 32 * 1024;
+const META_FILE_MAX_BYTES = 256 * 1024;
+const FRESH_ACTIVE_MS = 15 * 60 * 1000;
+
+export class UnsafeSubagentPathError extends Error {
+  constructor(message = "Symbolic or hard links are not allowed inside subagent directories.") {
+    super(message);
+    this.name = "UnsafeSubagentPathError";
+  }
+}
+
+function childPath(parent: FileHandle, name: string): string {
+  return `/proc/self/fd/${parent.fd}/${name}`;
+}
+
+function isMissingError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException)?.code ?? "";
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+function isSymlinkError(error: unknown): boolean {
+  return ((error as NodeJS.ErrnoException)?.code ?? "") === "ELOOP";
+}
+
+async function inDirectory<T>(
+  target: string,
+  segments: readonly string[],
+  use: (dir: FileHandle) => Promise<T>,
+): Promise<T> {
+  let dir: FileHandle;
+  try {
+    dir = await open(target, DIR_FLAGS);
+  } catch (error) {
+    if (isSymlinkError(error)) {
+      throw new UnsafeSubagentPathError("Symbolic links are not allowed inside subagent directories.");
+    }
+    if (((error as NodeJS.ErrnoException)?.code ?? "") === "ENOTDIR") {
+      const info = await lstat(target).catch(() => null);
+      if (info?.isSymbolicLink()) {
+        throw new UnsafeSubagentPathError("Symbolic links are not allowed inside subagent directories.");
+      }
+    }
+    throw error;
+  }
+  try {
+    const [child, ...remaining] = segments;
+    return child ? await inDirectory(childPath(dir, child), remaining, use) : await use(dir);
+  } finally {
+    await dir.close();
+  }
+}
+
+async function resolveBrainRoot(brain: string): Promise<string | null> {
+  try {
+    const resolved = await realpath(brain);
+    const info = await lstat(resolved);
+    return info.isDirectory() ? resolved : null;
+  } catch (error) {
+    if (isMissingError(error) || isSymlinkError(error)) return null;
+    throw error;
+  }
+}
+
+function brainSegments(resolvedBrain: string, conversationId: string, rest: readonly string[]): string[] {
+  return [...path.resolve(resolvedBrain).split("/").filter(Boolean), subagentUuid.parse(conversationId), ...rest];
+}
+
+interface TranscriptSlice {
+  exists: boolean;
+  mtimeMs: number | null;
+  birthtimeMs: number | null;
+  truncated: boolean;
+  lines: string[];
+  headFirstLine: string | null;
+}
+
+async function readTranscriptFile(
+  resolvedBrain: string,
+  conversationId: string,
+  includeHeadWhenTruncated: boolean,
+): Promise<TranscriptSlice> {
+  const segments = brainSegments(resolvedBrain, conversationId, [".system_generated", "logs"]);
+  try {
+    return await inDirectory("/", segments, async (dir) => {
+      let file: FileHandle;
+      try {
+        file = await open(childPath(dir, "transcript.jsonl"), FILE_FLAGS);
+      } catch (error) {
+        if (isSymlinkError(error)) {
+          throw new UnsafeSubagentPathError("Symbolic links are not allowed for subagent transcripts.");
+        }
+        throw error;
+      }
+      try {
+        const stat = await file.stat();
+        if (!stat.isFile() || stat.nlink !== 1) {
+          throw new UnsafeSubagentPathError("Subagent transcript must be a single-linked regular file.");
+        }
+        const truncated = stat.size > TAIL_BUDGET_BYTES;
+        const count = Math.min(stat.size, TAIL_BUDGET_BYTES);
+        const offset = stat.size - count;
+        const buffer = Buffer.alloc(count);
+        let readBytes = 0;
+        while (readBytes < count) {
+          const { bytesRead } = await file.read(buffer, readBytes, count - readBytes, offset + readBytes);
+          if (!bytesRead) break;
+          readBytes += bytesRead;
+        }
+        const rawLines = buffer.toString("utf8", 0, readBytes).split(/\r?\n/);
+        if (truncated) rawLines.shift();
+        const lines = rawLines.filter((line) => line.trim().length > 0);
+
+        let headFirstLine: string | null = null;
+        if (truncated && includeHeadWhenTruncated) {
+          const headCount = Math.min(stat.size, HEAD_PROMPT_BYTES);
+          const headBuf = Buffer.alloc(headCount);
+          let headRead = 0;
+          while (headRead < headCount) {
+            const { bytesRead } = await file.read(headBuf, headRead, headCount - headRead, headRead);
+            if (!bytesRead) break;
+            headRead += bytesRead;
+          }
+          const headText = headBuf.toString("utf8", 0, headRead);
+          const newline = headText.indexOf("\n");
+          const candidate = (newline >= 0 ? headText.slice(0, newline) : headText).trim();
+          if (candidate.startsWith("{") && candidate.endsWith("}")) {
+            headFirstLine = candidate;
+          }
+        }
+
+        return {
+          exists: true,
+          mtimeMs: stat.mtimeMs,
+          birthtimeMs: stat.birthtimeMs || stat.mtimeMs,
+          truncated,
+          lines,
+          headFirstLine,
+        };
+      } finally {
+        await file.close();
+      }
+    });
+  } catch (error) {
+    if (error instanceof UnsafeSubagentPathError) throw error;
+    if (isMissingError(error)) {
+      return {
+        exists: false,
+        mtimeMs: null,
+        birthtimeMs: null,
+        truncated: false,
+        lines: [],
+        headFirstLine: null,
+      };
+    }
+    throw error;
+  }
+}
+
+async function readRegularJsonFile(dir: FileHandle, name: string): Promise<unknown | null> {
+  let file: FileHandle;
+  try {
+    file = await open(childPath(dir, name), FILE_FLAGS);
+  } catch (error) {
+    if (isSymlinkError(error)) {
+      throw new UnsafeSubagentPathError("Symbolic links are not allowed inside subagent metadata.");
+    }
+    if (isMissingError(error)) return null;
+    throw error;
+  }
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > META_FILE_MAX_BYTES) return null;
+    const buffer = Buffer.alloc(stat.size);
+    let readBytes = 0;
+    while (readBytes < stat.size) {
+      const { bytesRead } = await file.read(buffer, readBytes, stat.size - readBytes, readBytes);
+      if (!bytesRead) break;
+      readBytes += bytesRead;
+    }
+    return JSON.parse(buffer.toString("utf8", 0, readBytes));
+  } catch {
+    return null;
+  } finally {
+    await file.close();
+  }
+}
+
+function isStoppedMetaState(value: string | null | undefined): boolean {
+  if (!value) return false;
+  return /\b(?:STOPPED|KILLED|TERMINATED|CANCELED|CANCELLED|DEAD)\b/i.test(value);
+}
+
+interface SpawnSeed {
+  conversationId: string;
+  parentConversationId: string;
+  depth: number;
+  kind: SubagentKind;
+  role: string | null;
+  typeName: string | null;
+  model: string | null;
+  prompt: string | null;
+  createdAt: string | null;
+  spawnStepIndex: number | null;
+  killedOrStopped: boolean;
+  parentLogMtimeMs: number | null;
+}
+
+const subagentFileSchema = z.object({
+  conversationId: subagentUuid.nullish(),
+  state: z.string().nullish(),
+  killed: z.boolean().nullish(),
+  spawnStepIndex: z.number().nullish(),
+  subagentDescriptor: z.object({
+    typeName: z.unknown().optional(),
+    role: z.unknown().optional(),
+    model: z.unknown().optional(),
+  }).nullish(),
+});
+
+async function readSubagentJsonDir(resolvedBrain: string, parentId: string) {
+  const results = new Map<string, {
+    role: string | null;
+    typeName: string | null;
+    model: string | null;
+    spawnStepIndex: number | null;
+    stopped: boolean;
+  }>();
+  const segments = brainSegments(resolvedBrain, parentId, [".system_generated", "subagents"]);
+  try {
+    await inDirectory("/", segments, async (dir) => {
+      const entries = await opendir(`/proc/self/fd/${dir.fd}`);
+      let budget = 96;
+      try {
+        while (budget-- > 0) {
+          const entry = await entries.read();
+          if (!entry) break;
+          if (!entry.isFile() || !entry.name.endsWith(".json") || entry.name.startsWith(".")) continue;
+          const raw = await readRegularJsonFile(dir, entry.name).catch((err) => {
+            if (err instanceof UnsafeSubagentPathError) return null;
+            throw err;
+          });
+          const parsed = subagentFileSchema.safeParse(raw).data;
+          if (!parsed) continue;
+          const baseUuid = subagentUuid.safeParse(entry.name.slice(0, -5)).data;
+          const childId = parsed.conversationId ?? baseUuid;
+          if (!childId) continue;
+          // CRITICAL: SUBAGENT_STATE_ALIVE does NOT mean running; only explicit STOPPED/KILLED/TERMINATED/CANCELED means stopped.
+          const stopped = parsed.killed === true || isStoppedMetaState(parsed.state);
+          results.set(childId, {
+            role: cleanString(parsed.subagentDescriptor?.role),
+            typeName: cleanString(parsed.subagentDescriptor?.typeName),
+            model: cleanString(parsed.subagentDescriptor?.model),
+            spawnStepIndex: typeof parsed.spawnStepIndex === "number" && Number.isFinite(parsed.spawnStepIndex)
+              ? Math.trunc(parsed.spawnStepIndex)
+              : null,
+            stopped,
+          });
+        }
+      } finally {
+        await entries.close();
+      }
+    });
+  } catch (error) {
+    if (!(error instanceof UnsafeSubagentPathError) && !isMissingError(error)) throw error;
+  }
+  return results;
+}
+
+async function readSwarmMembersFile(resolvedBrain: string, parentId: string) {
+  const results = new Map<string, {
+    name: string | null;
+    brief: string | null;
+    model: string | null;
+    stopped: boolean;
+  }>();
+  const segments = brainSegments(resolvedBrain, parentId, [".system_generated", "swarm"]);
+  try {
+    await inDirectory("/", segments, async (dir) => {
+      const raw = await readRegularJsonFile(dir, "members.json").catch((err) => {
+        if (err instanceof UnsafeSubagentPathError) return null;
+        throw err;
+      });
+      if (!raw || typeof raw !== "object") return;
+      const workers = extractSwarmWorkers(JSON.stringify(raw), "members");
+      for (const worker of workers) {
+        results.set(worker.conversationId, {
+          name: worker.name,
+          brief: worker.brief,
+          model: worker.model,
+          stopped: worker.killed || isStoppedMetaState(worker.state),
+        });
+      }
+    });
+  } catch (error) {
+    if (!(error instanceof UnsafeSubagentPathError) && !isMissingError(error)) throw error;
+  }
+  return results;
+}
+
+function normalizeTimestamp(value: unknown): string | null {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed ? trimmed.slice(0, 80) : null;
+  }
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    const ms = value < 10_000_000_000 ? value * 1000 : value;
+    return new Date(ms).toISOString();
+  }
+  return null;
+}
+
+function normalizeModel(primary: string | null | undefined, ...fallbacks: Array<string | null | undefined>): string | null {
+  for (const candidate of [primary, ...fallbacks]) {
+    const cleaned = candidate?.trim();
+    if (cleaned && cleaned.toLowerCase() !== "inherit") {
+      return cleaned.slice(0, 160);
+    }
+  }
+  for (const candidate of [primary, ...fallbacks]) {
+    const cleaned = candidate?.trim();
+    if (cleaned) return cleaned.slice(0, 160);
+  }
+  return null;
+}
+
+function sliceUtf8(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text, "utf8") <= maxBytes && text.length <= maxBytes) return text;
+  const buf = Buffer.from(text, "utf8");
+  let end = Math.min(buf.length, maxBytes);
+  while (end > 0 && (buf[end] & 0b1100_0000) === 0b1000_0000) {
+    end--;
+  }
+  const sliced = buf.subarray(0, end).toString("utf8");
+  return sliced.length <= maxBytes ? sliced : sliced.slice(0, maxBytes);
+}
+
+function sliceChars(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+}
+
+function oneLine(text: string | null | undefined, maxChars: number): string | null {
+  if (!text) return null;
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  if (!collapsed) return null;
+  return sliceChars(collapsed, maxChars);
+}
+
+function extractRowText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === "string") return part;
+        if (part && typeof part === "object") {
+          const rec = part as Record<string, unknown>;
+          if (typeof rec.text === "string") return rec.text;
+          if (typeof rec.content === "string") return rec.content;
+        }
+        return "";
+      })
+      .filter(Boolean)
+      .join("\n");
+  }
+  return "";
+}
+
+export function cleanMessageText(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const userReq = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(trimmed);
+  if (userReq) {
+    return userReq[1].replace(/<paseo-message\b[^>]*\/>/gi, "").trim();
+  }
+  const sysBlock = /^<SYSTEM_MESSAGE>\s*([\s\S]*?)\s*<\/SYSTEM_MESSAGE>$/i.exec(trimmed);
+  const body = sysBlock ? sysBlock[1].trim() : trimmed;
+  const msgEnvelope = /^\[Message\]\s+[^\r\n]*?\bcontent=([\s\S]*)$/.exec(body);
+  if (msgEnvelope) {
+    return msgEnvelope[1].replace(/<paseo-message\b[^>]*\/>/gi, "").trim();
+  }
+  return body.replace(/<paseo-message\b[^>]*\/>/gi, "").trim();
+}
+
+export function summarizeToolCall(name: string, rawArgs: Record<string, unknown>): string | null {
+  if (name === "run_command") {
+    const summary = cleanString(rawArgs.toolSummary);
+    const cmd = cleanString(rawArgs.CommandLine ?? rawArgs.command);
+    if (summary && cmd) return oneLine(`${summary} — ${cmd}`, 320);
+    return oneLine(summary ?? cmd, 320);
+  }
+  if (name === "read_file" || name === "write_file" || name === "edit_file") {
+    const filePath = cleanString(rawArgs.Path ?? rawArgs.path ?? rawArgs.file_path ?? rawArgs.TargetFile);
+    if (!filePath) return null;
+    if (name === "read_file") {
+      const start = cleanArg(rawArgs.StartLine);
+      const end = cleanArg(rawArgs.EndLine);
+      if (typeof start === "number") {
+        return oneLine(`${filePath} (L${start}${typeof end === "number" ? `-${end}` : ""})`, 320);
+      }
+    }
+    return oneLine(filePath, 320);
+  }
+  if (name === "invoke_subagent") {
+    const role = cleanString(rawArgs.Role ?? rawArgs.role);
+    const typeName = cleanString(rawArgs.TypeName ?? rawArgs.typeName);
+    return oneLine([role, typeName].filter(Boolean).join(" · "), 320);
+  }
+  if (name === "swarm") {
+    const action = cleanString(rawArgs.action ?? rawArgs.Action);
+    const worker = cleanString(rawArgs.name ?? rawArgs.Name ?? rawArgs.title);
+    return oneLine([action, worker].filter(Boolean).join(" · "), 320);
+  }
+  if (name === "manage_subagents") {
+    const action = cleanString(rawArgs.Action ?? rawArgs.action);
+    const ids = cleanStringList(rawArgs.ConversationIds ?? rawArgs.conversationIds);
+    return oneLine([action, ids.length ? `${ids.length} target(s)` : null].filter(Boolean).join(" · "), 320);
+  }
+  if (name === "update_steps") {
+    const unpacked = cleanArg(rawArgs.steps);
+    if (Array.isArray(unpacked)) {
+      const done = unpacked.filter((s) => s && typeof s === "object" && (s as Record<string, unknown>).status === "done").length;
+      return `Steps · ${done}/${unpacked.length}`;
+    }
+  }
+  for (const key of [
+    "toolSummary",
+    "Path",
+    "path",
+    "CommandLine",
+    "command",
+    "Query",
+    "query",
+    "Pattern",
+    "pattern",
+    "Url",
+    "url",
+    "Recipient",
+    "Role",
+    "name",
+    "Action",
+    "action",
+    "Prompt",
+  ]) {
+    if (Object.hasOwn(rawArgs, key)) {
+      const val = cleanString(rawArgs[key]);
+      if (val) return oneLine(val, 320);
+    }
+  }
+  const pairs: string[] = [];
+  for (const [key, rawVal] of Object.entries(rawArgs)) {
+    const val = cleanArg(rawVal);
+    if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+      const str = String(val).trim();
+      if (str) pairs.push(`${key}: ${str}`);
+    }
+    if (pairs.length >= 2) break;
+  }
+  return pairs.length ? oneLine(pairs.join(" · "), 320) : null;
+}
+
+async function discoverDirectChildren(
+  resolvedBrain: string,
+  parentId: string,
+  depth: number,
+): Promise<SpawnSeed[]> {
+  const [transcript, subagentFiles, swarmMembers] = await Promise.all([
+    readTranscriptFile(resolvedBrain, parentId, false).catch((err) => {
+      if (err instanceof UnsafeSubagentPathError) {
+        return { exists: false, mtimeMs: null, birthtimeMs: null, truncated: false, lines: [], headFirstLine: null };
+      }
+      throw err;
+    }),
+    readSubagentJsonDir(resolvedBrain, parentId),
+    readSwarmMembersFile(resolvedBrain, parentId),
+  ]);
+
+  const seeds = new Map<string, SpawnSeed>();
+  const order: string[] = [];
+  const swarmNameToIds = new Map<string, Set<string>>();
+
+  function upsertSeed(id: string, patch: Partial<SpawnSeed> & { kind?: SubagentKind }) {
+    const existing = seeds.get(id);
+    if (!existing) {
+      const created: SpawnSeed = {
+        conversationId: id,
+        parentConversationId: parentId,
+        depth,
+        kind: patch.kind ?? "subagent",
+        role: patch.role ?? null,
+        typeName: patch.typeName ?? null,
+        model: patch.model ?? null,
+        prompt: patch.prompt ?? null,
+        createdAt: patch.createdAt ?? null,
+        spawnStepIndex: patch.spawnStepIndex ?? null,
+        killedOrStopped: patch.killedOrStopped ?? false,
+        parentLogMtimeMs: transcript.mtimeMs,
+      };
+      seeds.set(id, created);
+      order.push(id);
+      return created;
+    }
+    if (patch.kind === "swarm") existing.kind = "swarm";
+    if (!existing.role && patch.role) existing.role = patch.role;
+    if (!existing.typeName && patch.typeName) existing.typeName = patch.typeName;
+    existing.model = normalizeModel(existing.model, patch.model);
+    if (!existing.prompt && patch.prompt) existing.prompt = patch.prompt;
+    if (!existing.createdAt && patch.createdAt) existing.createdAt = patch.createdAt;
+    if (existing.spawnStepIndex === null && patch.spawnStepIndex !== undefined) {
+      existing.spawnStepIndex = patch.spawnStepIndex;
+    }
+    if (patch.killedOrStopped) existing.killedOrStopped = true;
+    return existing;
+  }
+
+  function rememberSwarmName(name: string | null, id: string) {
+    if (!name) return;
+    const key = name.toLowerCase();
+    let bucket = swarmNameToIds.get(key);
+    if (!bucket) {
+      bucket = new Set();
+      swarmNameToIds.set(key, bucket);
+    }
+    bucket.add(id);
+  }
+
+  interface PendingParentCall {
+    name: string;
+    args: Record<string, unknown>;
+    createdAt: string | null;
+    stepIndex: number | null;
+  }
+
+  let pendingCalls: PendingParentCall[] = [];
+  const explicitKilledIds = new Set<string>();
+  const explicitKilledSwarmNames = new Set<string>();
+  let lastKillAllStepIndex: number | null = null;
+
+  function applyKillCall(call: PendingParentCall, genericContent: string | null) {
+    if (call.name === "manage_subagents") {
+      const action = cleanString(call.args.Action ?? call.args.action)?.toLowerCase();
+      if (action === "kill_all") {
+        if (call.stepIndex !== null) {
+          lastKillAllStepIndex = Math.max(lastKillAllStepIndex ?? -1, call.stepIndex);
+        }
+        for (const seed of seeds.values()) {
+          if (seed.kind === "subagent") seed.killedOrStopped = true;
+        }
+      } else if (action === "kill") {
+        const targets = cleanStringList(call.args.ConversationIds ?? call.args.conversationIds);
+        for (const rawId of [...targets, ...extractConversationIds(genericContent)]) {
+          const id = subagentUuid.safeParse(rawId).data;
+          if (id) {
+            explicitKilledIds.add(id);
+            if (seeds.has(id)) seeds.get(id)!.killedOrStopped = true;
+          }
+        }
+      }
+    } else if (call.name === "swarm") {
+      const action = cleanString(call.args.action ?? call.args.Action)?.toLowerCase();
+      if (action === "kill") {
+        const targetName = cleanString(call.args.name ?? call.args.Name);
+        if (targetName) {
+          explicitKilledSwarmNames.add(targetName.toLowerCase());
+          for (const id of swarmNameToIds.get(targetName.toLowerCase()) ?? []) {
+            if (seeds.has(id)) seeds.get(id)!.killedOrStopped = true;
+          }
+        }
+        for (const id of extractConversationIds(genericContent)) {
+          explicitKilledIds.add(id);
+          if (seeds.has(id)) seeds.get(id)!.killedOrStopped = true;
+        }
+      }
+    }
+  }
+
+  for (const line of transcript.lines) {
+    let record: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      record = parsed as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+
+    if (record.type === "PLANNER_RESPONSE") {
+      const createdAt = normalizeTimestamp(record.created_at);
+      const stepIndex = typeof record.step_index === "number" && Number.isFinite(record.step_index)
+        ? Math.trunc(record.step_index)
+        : null;
+      const calls = Array.isArray(record.tool_calls) ? record.tool_calls.slice(0, 64) : [];
+      pendingCalls = calls.map((rawCall) => {
+        const obj = rawCall && typeof rawCall === "object" && !Array.isArray(rawCall)
+          ? (rawCall as Record<string, unknown>)
+          : {};
+        const args = obj.args && typeof obj.args === "object" && !Array.isArray(obj.args)
+          ? (obj.args as Record<string, unknown>)
+          : {};
+        return {
+          name: typeof obj.name === "string" ? obj.name : "",
+          args,
+          createdAt,
+          stepIndex,
+        };
+      });
+      continue;
+    }
+
+    if (record.type !== "GENERIC") continue;
+    const call = pendingCalls.shift();
+    if (!call) continue;
+    const content = extractRowText(record.content);
+
+    if (call.name === "invoke_subagent") {
+      const explicitMatch = /Created the following subagent:[\s\S]*?"conversationId"\s*:\s*"([\da-f-]{36})"/i.exec(content);
+      const fallbackId = extractConversationIds(content)[0];
+      const childId = subagentUuid.safeParse(explicitMatch?.[1] ?? fallbackId).data;
+      if (!childId || childId === parentId) continue;
+      upsertSeed(childId, {
+        kind: "subagent",
+        role: cleanString(call.args.Role ?? call.args.role),
+        typeName: cleanString(call.args.TypeName ?? call.args.typeName),
+        model: cleanString(call.args.Model ?? call.args.model),
+        prompt: cleanString(call.args.Prompt ?? call.args.prompt),
+        createdAt: call.createdAt,
+        spawnStepIndex: call.stepIndex,
+      });
+    } else if (call.name === "swarm") {
+      const action = cleanString(call.args.action ?? call.args.Action)?.toLowerCase();
+      if (action === "add") {
+        const workers = extractSwarmWorkers(content, "add");
+        const baseName = cleanString(call.args.name ?? call.args.Name);
+        const callBrief = cleanString(call.args.brief ?? call.args.Brief);
+        const callModel = cleanString(call.args.model ?? call.args.Model);
+        const tasks = cleanStringList(call.args.tasks ?? call.args.Tasks);
+        workers.forEach((worker, idx) => {
+          if (worker.conversationId === parentId) return;
+          const workerName = worker.name ?? (baseName ? (workers.length > 1 ? `${baseName}-${idx + 1}` : baseName) : null);
+          const taskSlice = tasks[idx];
+          const combinedBrief = worker.brief ?? (callBrief && taskSlice ? `${callBrief}\n\nTask: ${taskSlice}` : callBrief ?? taskSlice ?? null);
+          upsertSeed(worker.conversationId, {
+            kind: "swarm",
+            role: workerName,
+            typeName: "swarm",
+            model: normalizeModel(worker.model, callModel),
+            prompt: combinedBrief,
+            createdAt: call.createdAt,
+            spawnStepIndex: call.stepIndex,
+            killedOrStopped: worker.killed || isStoppedMetaState(worker.state),
+          });
+          rememberSwarmName(workerName, worker.conversationId);
+          if (baseName) rememberSwarmName(baseName, worker.conversationId);
+        });
+      } else if (action === "kill") {
+        applyKillCall(call, content);
+      }
+    } else if (call.name === "manage_subagents") {
+      applyKillCall(call, content);
+    }
+  }
+
+  // Merge subagents/<childId>.json descriptors (sorted by spawnStepIndex for any items scrolled off tail)
+  const extraSubagentEntries = [...subagentFiles.entries()].sort(
+    (a, b) => (a[1].spawnStepIndex ?? Number.MAX_SAFE_INTEGER) - (b[1].spawnStepIndex ?? Number.MAX_SAFE_INTEGER),
+  );
+  for (const [childId, meta] of extraSubagentEntries) {
+    if (childId === parentId) continue;
+    upsertSeed(childId, {
+      kind: "subagent",
+      role: meta.role,
+      typeName: meta.typeName,
+      model: meta.model,
+      spawnStepIndex: meta.spawnStepIndex,
+      killedOrStopped: meta.stopped,
+    });
+  }
+
+  // Merge swarm/members.json descriptors
+  for (const [childId, member] of swarmMembers.entries()) {
+    if (childId === parentId) continue;
+    upsertSeed(childId, {
+      kind: "swarm",
+      role: member.name,
+      typeName: "swarm",
+      model: member.model,
+      prompt: member.brief,
+      killedOrStopped: member.stopped,
+    });
+    rememberSwarmName(member.name, childId);
+  }
+
+  for (const seed of seeds.values()) {
+    if (explicitKilledIds.has(seed.conversationId)) {
+      seed.killedOrStopped = true;
+    }
+    if (
+      seed.kind === "subagent" &&
+      lastKillAllStepIndex !== null &&
+      seed.spawnStepIndex !== null &&
+      seed.spawnStepIndex < lastKillAllStepIndex
+    ) {
+      seed.killedOrStopped = true;
+    }
+    if (seed.kind === "swarm" && seed.role && explicitKilledSwarmNames.has(seed.role.toLowerCase())) {
+      seed.killedOrStopped = true;
+    }
+  }
+
+  return order.map((id) => seeds.get(id)!);
+}
+
+interface ParsedChild {
+  summary: SubagentSummary;
+  prompt: string | null;
+  finalReply: string | null;
+  truncated: boolean;
+  entries: SubagentEntry[];
+}
+
+const INPUT_ROW_TYPES = new Set([
+  "SYSTEM_MESSAGE",
+  "USER_REQUEST",
+  "USER_MESSAGE",
+  "HUMAN_MESSAGE",
+  "USER",
+]);
+
+function parseChildTranscript(seed: SpawnSeed, slice: TranscriptSlice, includeEntries: boolean, nowMs: number): ParsedChild {
+  let firstPrompt: string | null = null;
+  let userRequestPrompt: string | null = null;
+  if (slice.headFirstLine) {
+    try {
+      const headObj = JSON.parse(slice.headFirstLine) as Record<string, unknown>;
+      if (typeof headObj?.type === "string" && INPUT_ROW_TYPES.has(headObj.type)) {
+        const rawText = extractRowText(headObj.content);
+        const cleaned = cleanMessageText(rawText);
+        if (cleaned) {
+          firstPrompt = cleaned;
+          if (/<USER_REQUEST>/i.test(rawText)) userRequestPrompt = cleaned;
+        }
+      }
+    } catch {
+      // Ignore malformed head line.
+    }
+  }
+
+  let childModel: string | null = null;
+  let stepCount = 0;
+  let toolCallCount = 0;
+  let outputTokens = 0;
+  let firstCreatedAt: string | null = null;
+  let lastCreatedAt: string | null = null;
+  let parsedRows = 0;
+
+  let lastRecordKind: "input" | "planner" | "generic" | "error" | "canceled" | null = null;
+  let lastRecordStatus: string | null = null;
+  let lastPlannerStatus: string | null = null;
+  let lastPlannerToolCount = 0;
+  let genericsSinceLastPlanner = 0;
+  let hasInputAfterLastPlanner = false;
+
+  let closingReply: string | null = null;
+  let latestReplySnippet: string | null = null;
+  let latestThinkingSnippet: string | null = null;
+  let latestToolSnippet: string | null = null;
+  let latestErrorSnippet: string | null = null;
+
+  const allEntries: SubagentEntry[] = [];
+  let pendingTools: Array<Extract<SubagentEntry, { kind: "tool_call" }>> = [];
+
+  for (const line of slice.lines) {
+    let row: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      row = parsed as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+
+    const rowType = typeof row.type === "string" ? row.type.trim().toUpperCase() : "";
+    if (!rowType) continue;
+    parsedRows++;
+
+    const createdAt = normalizeTimestamp(row.created_at);
+    if (createdAt) {
+      if (!firstCreatedAt) firstCreatedAt = createdAt;
+      lastCreatedAt = createdAt;
+    }
+    const stepIndex = typeof row.step_index === "number" && Number.isFinite(row.step_index)
+      ? Math.trunc(row.step_index)
+      : null;
+    const rowStatus = typeof row.status === "string" ? row.status.trim().toUpperCase() : null;
+    lastRecordStatus = rowStatus;
+
+    if (INPUT_ROW_TYPES.has(rowType)) {
+      const rawText = extractRowText(row.content);
+      const cleaned = cleanMessageText(rawText);
+      if (cleaned) {
+        if (!firstPrompt) firstPrompt = cleaned;
+        if (!userRequestPrompt && (rowType === "USER_REQUEST" || /<USER_REQUEST>/i.test(rawText))) {
+          userRequestPrompt = cleaned;
+        }
+        if (includeEntries) {
+          allEntries.push({
+            kind: "message",
+            stepIndex,
+            createdAt,
+            text: sliceUtf8(cleaned, 16_384),
+          });
+        }
+      }
+      lastRecordKind = "input";
+      if (stepCount > 0) hasInputAfterLastPlanner = true;
+      continue;
+    }
+
+    if (rowType === "ERROR") {
+      lastRecordKind = "error";
+      const errText = stripToolHeader(extractRowText(row.content ?? row.error ?? row.message));
+      if (errText) latestErrorSnippet = oneLine(errText, 240);
+      continue;
+    }
+
+    if (rowType === "CANCELED" || rowType === "CANCELLED" || rowType === "INTERRUPTED") {
+      lastRecordKind = "canceled";
+      continue;
+    }
+
+    if (rowType === "PLANNER_RESPONSE") {
+      stepCount++;
+      lastRecordKind = "planner";
+      lastPlannerStatus = rowStatus;
+      hasInputAfterLastPlanner = false;
+      genericsSinceLastPlanner = 0;
+
+      const rowModel = cleanString(row.model);
+      if (rowModel) childModel = rowModel;
+
+      const rowOutTokens = typeof row.output_tokens === "number" && Number.isFinite(row.output_tokens) && row.output_tokens > 0
+        ? Math.trunc(row.output_tokens)
+        : 0;
+      outputTokens += rowOutTokens;
+
+      const thinking = typeof row.thinking === "string" ? row.thinking.trim() : "";
+      if (thinking) {
+        latestThinkingSnippet = oneLine(thinking, 220);
+        if (includeEntries) {
+          allEntries.push({
+            kind: "thinking",
+            stepIndex,
+            createdAt,
+            text: sliceUtf8(thinking, 16_384),
+          });
+        }
+      }
+
+      const calls = Array.isArray(row.tool_calls) ? row.tool_calls : [];
+      lastPlannerToolCount = calls.length;
+      toolCallCount += calls.length;
+
+      const content = extractRowText(row.content).trim();
+      if (content) {
+        latestReplySnippet = oneLine(content, 240);
+        if (calls.length === 0 && (rowStatus === "DONE" || rowStatus === "COMPLETED" || rowStatus === null)) {
+          closingReply = content;
+        }
+        if (includeEntries) {
+          allEntries.push({
+            kind: "reply",
+            stepIndex,
+            createdAt,
+            text: sliceUtf8(content, 16_384),
+          });
+        }
+      }
+
+      if (rowStatus === "FAILED" || rowStatus === "ERROR") {
+        const errMsg = extractRowText(row.error ?? row.content).trim();
+        if (errMsg) latestErrorSnippet = oneLine(errMsg, 240);
+      }
+
+      pendingTools = [];
+      for (const rawCall of calls) {
+        const callObj = rawCall && typeof rawCall === "object" && !Array.isArray(rawCall)
+          ? (rawCall as Record<string, unknown>)
+          : {};
+        const name = (cleanString(callObj.name) ?? "tool").slice(0, 160);
+        const args = callObj.args && typeof callObj.args === "object" && !Array.isArray(callObj.args)
+          ? (callObj.args as Record<string, unknown>)
+          : {};
+        const summary = summarizeToolCall(name, args);
+        latestToolSnippet = oneLine(summary ? `${name}: ${summary}` : name, 240);
+
+        const toolEntry: Extract<SubagentEntry, { kind: "tool_call" }> = {
+          kind: "tool_call",
+          stepIndex,
+          createdAt,
+          name,
+          summary: summary ? sliceChars(summary, 400) : null,
+          output: null,
+          status: rowStatus === "FAILED" || rowStatus === "ERROR" ? "failed" : "running",
+        };
+        pendingTools.push(toolEntry);
+        if (includeEntries) allEntries.push(toolEntry);
+      }
+      continue;
+    }
+
+    if (rowType === "GENERIC") {
+      lastRecordKind = "generic";
+      genericsSinceLastPlanner++;
+      const paired = pendingTools.shift();
+      const cleanedOut = stripToolHeader(extractRowText(row.content));
+      if (paired) {
+        paired.output = cleanedOut ? sliceChars(cleanedOut, 1_200) : null;
+        const failed =
+          rowStatus === "FAILED" ||
+          rowStatus === "ERROR" ||
+          row.is_error === true ||
+          /^Command exited with code (?!0\b)\d+/m.test(cleanedOut);
+        paired.status = failed ? "failed" : "completed";
+      }
+      continue;
+    }
+  }
+
+  // Exact Real Status Determination Algorithm
+  let status: SubagentStatus;
+  const terminalCanceled =
+    lastRecordKind === "canceled" ||
+    lastRecordStatus === "CANCELED" ||
+    lastRecordStatus === "CANCELLED" ||
+    lastRecordStatus === "INTERRUPTED" ||
+    (lastRecordKind === "planner" && (
+      lastPlannerStatus === "CANCELED" ||
+      lastPlannerStatus === "CANCELLED" ||
+      lastPlannerStatus === "INTERRUPTED"
+    ));
+
+  const terminalFailed =
+    lastRecordKind === "error" ||
+    lastRecordStatus === "ERROR" ||
+    lastRecordStatus === "FAILED" ||
+    (lastRecordKind === "planner" && (lastPlannerStatus === "ERROR" || lastPlannerStatus === "FAILED"));
+
+  if (seed.killedOrStopped || terminalCanceled) {
+    status = "stopped";
+  } else if (terminalFailed) {
+    status = "failed";
+  } else if (!slice.exists || parsedRows === 0) {
+    const parentFresh = seed.parentLogMtimeMs !== null && nowMs - seed.parentLogMtimeMs <= FRESH_ACTIVE_MS;
+    status = parentFresh ? "running" : "stopped";
+  } else if (
+    stepCount > 0 &&
+    !hasInputAfterLastPlanner &&
+    (lastPlannerStatus === "DONE" || lastPlannerStatus === "COMPLETED") &&
+    lastPlannerToolCount === 0
+  ) {
+    status = "completed";
+  } else {
+    // Unfinished step: RUNNING / IN_PROGRESS, pending tool_calls (fewer than N GENERICs or all N GENERICs awaiting closing PLANNER_RESPONSE), or new input message awaiting planner
+    const childFresh = slice.mtimeMs !== null && nowMs - slice.mtimeMs <= FRESH_ACTIVE_MS;
+    status = childFresh ? "running" : "stopped";
+  }
+
+  // Update any still-unpaired tool call entries if the subagent is no longer running
+  if (status !== "running") {
+    for (const pending of pendingTools) {
+      if (pending.status === "running") {
+        pending.status = status === "failed" ? "failed" : "stopped";
+      }
+    }
+  }
+
+  const effectivePrompt = userRequestPrompt ?? firstPrompt ?? seed.prompt;
+  const promptPreview = oneLine(effectivePrompt, 200);
+  const finalReply = closingReply ? sliceUtf8(closingReply, 32_768) : null;
+
+  let latestActivity: string | null = null;
+  if (status === "completed") {
+    latestActivity = oneLine(closingReply, 240) ?? latestReplySnippet ?? latestToolSnippet ?? latestThinkingSnippet;
+  } else if (status === "running") {
+    latestActivity = latestToolSnippet ?? latestThinkingSnippet ?? latestReplySnippet ?? promptPreview;
+  } else if (status === "failed") {
+    latestActivity = latestErrorSnippet ?? latestToolSnippet ?? latestReplySnippet ?? latestThinkingSnippet;
+  } else {
+    latestActivity = latestReplySnippet ?? latestToolSnippet ?? latestThinkingSnippet ?? promptPreview;
+  }
+
+  const role = (
+    seed.role ||
+    seed.typeName ||
+    (seed.kind === "swarm" ? "swarm-worker" : "subagent")
+  ).slice(0, 200);
+
+  const createdAt = firstCreatedAt ?? seed.createdAt ?? (slice.birthtimeMs ? new Date(slice.birthtimeMs).toISOString() : null);
+  const updatedAt = lastCreatedAt ?? (slice.mtimeMs ? new Date(slice.mtimeMs).toISOString() : createdAt);
+
+  let truncated = slice.truncated;
+  let entries = allEntries;
+  if (includeEntries && allEntries.length > MAX_SUBAGENT_ENTRIES) {
+    truncated = true;
+    entries = allEntries[0]?.kind === "message"
+      ? [allEntries[0], ...allEntries.slice(-(MAX_SUBAGENT_ENTRIES - 1))]
+      : allEntries.slice(-MAX_SUBAGENT_ENTRIES);
+  }
+
+  const summary: SubagentSummary = {
+    conversationId: seed.conversationId,
+    parentConversationId: seed.parentConversationId,
+    depth: seed.depth,
+    kind: seed.kind,
+    role,
+    typeName: seed.typeName ? seed.typeName.slice(0, 120) : null,
+    model: normalizeModel(childModel, seed.model),
+    status,
+    stepCount,
+    toolCallCount,
+    outputTokens,
+    createdAt,
+    updatedAt,
+    promptPreview,
+    latestActivity,
+  };
+
+  return {
+    summary,
+    prompt: effectivePrompt ? sliceUtf8(effectivePrompt, 16_384) : null,
+    finalReply,
+    truncated,
+    entries,
+  };
+}
+
+export async function scanSubagentTree(
+  brain: string,
+  rootConversationId: string,
+  nowMs = Date.now(),
+): Promise<{ ordered: SpawnSeed[]; byId: Map<string, SpawnSeed>; resolvedBrain: string | null }> {
+  const resolvedBrain = await resolveBrainRoot(brain);
+  const ordered: SpawnSeed[] = [];
+  const byId = new Map<string, SpawnSeed>();
+  if (!resolvedBrain) return { ordered, byId, resolvedBrain: null };
+
+  const visited = new Set<string>([rootConversationId]);
+
+  async function walk(parentId: string, depth: number) {
+    if (depth > MAX_SUBAGENT_DEPTH || ordered.length >= MAX_SUBAGENTS) return;
+    const direct = await discoverDirectChildren(resolvedBrain!, parentId, depth);
+    const newlyAdded: SpawnSeed[] = [];
+    for (const seed of direct) {
+      if (visited.has(seed.conversationId) || ordered.length >= MAX_SUBAGENTS) continue;
+      visited.add(seed.conversationId);
+      ordered.push(seed);
+      byId.set(seed.conversationId, seed);
+      newlyAdded.push(seed);
+    }
+    if (depth < MAX_SUBAGENT_DEPTH && ordered.length < MAX_SUBAGENTS) {
+      for (const child of newlyAdded) {
+        if (ordered.length >= MAX_SUBAGENTS) break;
+        await walk(child.conversationId, depth + 1);
+      }
+    }
+  }
+
+  await walk(rootConversationId, 1);
+  return { ordered, byId, resolvedBrain };
+}
+
+async function managedSessionConversation(paseo: Paseo, profiles: Profiles, agentId: string) {
+  const snapshot = (await paseo.agents.ref(agentId).refresh())?.agent;
+  if (!snapshot || snapshot.internal || !await profiles.manages(snapshot.provider)) {
+    throw new Error("This Antigravity session is unavailable.");
+  }
+  return conversation(snapshot.persistence) ?? null;
+}
+
+export function registerSubagents(server: PluginServerContext, brain: string, profiles: Profiles) {
+  server.handle(listSubagents, async ({ agentId }, { paseo }): Promise<RpcOutput<typeof listSubagents>> => {
+    if (process.platform !== "linux") {
+      return { status: "unsupported", rootConversationId: null, items: [] };
+    }
+    const rootConversationId = await managedSessionConversation(paseo, profiles, agentId);
+    if (!rootConversationId) {
+      return { status: "waiting", rootConversationId: null, items: [] };
+    }
+
+    const nowMs = Date.now();
+    const { ordered, resolvedBrain } = await scanSubagentTree(brain, rootConversationId, nowMs);
+    if (!resolvedBrain || ordered.length === 0) {
+      return { status: "ready", rootConversationId, items: [] };
+    }
+
+    const items = await Promise.all(ordered.map(async (seed) => {
+      try {
+        const slice = await readTranscriptFile(resolvedBrain, seed.conversationId, false);
+        return parseChildTranscript(seed, slice, false, nowMs).summary;
+      } catch (error) {
+        if (error instanceof UnsafeSubagentPathError) {
+          return parseChildTranscript(
+            { ...seed, killedOrStopped: true },
+            { exists: false, mtimeMs: null, birthtimeMs: null, truncated: false, lines: [], headFirstLine: null },
+            false,
+            nowMs,
+          ).summary;
+        }
+        throw error;
+      }
+    }));
+
+    if (await managedSessionConversation(paseo, profiles, agentId) !== rootConversationId) {
+      return { status: "waiting", rootConversationId: null, items: [] };
+    }
+    return { status: "ready", rootConversationId, items };
+  });
+
+  server.handle(readSubagent, async ({ agentId, childConversationId }, { paseo }): Promise<SubagentDetail> => {
+    if (process.platform !== "linux") {
+      throw new Error("Subagent inspection requires a Linux daemon.");
+    }
+    const rootConversationId = await managedSessionConversation(paseo, profiles, agentId);
+    if (!rootConversationId) {
+      throw new Error("This Antigravity session has not started a conversation yet.");
+    }
+
+    const nowMs = Date.now();
+    const { byId, resolvedBrain } = await scanSubagentTree(brain, rootConversationId, nowMs);
+    const seed = byId.get(childConversationId);
+    if (!seed || !resolvedBrain) {
+      throw new Error("Subagent is outside the current conversation.");
+    }
+
+    // Strict O_NOFOLLOW verification on the target child conversation directory and transcript:
+    // UnsafeSubagentPathError intentionally propagates to reject symlink/hardlink attacks.
+    await inDirectory("/", brainSegments(resolvedBrain, childConversationId, []), async () => undefined).catch((error) => {
+      if (error instanceof UnsafeSubagentPathError) throw error;
+      if (!isMissingError(error)) throw error;
+    });
+    const slice = await readTranscriptFile(resolvedBrain, childConversationId, true);
+    const parsed = parseChildTranscript(seed, slice, true, nowMs);
+
+    if (await managedSessionConversation(paseo, profiles, agentId) !== rootConversationId) {
+      throw new Error("Subagent is outside the current conversation.");
+    }
+    return parsed;
+  });
+}

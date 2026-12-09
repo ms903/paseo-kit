@@ -1,8 +1,8 @@
 {
   "name": "antigravity-accounts",
   "private": true,
-  "version": "0.9.1",
-  "description": "Antigravity accounts, quotas, session tools and artifacts for Ubuntu daemons.",
+  "version": "0.10.0",
+  "description": "Antigravity accounts, quotas, session tools, subagents and artifacts for Ubuntu daemons.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
