@@ -1,6 +1,7 @@
 import { contributeArtifacts } from "./client/artifacts/module";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { AccountPopover, AccountsScreen, AccountsSettingsScreen, DraftAccount, QuotaShortcut } from "./client/accounts";
+import { SubagentPillIcon, SubagentPopover } from "./client/subagents";
 import { contributeTools, TaskPopover } from "./client/tools";
 import { messages } from "./client/messages";
 import { ACCOUNT, accountId, INITIAL_ROUTE, isAgy, list, refreshQuotas, sessionAccount, sessionSwitch } from "./shared/accounts";
@@ -23,13 +24,40 @@ export default function contribute(client: PluginClientContext) {
       return;
     }
     if (pills.has(agent.id)) return;
+    let prevTaskDone = -1;
+    let prevTaskTotal = -1;
     const taskPill = client.addComposerPill({
       id: "agy-tasks", agentId: agent.id, workspaceId: agent.workspaceId,
       button: { title: messages.message("tasks"), icon: "ListChecks",
         behavior: { kind: "popover", Content: (props) => <TaskPopover {...props} report={reportTasks} /> } },
     });
     function reportTasks(done: number, total: number) {
+      if (done === prevTaskDone && total === prevTaskTotal) return;
+      prevTaskDone = done;
+      prevTaskTotal = total;
       taskPill.update({ label: total ? messages.message("taskCount", { done, total }) : messages.message("tasks") });
+    }
+    let prevSubRunning = -1;
+    let prevSubTotal = -1;
+    const subagentPill = client.addComposerPill({
+      id: "agy-subagents", agentId: agent.id, workspaceId: agent.workspaceId,
+      button: {
+        title: messages.message("subagents"),
+        icon: (props) => <SubagentPillIcon {...props} report={reportSubagents} />,
+        behavior: { kind: "popover", Content: (props) => <SubagentPopover {...props} report={reportSubagents} /> },
+      },
+    });
+    function reportSubagents(running: number, total: number) {
+      if (running === prevSubRunning && total === prevSubTotal) return;
+      prevSubRunning = running;
+      prevSubTotal = total;
+      subagentPill.update({
+        label: total === 0
+          ? messages.message("subagents")
+          : running > 0
+            ? messages.message("subagentsRunning", { running, total })
+            : messages.message("subagentsTotal", { total }),
+      });
     }
     pills.set(agent.id, [client.addComposerPill({
       id: "agy-account",
@@ -39,7 +67,7 @@ export default function contribute(client: PluginClientContext) {
         title: messages.message("title"), icon: "UserRound", label: messages.message("choose"),
         behavior: { kind: "popover", Content: AccountPopover },
       },
-    }), taskPill]);
+    }), taskPill, subagentPill]);
   }
 
   let unsubscribeAgents: (() => void) | undefined;

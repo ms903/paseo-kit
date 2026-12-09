@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { registerArtifactModule } from "./server/artifacts/module";
+import { registerSubagents } from "./server/subagents";
 import { LoginSessions } from "./server/login";
 import type { PluginServerContext, PluginHandlerContext } from "@getpaseo/plugin/server";
 import { ACCOUNT, accountId, assigned, cancelLogin, CREATED_MODEL, display, edit, finishLogin, INITIAL_ROUTE, isAgy, LEGACY_RUNTIME, list, login,
@@ -19,8 +20,10 @@ type Paseo = PluginHandlerContext["paseo"];
 
 export default function contribute(server: PluginServerContext) {
   const { data, gemini } = paths();
-  registerArtifactModule(server, join(gemini, "antigravity-cli", "brain"));
+  const brain = join(gemini, "antigravity-cli", "brain");
+  registerArtifactModule(server, brain);
   const profiles = new Profiles(data, gemini);
+  registerSubagents(server, brain, profiles);
   const store = new AccountStore(profiles);
   const logins = new LoginSessions(profiles);
   const signingOut = new Set<string>();
