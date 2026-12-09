@@ -32,7 +32,7 @@ const DIR_FLAGS = fs.O_RDONLY | fs.O_DIRECTORY | fs.O_NOFOLLOW;
 const FILE_FLAGS = fs.O_RDONLY | fs.O_NOFOLLOW | fs.O_NONBLOCK;
 
 const TAIL_BUDGET_BYTES = 512 * 1024;
-const HEAD_PROMPT_BYTES = 32 * 1024;
+const HEAD_CHUNK_BYTES = 64 * 1024;
 const META_FILE_MAX_BYTES = 256 * 1024;
 const FRESH_ACTIVE_MS = 15 * 60 * 1000;
 
@@ -146,17 +146,29 @@ async function readTranscriptFile(
 
         let headFirstLine: string | null = null;
         if (truncated && includeHeadWhenTruncated) {
-          const headCount = Math.min(stat.size, HEAD_PROMPT_BYTES);
-          const headBuf = Buffer.alloc(headCount);
-          let headRead = 0;
-          while (headRead < headCount) {
-            const { bytesRead } = await file.read(headBuf, headRead, headCount - headRead, headRead);
-            if (!bytesRead) break;
-            headRead += bytesRead;
+          const maxHeadBytes = Math.min(stat.size, TAIL_BUDGET_BYTES);
+          const headChunks: Buffer[] = [];
+          let headOffset = 0;
+          while (headOffset < maxHeadBytes) {
+            const want = Math.min(HEAD_CHUNK_BYTES, maxHeadBytes - headOffset);
+            const chunk = Buffer.alloc(want);
+            let chunkRead = 0;
+            while (chunkRead < want) {
+              const { bytesRead } = await file.read(chunk, chunkRead, want - chunkRead, headOffset + chunkRead);
+              if (!bytesRead) break;
+              chunkRead += bytesRead;
+            }
+            if (!chunkRead) break;
+            const view = chunk.subarray(0, chunkRead);
+            const newline = view.indexOf(0x0a);
+            if (newline >= 0) {
+              headChunks.push(view.subarray(0, newline));
+              break;
+            }
+            headChunks.push(view);
+            headOffset += chunkRead;
           }
-          const headText = headBuf.toString("utf8", 0, headRead);
-          const newline = headText.indexOf("\n");
-          const candidate = (newline >= 0 ? headText.slice(0, newline) : headText).trim();
+          const candidate = Buffer.concat(headChunks).toString("utf8").trim();
           if (candidate.startsWith("{") && candidate.endsWith("}")) {
             headFirstLine = candidate;
           }
@@ -221,7 +233,7 @@ async function readRegularJsonFile(dir: FileHandle, name: string): Promise<unkno
 
 function isStoppedMetaState(value: string | null | undefined): boolean {
   if (!value) return false;
-  return /\b(?:STOPPED|KILLED|TERMINATED|CANCELED|CANCELLED|DEAD)\b/i.test(value);
+  return /(?:^|[^a-z0-9])(?:STOPPED|KILLED|TERMINATED|CANCELED|CANCELLED|DEAD)(?:$|[^a-z0-9])/i.test(value);
 }
 
 interface SpawnSeed {
@@ -765,12 +777,13 @@ function parseChildTranscript(seed: SpawnSeed, slice: TranscriptSlice, includeEn
   if (slice.headFirstLine) {
     try {
       const headObj = JSON.parse(slice.headFirstLine) as Record<string, unknown>;
-      if (typeof headObj?.type === "string" && INPUT_ROW_TYPES.has(headObj.type)) {
+      const headType = typeof headObj?.type === "string" ? headObj.type.trim().toUpperCase() : "";
+      if (INPUT_ROW_TYPES.has(headType)) {
         const rawText = extractRowText(headObj.content);
         const cleaned = cleanMessageText(rawText);
         if (cleaned) {
           firstPrompt = cleaned;
-          if (/<USER_REQUEST>/i.test(rawText)) userRequestPrompt = cleaned;
+          if (headType === "USER_REQUEST" || /<USER_REQUEST>/i.test(rawText)) userRequestPrompt = cleaned;
         }
       }
     } catch {
@@ -799,13 +812,20 @@ function parseChildTranscript(seed: SpawnSeed, slice: TranscriptSlice, includeEn
   let latestToolSnippet: string | null = null;
   let latestErrorSnippet: string | null = null;
 
-  const allEntries: SubagentEntry[] = [];
-  let pendingTools: Array<Extract<SubagentEntry, { kind: "tool_call" }>> = [];
+  interface ParsedTranscriptRow {
+    row: Record<string, unknown>;
+    rowType: string;
+    stepIndex: number | null;
+    sortStep: number;
+    lineOrder: number;
+  }
 
-  for (const line of slice.lines) {
+  const parsedRecords: ParsedTranscriptRow[] = [];
+  let inheritedStep = -1;
+  for (let lineOrder = 0; lineOrder < slice.lines.length; lineOrder++) {
     let row: Record<string, unknown>;
     try {
-      const parsed: unknown = JSON.parse(line);
+      const parsed: unknown = JSON.parse(slice.lines[lineOrder]!);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
       row = parsed as Record<string, unknown>;
     } catch {
@@ -814,6 +834,20 @@ function parseChildTranscript(seed: SpawnSeed, slice: TranscriptSlice, includeEn
 
     const rowType = typeof row.type === "string" ? row.type.trim().toUpperCase() : "";
     if (!rowType) continue;
+    const stepIndex = typeof row.step_index === "number" && Number.isFinite(row.step_index)
+      ? Math.trunc(row.step_index)
+      : null;
+    const sortStep = stepIndex !== null ? stepIndex : inheritedStep;
+    inheritedStep = sortStep;
+    parsedRecords.push({ row, rowType, stepIndex, sortStep, lineOrder });
+  }
+
+  parsedRecords.sort((a, b) => (a.sortStep - b.sortStep) || (a.lineOrder - b.lineOrder));
+
+  const allEntries: SubagentEntry[] = [];
+  let pendingTools: Array<Extract<SubagentEntry, { kind: "tool_call" }>> = [];
+
+  for (const { row, rowType, stepIndex } of parsedRecords) {
     parsedRows++;
 
     const createdAt = normalizeTimestamp(row.created_at);
@@ -821,9 +855,6 @@ function parseChildTranscript(seed: SpawnSeed, slice: TranscriptSlice, includeEn
       if (!firstCreatedAt) firstCreatedAt = createdAt;
       lastCreatedAt = createdAt;
     }
-    const stepIndex = typeof row.step_index === "number" && Number.isFinite(row.step_index)
-      ? Math.trunc(row.step_index)
-      : null;
     const rowStatus = typeof row.status === "string" ? row.status.trim().toUpperCase() : null;
     lastRecordStatus = rowStatus;
 

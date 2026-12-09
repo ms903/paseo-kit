@@ -23,10 +23,12 @@ const CODE_ZONE =
 const NATIVE_MATH =
   'math, mjx-container, .MathJax, .katex, [data-paseo-latex], [data-testid="better-paseo-formula-image"]';
 const UI_SKIP =
-  '[data-pbl-output], [data-paseo-markdown-ignore="true"], [aria-hidden="true"], button, [role="button"], svg, script, style';
-const NATIVE_UNIT = 'p, li, blockquote, h1, h2, h3, h4, h5, h6, table, [data-message-text="true"]';
+  '[data-pbl-output], [data-paseo-markdown-ignore="true"], [data-enrm-admonition-title], [aria-hidden="true"], button, [role="button"], svg, script, style';
+const NATIVE_UNIT =
+  'p, li, blockquote, h1, h2, h3, h4, h5, h6, table, [data-message-text="true"], [data-enrm-admonition-type]';
 const NESTED_BLOCK =
-  'p, li, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, table, pre, [data-paseo-markdown-tag="pre"]';
+  'p, li, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, table, pre, [data-paseo-markdown-tag="pre"], [data-enrm-admonition-type], [data-enrm-admonition-title]';
+const STREAM_POLL_MS = 150;
 const OUTPUT = "data-pbl-output";
 const SOURCE = "data-pbl-source";
 const HIDDEN = "data-pbl-hidden";
@@ -428,7 +430,7 @@ function singleSpanHost(nodes: readonly Node[]): Element | null {
 function inlineTargets(block: Element): InlineTarget[] {
   const children = Array.from(block.childNodes);
   if (!children.some(isNestedBlockNode)) {
-    if (block.tagName.toLowerCase() === "li") {
+    if (block.tagName.toLowerCase() === "li" || block.hasAttribute("data-enrm-admonition-type")) {
       const span = singleSpanHost(children);
       if (span) return [{ host: span }];
     }
@@ -464,8 +466,12 @@ function nodesContain(nodes: readonly Node[], selector: string): boolean {
   return false;
 }
 
-function drawNativeBlock(block: Element, typeset: Typeset, undos: Undo[]): void {
-  if (isExcluded(block) || isUserMessage(block) || isStreaming(block)) return;
+function drawNativeBlock(block: Element, typeset: Typeset, undos: Undo[], pendingStreaming?: Set<Element>): void {
+  if (isExcluded(block) || isUserMessage(block)) return;
+  if (isStreaming(block)) {
+    pendingStreaming?.add(block);
+    return;
+  }
   for (const { host, nodes } of inlineTargets(block)) {
     if (isExcluded(host)) continue;
     if (nodes ? nodesContain(nodes, NATIVE_MATH) : Boolean(host.querySelector(NATIVE_MATH))) continue;
@@ -521,8 +527,12 @@ function drawNativeBlock(block: Element, typeset: Typeset, undos: Undo[]): void 
   }
 }
 
-function drawNativeTable(table: Element, typeset: Typeset, undos: Undo[]): void {
-  if (isExcluded(table) || isUserMessage(table) || isStreaming(table)) return;
+function drawNativeTable(table: Element, typeset: Typeset, undos: Undo[], pendingStreaming?: Set<Element>): void {
+  if (isExcluded(table) || isUserMessage(table)) return;
+  if (isStreaming(table)) {
+    pendingStreaming?.add(table);
+    return;
+  }
   const trs = [...table.querySelectorAll("tr")].filter(tr => tr.closest("table") === table);
   if (!trs.length) return;
   const rowCells = trs.map(tr => [...tr.querySelectorAll("th, td")].filter(cell => cell.closest("table") === table));
@@ -570,20 +580,30 @@ function drawNativeTable(table: Element, typeset: Typeset, undos: Undo[]): void 
   for (const cells of rowCells) {
     for (const cell of cells) {
       if (isExcluded(cell) || cell.querySelector(NATIVE_MATH)) continue;
-      drawNativeBlock(cell, typeset, undos);
+      drawNativeBlock(cell, typeset, undos, pendingStreaming);
     }
   }
 }
 
-function drawNativeContainer(container: Element, typeset: Typeset, undos: Undo[], tables: boolean): void {
-  if (isExcluded(container) || isUserMessage(container) || isStreaming(container)) return;
+function drawNativeContainer(
+  container: Element,
+  typeset: Typeset,
+  undos: Undo[],
+  tables: boolean,
+  pendingStreaming?: Set<Element>,
+): void {
+  if (isExcluded(container) || isUserMessage(container)) return;
+  if (isStreaming(container)) {
+    pendingStreaming?.add(container);
+    return;
+  }
   if (container.tagName.toLowerCase() === "table") {
-    if (tables) drawNativeTable(container, typeset, undos);
+    if (tables) drawNativeTable(container, typeset, undos, pendingStreaming);
     return;
   }
   const semantic = [...container.querySelectorAll(NATIVE_UNIT)];
   if (!semantic.length) {
-    drawNativeBlock(container, typeset, undos);
+    drawNativeBlock(container, typeset, undos, pendingStreaming);
     return;
   }
   const seen = new Set<Element>();
@@ -593,23 +613,33 @@ function drawNativeContainer(container: Element, typeset: Typeset, undos: Undo[]
     if (outerTable && outerTable !== el && container.contains(outerTable)) continue;
     seen.add(el);
     if (el.tagName.toLowerCase() === "table") {
-      if (tables) drawNativeTable(el, typeset, undos);
+      if (tables) drawNativeTable(el, typeset, undos, pendingStreaming);
     } else {
-      drawNativeBlock(el, typeset, undos);
+      drawNativeBlock(el, typeset, undos, pendingStreaming);
     }
   }
   // Also handle any direct inline content on the container itself outside nested blocks.
   if (inlineTargets(container).length) {
-    drawNativeBlock(container, typeset, undos);
+    drawNativeBlock(container, typeset, undos, pendingStreaming);
   }
 }
 
-function drawSurface(surface: Element, typeset: Typeset, undos: Undo[], tables: boolean): void {
+function drawSurface(
+  surface: Element,
+  typeset: Typeset,
+  undos: Undo[],
+  tables: boolean,
+  pendingStreaming: Set<Element>,
+): void {
   if (surface.parentElement?.closest(SURFACE)) return;
-  if (isExcluded(surface) || isUserMessage(surface) || isStreaming(surface)) return;
+  if (isExcluded(surface) || isUserMessage(surface)) return;
+  if (isStreaming(surface)) {
+    pendingStreaming.add(surface);
+    return;
+  }
   const blocks = Array.from(surface.children);
   if (!blocks.length) {
-    drawNativeBlock(surface, typeset, undos);
+    drawNativeBlock(surface, typeset, undos, pendingStreaming);
     return;
   }
   let anyBlockSource = false;
@@ -620,17 +650,21 @@ function drawSurface(surface: Element, typeset: Typeset, undos: Undo[], tables: 
     }
   }
   if (!anyBlockSource) {
-    drawNativeContainer(surface, typeset, undos, tables);
+    drawNativeContainer(surface, typeset, undos, tables, pendingStreaming);
     return;
   }
   for (const block of blocks) {
     if (isExcluded(block) || block.querySelector(NATIVE_MATH)) continue;
     const source = blockSource(block);
     if (!source) {
-      drawNativeContainer(block, typeset, undos, tables);
+      drawNativeContainer(block, typeset, undos, tables, pendingStreaming);
       continue;
     }
-    if (source.open || !/\$|\\[([]/.test(source.raw) || /^\s*(?:`{3,}|~{3,})/.test(source.raw)) continue;
+    if (source.open) {
+      pendingStreaming.add(block);
+      continue;
+    }
+    if (!/\$|\\[([]/.test(source.raw) || /^\s*(?:`{3,}|~{3,})/.test(source.raw)) continue;
     const display = displayFormula(source.raw);
     if (display) {
       const formula = typeset(display, true);
@@ -643,7 +677,7 @@ function drawSurface(surface: Element, typeset: Typeset, undos: Undo[], tables: 
     const before = undos.length;
     drawProse(block, source.raw, typeset, undos);
     if (undos.length === before && inlineFormulas(source.raw).length && !block.querySelector(TABLE)) {
-      drawNativeContainer(block, typeset, undos, tables);
+      drawNativeContainer(block, typeset, undos, tables, pendingStreaming);
     }
   }
 }
@@ -688,7 +722,57 @@ export function observeBetterPaseo(document: Document, typeset: Typeset, tables:
   const dirty = new Set<Element>();
   const pendingStreaming = new Set<Element>();
   let frame: number | undefined;
+  let streamTimer: unknown;
   let stopped = false;
+
+  const scheduleTimer = (cb: () => void, ms: number): unknown =>
+    typeof view.setTimeout === "function" ? view.setTimeout(cb, ms) : globalThis.setTimeout(cb, ms);
+  const cancelTimer = (id: unknown): void => {
+    if (typeof view.clearTimeout === "function") view.clearTimeout(id as number);
+    else globalThis.clearTimeout(id as ReturnType<typeof setTimeout>);
+  };
+
+  function stopStreamPoll() {
+    if (streamTimer !== undefined) {
+      cancelTimer(streamTimer);
+      streamTimer = undefined;
+    }
+  }
+
+  function drainPendingStreaming(): boolean {
+    let woken = false;
+    for (const target of [...pendingStreaming]) {
+      if (!target.isConnected) {
+        pendingStreaming.delete(target);
+      } else if (!isStreaming(target)) {
+        pendingStreaming.delete(target);
+        dirty.add(closestUnit(target) ?? target);
+        woken = true;
+      }
+    }
+    return woken;
+  }
+
+  function syncStreamPoll() {
+    if (stopped || !pendingStreaming.size) {
+      stopStreamPoll();
+      return;
+    }
+    if (streamTimer === undefined) {
+      streamTimer = scheduleTimer(pollStreaming, STREAM_POLL_MS);
+    }
+  }
+
+  function pollStreaming() {
+    streamTimer = undefined;
+    if (stopped) return;
+    const woken = drainPendingStreaming();
+    if (woken || [...applied.keys()].some(unit => !unit.isConnected)) {
+      flush();
+    } else {
+      syncStreamPoll();
+    }
+  }
 
   function collect(root: Element) {
     const surface = outermostSurface(root);
@@ -737,14 +821,8 @@ export function observeBetterPaseo(document: Document, typeset: Typeset, tables:
         }
       }
     }
-    for (const unit of pendingStreaming) {
-      if (!unit.isConnected) {
-        pendingStreaming.delete(unit);
-      } else if (!isStreaming(unit)) {
-        pendingStreaming.delete(unit);
-        dirty.add(unit);
-      }
-    }
+    drainPendingStreaming();
+    syncStreamPoll();
     if (dirty.size || [...applied.keys()].some(unit => !unit.isConnected)) schedule();
   });
 
@@ -752,28 +830,40 @@ export function observeBetterPaseo(document: Document, typeset: Typeset, tables:
     if (stopped) return;
     observer.observe(document.documentElement, {
       subtree: true, childList: true, characterData: true, attributes: true,
-      attributeFilter: ["data-bctlstreaming", "data-bctlkind", "data-history-row-id", "data-message-text", "contenteditable"],
+      attributeFilter: [
+        "data-bctlstreaming",
+        "data-bctlkind",
+        "data-history-row-id",
+        "data-message-text",
+        "data-enrm-admonition-type",
+        "contenteditable",
+      ],
     });
   };
 
   function drawUnit(unit: Element, undos: Undo[], renderTables: boolean): void {
     if (unit.matches(SURFACE)) {
+      if (isExcluded(unit) || isUserMessage(unit)) return;
       if (isStreaming(unit)) { pendingStreaming.add(unit); return; }
-      drawSurface(unit, typeset, undos, renderTables);
+      drawSurface(unit, typeset, undos, renderTables, pendingStreaming);
       return;
     }
     if (unit.closest(SURFACE)) return;
+    if (isExcluded(unit) || isUserMessage(unit)) return;
     if (isStreaming(unit)) { pendingStreaming.add(unit); return; }
     if (unit.tagName.toLowerCase() === "table") {
-      if (renderTables) drawNativeTable(unit, typeset, undos);
+      if (renderTables) drawNativeTable(unit, typeset, undos, pendingStreaming);
       return;
     }
     if (unit.closest("table")) return;
-    drawNativeBlock(unit, typeset, undos);
+    drawNativeBlock(unit, typeset, undos, pendingStreaming);
   }
 
   function flush() {
-    frame = undefined;
+    if (frame !== undefined) {
+      view!.cancelAnimationFrame(frame);
+      frame = undefined;
+    }
     if (stopped) return;
     observer.disconnect();
     try {
@@ -807,18 +897,25 @@ export function observeBetterPaseo(document: Document, typeset: Typeset, tables:
         if (undos.length) applied.set(unit, undos);
       }
     } finally {
-      if (!stopped) watch();
+      if (!stopped) {
+        watch();
+        syncStreamPoll();
+      }
     }
   }
 
   function schedule() {
     if (stopped) return;
-    frame ??= view!.requestAnimationFrame(flush);
+    frame ??= view!.requestAnimationFrame(() => {
+      frame = undefined;
+      flush();
+    });
   }
 
   function cleanup() {
     if (stopped) return;
     stopped = true;
+    stopStreamPoll();
     observer.disconnect();
     if (frame !== undefined) {
       view!.cancelAnimationFrame(frame);
@@ -842,7 +939,9 @@ export function observeBetterPaseo(document: Document, typeset: Typeset, tables:
     refresh() {
       if (stopped) return;
       for (const unit of applied.keys()) dirty.add(unit);
-      for (const unit of pendingStreaming) dirty.add(unit);
+      for (const target of pendingStreaming) dirty.add(closestUnit(target) ?? target);
+      pendingStreaming.clear();
+      stopStreamPoll();
       collect(document.body ?? document.documentElement);
       schedule();
     },

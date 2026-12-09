@@ -884,3 +884,143 @@ test(
   },
 );
 
+test(
+  "recovers >32 KiB Chinese head prompt in >512 KiB log, classifies SUBAGENT_STATE_* terminated states as stopped, and orders out-of-order steps without drifting unnumbered GENERIC outputs",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "paseo-agy-r1-fixes-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const gemini = path.join(root, "gemini");
+    const brain = path.join(gemini, "antigravity-cli", "brain");
+    await mkdir(brain, { recursive: true });
+
+    const rootConv = uuidFor(60);
+    const longChineseHeadChild = uuidFor(61);
+    const multiChunkHeadChild = uuidFor(63);
+    const outOfOrderChild = uuidFor(62);
+    const stoppedStates = [
+      "STOPPED",
+      "SUBAGENT_STATE_STOPPED",
+      "SUBAGENT_STATE_TERMINATED",
+      "SUBAGENT_STATE_DEAD",
+      "SUBAGENT_STATE_KILLED",
+      "SUBAGENT_STATE_CANCELED",
+      "SUBAGENT_STATE_CANCELLED",
+    ] as const;
+    const stateChildren = stoppedStates.map((_, idx) => uuidFor(70 + idx));
+
+    // R1-B1: >512 KiB transcript whose line 1 Chinese task brief exceeds 32 KiB UTF-8 (>64 KiB boundary also tested via repeat)
+    await writeSubagentMeta(brain, rootConv, longChineseHeadChild, { role: "ChineseHeadWorker" });
+    const chineseBrief = "中文首条任务简报：" + "独立核验".repeat(3000);
+    assert.ok(Buffer.byteLength(chineseBrief, "utf8") > 32 * 1024);
+    const longRows: unknown[] = [
+      { type: "USER_REQUEST", step_index: 0, content: `<USER_REQUEST>${chineseBrief}</USER_REQUEST>` },
+      ...Array.from({ length: 1500 }, (_, i) => ({
+        type: "GENERIC",
+        step_index: i + 1,
+        content: `tail-padding-${i} ${".".repeat(400)}`,
+      })),
+      { type: "PLANNER_RESPONSE", step_index: 1600, status: "DONE", tool_calls: [], content: "finished" },
+    ];
+    await writeJsonLines(path.join(brain, longChineseHeadChild, ".system_generated", "logs", "transcript.jsonl"), longRows);
+
+    // R1-B1 (multi-chunk): >512 KiB transcript whose line 1 exceeds 64 KiB chunk size (~75 KiB UTF-8)
+    await writeSubagentMeta(brain, rootConv, multiChunkHeadChild, { role: "MultiChunkHeadWorker" });
+    const multiChunkBrief = "多块首条任务简报：" + "测".repeat(25_000);
+    assert.ok(Buffer.byteLength(multiChunkBrief, "utf8") > 64 * 1024);
+    await writeJsonLines(path.join(brain, multiChunkHeadChild, ".system_generated", "logs", "transcript.jsonl"), [
+      { type: "USER_REQUEST", step_index: 0, content: `<USER_REQUEST>${multiChunkBrief}</USER_REQUEST>` },
+      ...Array.from({ length: 1400 }, (_, i) => ({
+        type: "GENERIC",
+        step_index: i + 1,
+        content: `multi-padding-${i} ${".".repeat(400)}`,
+      })),
+      { type: "PLANNER_RESPONSE", step_index: 1500, status: "DONE", tool_calls: [], content: "multi-chunk ok" },
+    ]);
+
+    // R1-B2: prefixed SUBAGENT_STATE_* termination states override fresh IN_PROGRESS child transcripts
+    for (const [idx, state] of stoppedStates.entries()) {
+      const childId = stateChildren[idx]!;
+      await writeSubagentMeta(brain, rootConv, childId, { role: `State-${state}`, state });
+      await writeJsonLines(path.join(brain, childId, ".system_generated", "logs", "transcript.jsonl"), [
+        { type: "PLANNER_RESPONSE", step_index: 1, status: "IN_PROGRESS", content: "working", tool_calls: [] },
+      ]);
+    }
+
+    // R1-B3: out-of-order step_index records (0, 20 + unnumbered GENERIC, 10 + unnumbered GENERIC, 30)
+    await writeSubagentMeta(brain, rootConv, outOfOrderChild, { role: "OutOfOrderWorker" });
+    await writeJsonLines(path.join(brain, outOfOrderChild, ".system_generated", "logs", "transcript.jsonl"), [
+      { type: "USER_REQUEST", step_index: 0, content: "<USER_REQUEST>Ordered steps task</USER_REQUEST>" },
+      {
+        type: "PLANNER_RESPONSE",
+        step_index: 20,
+        status: "DONE",
+        thinking: "step twenty",
+        content: "",
+        tool_calls: [{ name: "read_file", args: { Path: '"/tmp/step20.ts"' } }],
+      },
+      { type: "GENERIC", content: "OUTPUT_FOR_STEP_20" },
+      {
+        type: "PLANNER_RESPONSE",
+        step_index: 10,
+        status: "DONE",
+        thinking: "step ten",
+        content: "",
+        tool_calls: [{ name: "read_file", args: { Path: '"/tmp/step10.ts"' } }],
+      },
+      { type: "GENERIC", content: "OUTPUT_FOR_STEP_10" },
+      { type: "PLANNER_RESPONSE", step_index: 30, status: "DONE", tool_calls: [], content: "final ordered reply" },
+    ]);
+
+    const harness = createHarness(brain, path.join(root, "data"), gemini, {
+      main: mockAgent("main", rootConv),
+    });
+
+    const listing = await harness.list("main");
+    const byId = new Map(listing.items.map((item) => [item.conversationId, item]));
+
+    // Verify R1-B2
+    for (const [idx, state] of stoppedStates.entries()) {
+      const childId = stateChildren[idx]!;
+      assert.equal(byId.get(childId)?.status, "stopped", `expected ${state} to map to stopped`);
+    }
+
+    // Verify R1-B1
+    const chineseDetail = await harness.read({ agentId: "main", childConversationId: longChineseHeadChild });
+    assert.equal(chineseDetail.truncated, true);
+    assert.ok(chineseDetail.prompt?.startsWith("中文首条任务简报："));
+    assert.ok(Buffer.byteLength(chineseDetail.prompt ?? "", "utf8") <= 16_384);
+    assert.equal(chineseDetail.finalReply, "finished");
+
+    const multiChunkDetail = await harness.read({ agentId: "main", childConversationId: multiChunkHeadChild });
+    assert.equal(multiChunkDetail.truncated, true);
+    assert.ok(multiChunkDetail.prompt?.startsWith("多块首条任务简报："));
+    assert.ok(Buffer.byteLength(multiChunkDetail.prompt ?? "", "utf8") <= 16_384);
+    assert.equal(multiChunkDetail.finalReply, "multi-chunk ok");
+
+    // Verify R1-B3: entries sorted by step_index AND unnumbered GENERICs stayed paired with their preceding PLANNER_RESPONSE
+    const orderedDetail = await harness.read({ agentId: "main", childConversationId: outOfOrderChild });
+    assert.deepEqual(
+      orderedDetail.entries.map((entry) => [entry.kind, entry.stepIndex]),
+      [
+        ["message", 0],
+        ["thinking", 10],
+        ["tool_call", 10],
+        ["thinking", 20],
+        ["tool_call", 20],
+        ["reply", 30],
+      ],
+    );
+    const tools = orderedDetail.entries.filter((e): e is Extract<typeof e, { kind: "tool_call" }> => e.kind === "tool_call");
+    assert.equal(tools.length, 2);
+    assert.equal(tools[0]!.summary, "/tmp/step10.ts");
+    assert.equal(tools[0]!.output, "OUTPUT_FOR_STEP_10");
+    assert.equal(tools[0]!.status, "completed");
+    assert.equal(tools[1]!.summary, "/tmp/step20.ts");
+    assert.equal(tools[1]!.output, "OUTPUT_FOR_STEP_20");
+    assert.equal(tools[1]!.status, "completed");
+    assert.equal(orderedDetail.summary.status, "completed");
+    assert.equal(orderedDetail.finalReply, "final ordered reply");
+  },
+);

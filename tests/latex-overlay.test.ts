@@ -79,9 +79,13 @@ interface MockDocument {
     };
     requestAnimationFrame(cb: () => void): number;
     cancelAnimationFrame(id: number): void;
+    setTimeout(cb: () => void, ms?: number): number;
+    clearTimeout(id: number): void;
   };
   emitMutation(records: MockMutationRecord[]): void;
   flushFrames(): void;
+  flushTimers(): void;
+  activeTimers(): number;
 }
 
 function createMockDocument(): MockDocument {
@@ -283,7 +287,9 @@ function createMockDocument(): MockDocument {
 
   const observers = new Set<{ cb: (records: MockMutationRecord[]) => void; active: boolean }>();
   const frames = new Map<number, () => void>();
+  const timers = new Map<number, () => void>();
   let nextFrameId = 1;
+  let nextTimerId = 1;
 
   function MockMutationObserver(this: { observe(): void; disconnect(): void }, cb: (records: MockMutationRecord[]) => void) {
     const entry = { cb, active: false };
@@ -322,6 +328,14 @@ function createMockDocument(): MockDocument {
       cancelAnimationFrame(id) {
         frames.delete(id);
       },
+      setTimeout(cb) {
+        const id = nextTimerId++;
+        timers.set(id, cb);
+        return id;
+      },
+      clearTimeout(id) {
+        timers.delete(id);
+      },
     },
     emitMutation(records) {
       for (const entry of [...observers]) {
@@ -332,6 +346,14 @@ function createMockDocument(): MockDocument {
       const pending = [...frames.entries()];
       frames.clear();
       for (const [, cb] of pending) cb();
+    },
+    flushTimers() {
+      const pending = [...timers.entries()];
+      timers.clear();
+      for (const [, cb] of pending) cb();
+    },
+    activeTimers() {
+      return timers.size;
     },
   };
   doc.documentElement = createElement("html");
@@ -803,5 +825,157 @@ test("strictly skips code, inputs, user messages, currency, and streaming blocks
   } finally {
     handle.stop();
   }
+  assert.equal(doc.body.querySelector("[data-paseo-latex]"), null);
+  assert.equal(doc.activeTimers(), 0);
+});
+
+test("renders native admonition containers without <p> wrappers, skips titles, avoids duplicating nested <p>, and restores cleanly", () => {
+  const doc = createMockDocument();
+
+  // Standalone admonition with <span> only (no <p>)
+  const spanAdmonition = doc.createElement("div");
+  spanAdmonition.setAttribute("data-enrm-admonition-type", "thought");
+  const directSpan = doc.createElement("span");
+  directSpan.textContent = "Direct thought $q_1$";
+  spanAdmonition.append(directSpan);
+
+  // Standalone admonition with direct text node only
+  const textAdmonition = doc.createElement("div");
+  textAdmonition.setAttribute("data-enrm-admonition-type", "thought");
+  textAdmonition.textContent = "Direct text $q_2$";
+
+  // Admonition with title + direct inline broken <em> fallback (title must remain untouched and visible)
+  const titledDirect = doc.createElement("div");
+  titledDirect.setAttribute("data-enrm-admonition-type", "thought");
+  const title1 = doc.createElement("div");
+  title1.setAttribute("data-enrm-admonition-title", "");
+  title1.textContent = "Thought title $ignored_1$";
+  const brokenEm = doc.createElement("em");
+  brokenEm.textContent = "b";
+  titledDirect.append(title1, "Product $a", brokenEm, "c$");
+
+  // Admonition with title + <p> child (must render <p> once and skip title)
+  const paraAdmonition = doc.createElement("div");
+  paraAdmonition.setAttribute("data-enrm-admonition-type", "thought");
+  const title2 = doc.createElement("div");
+  title2.setAttribute("data-enrm-admonition-title", "");
+  title2.textContent = "Heading $ignored_2$";
+  const innerP = doc.createElement("p");
+  innerP.textContent = "Thought $z_1$";
+  paraAdmonition.append(title2, innerP);
+
+  doc.body.append(spanAdmonition, textAdmonition, titledDirect, paraAdmonition);
+
+  const snapshot = [spanAdmonition, textAdmonition, titledDirect, paraAdmonition].map(el => ({
+    el,
+    children: [...el.childNodes],
+    text: el.textContent,
+  }));
+
+  const handle = observeBetterPaseo(doc as unknown as Document, makeTypeset(doc), () => true);
+  try {
+    assert.deepEqual(
+      spanAdmonition.querySelectorAll("[data-paseo-latex]").map(n => n.getAttribute("data-tex")),
+      ["q_1"],
+    );
+    assert.deepEqual(
+      textAdmonition.querySelectorAll("[data-paseo-latex]").map(n => n.getAttribute("data-tex")),
+      ["q_2"],
+    );
+    assert.deepEqual(
+      titledDirect.querySelectorAll("[data-paseo-latex]").map(n => n.getAttribute("data-tex")),
+      ["a*b*c"],
+    );
+    assert.equal(title1.querySelector("[data-paseo-latex]"), null);
+    assert.equal(title1.hasAttribute("data-pbl-hidden"), false);
+    assert.equal(titledDirect.hasAttribute("data-pbl-source"), false);
+
+    assert.deepEqual(
+      paraAdmonition.querySelectorAll("[data-paseo-latex]").map(n => n.getAttribute("data-tex")),
+      ["z_1"],
+    );
+    assert.equal(title2.querySelector("[data-paseo-latex]"), null);
+  } finally {
+    handle.stop();
+  }
+
+  assert.equal(doc.body.querySelector("[data-paseo-latex]"), null);
+  assert.equal(doc.body.querySelector("[data-pbl-output]"), null);
+  assert.equal(doc.body.querySelector("[data-pbl-source]"), null);
+  assert.equal(doc.body.querySelector("[data-pbl-hidden]"), null);
+  for (const snap of snapshot) {
+    assert.deepEqual(snap.el.childNodes, snap.children);
+    assert.equal(snap.el.textContent, snap.text);
+  }
+});
+
+test("wakes pending streaming units when Fiber props stabilize without DOM mutations and cleans up poll timer on completion or stop()", () => {
+  const doc = createMockDocument();
+
+  // Native streaming Fiber prop
+  const nativeWrap = doc.createElement("div");
+  const nativeFiber = { memoizedProps: { streaming: true } };
+  nativeWrap.__reactFiber$test = nativeFiber;
+  const nativeP = doc.createElement("p");
+  nativeP.textContent = "Native $s_3$";
+  nativeWrap.append(nativeP);
+
+  // Better Paseo block source.open Fiber prop
+  const bpOpenSurface = doc.createElement("div");
+  bpOpenSurface.setAttribute("data-bcselection", "");
+  const bpOpenBlock = doc.createElement("div");
+  bpOpenBlock.setAttribute("data-bcblock", "");
+  const bpOpenFiber = {
+    memoizedProps: { raw: "$open_1$", open: true, first: true, id: "open-1", context: {} },
+  };
+  bpOpenBlock.__reactFiber$test = bpOpenFiber;
+  const bpOpenP = doc.createElement("p");
+  bpOpenP.textContent = "$open_1$";
+  bpOpenBlock.append(bpOpenP);
+  bpOpenSurface.append(bpOpenBlock);
+
+  // Better Paseo phase streaming Fiber prop
+  const bpPhaseSurface = doc.createElement("div");
+  bpPhaseSurface.setAttribute("data-bcselection", "");
+  const bpPhaseFiber = { memoizedProps: { item: { data: { phase: "streaming" } } } };
+  bpPhaseSurface.__reactFiber$test = bpPhaseFiber;
+  const bpPhaseP = doc.createElement("p");
+  bpPhaseP.textContent = "$phase_1$";
+  bpPhaseSurface.append(bpPhaseP);
+
+  doc.body.append(nativeWrap, bpOpenSurface, bpPhaseSurface);
+
+  const handle = observeBetterPaseo(doc as unknown as Document, makeTypeset(doc), () => true);
+  try {
+    assert.equal(doc.body.querySelector("[data-paseo-latex]"), null);
+    assert.equal(doc.activeTimers(), 1, "expected exactly one bounded poll timer while streaming");
+
+    // Polling while still streaming does not render and keeps a single timer scheduled.
+    doc.flushTimers();
+    assert.equal(doc.body.querySelector("[data-paseo-latex]"), null);
+    assert.equal(doc.activeTimers(), 1);
+
+    // Flip all Fiber props to non-streaming with zero DOM mutations.
+    nativeFiber.memoizedProps = { streaming: false };
+    bpOpenFiber.memoizedProps.open = false;
+    bpPhaseFiber.memoizedProps = { item: { data: { phase: "completed" } } };
+
+    doc.flushTimers();
+    assert.equal(nativeP.querySelector('[data-paseo-latex="inline"]')?.getAttribute("data-tex"), "s_3");
+    assert.equal(bpOpenSurface.querySelector('[data-paseo-latex="inline"]')?.getAttribute("data-tex"), "open_1");
+    assert.equal(bpPhaseSurface.querySelector('[data-paseo-latex="inline"]')?.getAttribute("data-tex"), "phase_1");
+    assert.equal(doc.activeTimers(), 0, "poll timer must stop immediately once pendingStreaming is empty");
+  } finally {
+    handle.stop();
+  }
+  assert.equal(doc.body.querySelector("[data-paseo-latex]"), null);
+  assert.equal(doc.activeTimers(), 0);
+
+  // Verify stop() clears active timer even when a streaming unit never finishes.
+  nativeFiber.memoizedProps = { streaming: true };
+  const handle2 = observeBetterPaseo(doc as unknown as Document, makeTypeset(doc), () => true);
+  assert.equal(doc.activeTimers(), 1);
+  handle2.stop();
+  assert.equal(doc.activeTimers(), 0);
   assert.equal(doc.body.querySelector("[data-paseo-latex]"), null);
 });
