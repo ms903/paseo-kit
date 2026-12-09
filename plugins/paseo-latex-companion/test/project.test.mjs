@@ -4,7 +4,16 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { transform } from "esbuild";
 import { defaults, parsePreferences } from "../client/preferences.ts";
-import { displayFormula, inlineFormulas, nestedDisplays, projectTable, renderCell } from "../client/project.ts";
+import {
+  displayFormula,
+  extractDomMarkdown,
+  inlineFormulas,
+  markdownTables,
+  matchMarkdownBlock,
+  nestedDisplays,
+  projectTable,
+  renderCell,
+} from "../client/project.ts";
 
 test("extracts complete math without interpreting code, URLs, currency or escaped dollars", () => {
   const line = String.raw`**$q_E/q_K$** and \(v=1\) and [the $x$](https://example.org/$u$)`
@@ -48,6 +57,129 @@ test("projects emphasis and formula nodes while keeping raw HTML inert", () => {
   assert.equal(fragment.children.find(child => child.tag === "code").textContent, "$code$");
   assert.ok(fragment.children.includes("<img src=x>"));
   assert.ok(!fragment.children.some(child => child.tag === "a"));
+});
+
+test("extracts mixed inline and multiline display formulas inside paragraphs and list items", () => {
+  const sample =
+    String.raw`2. 受试者级有放回抽样，用均值 $\bar{y}^*$ 重新算一次 $R^{2}$:` + "\n" +
+    String.raw`$$R^{2*} = 1 - \frac{\sum_{m=1}^{32} (y_{i_m} - \hat{y}_{i_m})^2}{\sum_{m=1}^{32} (y_{i_m} - \bar{y}^*)^2}$$`;
+  const formulas = inlineFormulas(sample);
+  assert.equal(formulas.length, 3);
+  assert.deepEqual(formulas.map(f => ({ tex: f.tex, display: Boolean(f.display) })), [
+    { tex: String.raw`\bar{y}^*`, display: false },
+    { tex: "R^{2}", display: false },
+    {
+      tex: String.raw`R^{2*} = 1 - \frac{\sum_{m=1}^{32} (y_{i_m} - \hat{y}_{i_m})^2}{\sum_{m=1}^{32} (y_{i_m} - \bar{y}^*)^2}`,
+      display: true,
+    },
+  ]);
+  for (const f of formulas) assert.equal(sample.slice(f.start, f.end), f.raw);
+
+  const multiline =
+    "Intro:\n\\[\na^2 + b^2\n= c^2\n\\]\n`$$literal$$` and $0.10 and $$   $$ and $$ok$$";
+  const multi = inlineFormulas(multiline);
+  assert.deepEqual(multi.map(f => ({ tex: f.tex, display: Boolean(f.display) })), [
+    { tex: "a^2 + b^2\n= c^2", display: true },
+    { tex: "ok", display: true },
+  ]);
+
+  const node = (tag) => ({ tag, children: [], append(...children) { this.children.push(...children.filter(Boolean)); } });
+  const doc = { createDocumentFragment: () => node("#fragment"), createElement: node };
+  const frag = renderCell(sample, doc, (tex, display) => ({ tex, display }));
+  const rendered = frag.children.filter(child => typeof child === "object" && "tex" in child);
+  assert.deepEqual(rendered.map(r => r.display), [false, false, true]);
+});
+
+test("extractDomMarkdown restores md4c underscore/asterisk em splits while skipping chrome and inline code", () => {
+  const doc = createMockDocument();
+
+  // Case 1: md4c split _..._ inside $$...$$ into <em>{i_m})^2}{\sum</em>
+  const span1 = doc.createElement("span");
+  const em1 = doc.createElement("em");
+  em1.textContent = String.raw`{i_m})^2}{\sum`;
+  const ignoredBtn = doc.createElement("button");
+  ignoredBtn.textContent = "$ignored$";
+  const code = doc.createElement("span");
+  code.setAttribute("data-paseo-markdown-tag", "code");
+  code.textContent = "$PATH";
+  const br = doc.createElement("br");
+  span1.append(
+    String.raw`2. 用均值 $\bar{y}^*$ 重新算一次 $R^{2}$:`,
+    br,
+    String.raw`$$R^{2*} = 1 - \frac{\sum_{m=1}^{32} (y_{i_m} - \hat{y}`,
+    em1,
+    String.raw`{m=1}^{32} (y_{i_m} - \bar{y}^*)^2}$$ `,
+    code,
+    ignoredBtn,
+  );
+  const extracted1 = extractDomMarkdown(span1);
+  assert.equal(
+    extracted1,
+    String.raw`2. 用均值 $\bar{y}^*$ 重新算一次 $R^{2}$:` + "\n" +
+    String.raw`$$R^{2*} = 1 - \frac{\sum_{m=1}^{32} (y_{i_m} - \hat{y}_{i_m})^2}{\sum_{m=1}^{32} (y_{i_m} - \bar{y}^*)^2}$$ ` +
+    "`$PATH`",
+  );
+  const f1 = inlineFormulas(extracted1);
+  assert.equal(f1.length, 3);
+  assert.deepEqual(f1.map(f => Boolean(f.display)), [false, false, true]);
+
+  // Case 2: real CommonMark/md4c splits BOTH ^*$...2*} AND _..._ into <em>
+  const span2 = doc.createElement("span");
+  const emStar = doc.createElement("em");
+  emStar.textContent = "$ 重新算一次 $R^{2}$:\n$$R^{2";
+  const emSub = doc.createElement("em");
+  emSub.textContent = String.raw`{i_m})^2}{\sum`;
+  span2.append(
+    String.raw`2. 用均值 $\bar{y}^`,
+    emStar,
+    String.raw`} = 1 - \frac{\sum_{m=1}^{32} (y_{i_m} - \hat{y}`,
+    emSub,
+    String.raw`{m=1}^{32} (y_{i_m} - \bar{y}^*)^2}$$`,
+  );
+  const extracted2 = extractDomMarkdown(span2);
+  const f2 = inlineFormulas(extracted2);
+  assert.equal(f2.length, 3);
+  assert.equal(f2[0].tex, String.raw`\bar{y}^*`);
+  assert.equal(f2[1].tex, "R^{2}");
+  assert.equal(f2[2].display, true);
+  assert.equal(
+    f2[2].tex,
+    String.raw`R^{2*} = 1 - \frac{\sum_{m=1}^{32} (y_{i_m} - \hat{y}_{i_m})^2}{\sum_{m=1}^{32} (y_{i_m} - \bar{y}^*)^2}`,
+  );
+
+  // Case 3: currency $0.10 before normal <em> must not treat <em> as math subscript
+  const p = doc.createElement("p");
+  const emNormal = doc.createElement("em");
+  emNormal.textContent = "cheap";
+  p.append("Cost is $0.10 and ", emNormal, " today.");
+  assert.equal(extractDomMarkdown(p), "Cost is $0.10 and *cheap* today.");
+});
+
+test("markdownTables and matchMarkdownBlock recover tables with pipes and escaped markdown blocks", () => {
+  const md = [
+    "Intro",
+    "",
+    "```md",
+    "| fake | table |",
+    "| --- | --- |",
+    "| $x$ | $y$ |",
+    "```",
+    "",
+    "| 指标 | 条件 $|x|$ | 结果 |",
+    "| --- | :--- | ---: |",
+    String.raw`| KKT | **$\eta\lambda_E \ge |X_E^\top r_K|_\infty/n$** | EMG 归零 |`,
+    "",
+    String.raw`Price is \$10 and \$20.`,
+    "",
+    String.raw`\[E = mc^2\]`,
+  ].join("\n");
+  const tables = markdownTables(md);
+  assert.equal(tables.length, 1);
+  assert.deepEqual(tables[0].header, ["指标", "条件 $|x|$", "结果"]);
+  assert.deepEqual(tables[0].rows[0], ["KKT", String.raw`**$\eta\lambda_E \ge |X_E^\top r_K|_\infty/n$**`, "EMG 归零"]);
+
+  assert.equal(matchMarkdownBlock(md, "Price is $10 and $20."), String.raw`Price is \$10 and \$20.`);
+  assert.equal(matchMarkdownBlock(md, "[E = mc^2]"), String.raw`\[E = mc^2\]`);
 });
 
 test("recovers valid display preferences when a stored field is stale", () => {
@@ -351,4 +483,61 @@ test("bundled index.client.ts has no $& replacement pollution and renders $$E=mc
   }
   assert.equal(unregistered, true);
   assert.equal(block.querySelector('[data-paseo-latex="display"]'), null);
+});
+
+test("bundled index.client.ts renders Paseo native broken-em list item with 2 inline + 1 display KaTeX formulas", async () => {
+  const bundle = await readFile(new URL("../index.client.ts", import.meta.url), "utf8");
+  const { code } = await transform(bundle, { format: "cjs", loader: "ts", target: "es2020" });
+  const document = createMockDocument();
+  const row = document.createElement("div");
+  row.setAttribute("data-history-row-id", "native-msg-1");
+  const ol = document.createElement("ol");
+  const li = document.createElement("li");
+  const span = document.createElement("span");
+  const em = document.createElement("em");
+  em.textContent = String.raw`{i_m})^2}{\sum`;
+  span.append(
+    String.raw`2. 受试者级有放回抽样，用均值 $\bar{y}^*$ 重新算一次 $R^{2}$:` + "\n" +
+    String.raw`$$R^{2*} = 1 - \frac{\sum_{m=1}^{32} (y_{i_m} - \hat{y}`,
+    em,
+    String.raw`{m=1}^{32} (y_{i_m} - \bar{y}^*)^2}$$`,
+  );
+  li.append(span);
+  ol.append(li);
+  row.append(ol);
+  document.body.append(row);
+
+  const module = { exports: {} };
+  const sandbox = {
+    module,
+    document,
+    console,
+    require(id) {
+      if (id === "react-native") return { Platform: { OS: "web" } };
+      return {};
+    },
+  };
+  runInNewContext(code, sandbox, { filename: "index.client.ts", timeout: 5000 });
+  const stop = module.exports.default({
+    i18n: { locale: "zh-CN" },
+    addSettingsScreen() { return () => {}; },
+  });
+  try {
+    const inlines = span.querySelectorAll('[data-paseo-latex="inline"]');
+    const displays = span.querySelectorAll('[data-paseo-latex="display"]');
+    assert.equal(inlines.length, 2, "expected 2 inline KaTeX formulas");
+    assert.equal(displays.length, 1, "expected 1 display KaTeX formula");
+    assert.equal(inlines[0].getAttribute("data-tex"), String.raw`\bar{y}^*`);
+    assert.equal(inlines[1].getAttribute("data-tex"), "R^{2}");
+    assert.equal(
+      displays[0].getAttribute("data-tex"),
+      String.raw`R^{2*} = 1 - \frac{\sum_{m=1}^{32} (y_{i_m} - \hat{y}_{i_m})^2}{\sum_{m=1}^{32} (y_{i_m} - \bar{y}^*)^2}`,
+    );
+    assert.ok(displays[0].querySelector(".katex"), "expected real KaTeX DOM for display formula");
+  } finally {
+    stop();
+  }
+  assert.equal(span.querySelector("[data-paseo-latex]"), null);
+  assert.equal(span.hasAttribute("data-pbl-source"), false);
+  assert.ok(span.textContent.includes(String.raw`\hat{y}{i_m}`), "expected original DOM text restored");
 });

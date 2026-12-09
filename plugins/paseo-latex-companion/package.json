@@ -1,7 +1,7 @@
 {
   "name": "paseo-latex-companion",
-  "version": "1.1.4",
-  "description": "A LaTeX display companion for the official Better Paseo plugin on web and desktop.",
+  "version": "1.2.0",
+  "description": "Universal LaTeX math rendering for Paseo native Markdown, Better Paseo, thought summaries, tables, and Markdown panels on web and desktop.",
   "private": true,
   "license": "Apache-2.0",
   "repository": {

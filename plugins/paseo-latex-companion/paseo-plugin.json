@@ -1,13 +1,13 @@
 {
   "id": "paseo-latex-companion",
-  "name": "LaTeX Companion for Better Paseo",
-  "description": "Render LaTeX inside Better Paseo web and desktop replies. Enable alongside the official Better Paseo plugin.",
+  "name": "LaTeX Math Companion",
+  "description": "Render LaTeX math across Paseo native replies, Better Paseo, thought summaries, tables, and Markdown preview panels on web and desktop—whether or not Better Paseo Markdown takeover is enabled.",
   "media": ["preview.png"],
   "requirements": { "paseo": ">=0.14.0" },
   "translations": {
     "zh-CN": {
-      "name": "Better Paseo 公式排版伴侣",
-      "description": "在网页版与桌面端渲染 Better Paseo 回复中的 LaTeX 数学公式，需与官方 Better Paseo 插件配合启用。"
+      "name": "LaTeX 数学公式排版",
+      "description": "在网页版与桌面端自动渲染 LaTeX 数学公式；无论是否安装 Better Paseo 或是否开启「接管回复 Markdown」，均支持 Paseo 原生回复、Better Paseo、思考摘要、表格与 Markdown 预览面板。"
     }
   }
 }
