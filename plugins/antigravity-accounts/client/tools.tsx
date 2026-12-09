@@ -2,11 +2,13 @@ import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import {
+  useAgent,
   useRpc,
   useTranslation,
   type PluginButtonContentProps,
   type PluginClientContext,
   type PluginHostProps,
+  type PluginPanelLocation,
   type PluginTimelineItemProps,
 } from "@getpaseo/plugin/client";
 import { Icon, Markdown } from "@getpaseo/plugin/client/ui";
@@ -14,8 +16,7 @@ import { compactTool, tasks, toolCard, toolKind, type Step, type SubagentToolMet
 import type { SubagentStatus, SubagentSummary } from "../shared/subagents";
 import { messages } from "./messages";
 import {
-  hasSubagentModalHost,
-  openSubagentModal,
+  openSubagentInspector,
   shortModelName,
   SubagentInspectorModal,
   subagentTone,
@@ -120,10 +121,12 @@ function SubagentSpawnCard({
   host,
   layout,
   agentId,
+  client,
   data,
   meta,
 }: PluginHostProps & {
   agentId: string;
+  client: Pick<PluginClientContext, "openPanel">;
   data: ToolCardData;
   meta: SubagentToolMeta;
 }) {
@@ -131,6 +134,7 @@ function SubagentSpawnCard({
   const k = kit(theme);
   const [expanded, setExpanded] = useState(false);
   const [localModalChild, setLocalModalChild] = useState<string | null | undefined>(undefined);
+  const workspaceId = useAgent(agentId, (agent) => agent.workspaceId);
 
   const listQuery = useSubagentsList(host.id, agentId, false);
   const allItems = listQuery.data?.items ?? [];
@@ -181,10 +185,16 @@ function SubagentSpawnCard({
 
   const canInspect = !!primaryId || allItems.length > 0;
 
-  function openTrace(targetId: string | null) {
-    if (hasSubagentModalHost(host.id, agentId)) {
-      openSubagentModal(host.id, agentId, targetId);
-    } else {
+  function openTrace(targetId: string | null, location?: PluginPanelLocation) {
+    const opened = openSubagentInspector({
+      client,
+      hostId: host.id,
+      agentId,
+      workspaceId,
+      childConversationId: targetId,
+      location,
+    });
+    if (!opened) {
       setLocalModalChild(targetId);
     }
   }
@@ -192,13 +202,14 @@ function SubagentSpawnCard({
   const briefPreview = meta.prompt ?? primary?.promptPreview ?? null;
 
   return (
-    <View style={{ gap: 6 }}>
+    <View style={{ gap: 6, minWidth: 0 }}>
       <View
         style={{
           flexDirection: "row",
           alignItems: "center",
           gap: 6,
           minHeight: 34,
+          minWidth: 0,
           paddingHorizontal: 8,
           paddingVertical: 4,
           borderRadius: radius.md,
@@ -219,12 +230,12 @@ function SubagentSpawnCard({
             size={14}
             color={tone === "neutral" ? k.c.muted : k.tone(tone).fg}
           />
-          <Text numberOfLines={1} style={[font.label, { color: k.c.fg, flexShrink: 1 }]}>
+          <Text numberOfLines={1} style={[font.label, { color: k.c.fg, minWidth: 0, flexShrink: 1 }]}>
             {roleTitle}
             {multi ? ` ×${matched.length}` : ""}
           </Text>
           {metaSubtitle ? (
-            <Text numberOfLines={1} style={[font.caption, { color: k.c.muted, flexShrink: 2 }]}>
+            <Text numberOfLines={1} style={[font.caption, { color: k.c.muted, minWidth: 0, flexShrink: 2 }]}>
               {metaSubtitle}
             </Text>
           ) : null}
@@ -297,9 +308,9 @@ function SubagentSpawnCard({
                       motion(),
                     ]}
                   >
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
                       <Dot theme={theme} tone={workerTone} size={6} ring={worker.status === "running"} />
-                      <Text numberOfLines={1} style={[font.small, { flex: 1, fontWeight: "600", color: k.c.fg }]}>
+                      <Text numberOfLines={1} style={[font.small, { flex: 1, minWidth: 0, flexShrink: 1, fontWeight: "600", color: k.c.fg }]}>
                         {worker.role}
                       </Text>
                       <Badge
@@ -310,7 +321,7 @@ function SubagentSpawnCard({
                       />
                     </View>
                     {worker.latestActivity ? (
-                      <Text numberOfLines={2} style={[font.caption, { color: k.c.muted }]}>
+                      <Text numberOfLines={2} style={[font.caption, { color: k.c.muted, flexShrink: 1 }]}>
                         {worker.latestActivity}
                       </Text>
                     ) : null}
@@ -327,20 +338,21 @@ function SubagentSpawnCard({
                   backgroundColor: k.c.bg,
                   borderWidth: 1,
                   borderColor: k.c.lineSoft,
+                  minWidth: 0,
                 }}
               >
                 <Markdown>{primary.latestActivity}</Markdown>
               </View>
             ) : primary.latestActivity ? (
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
                 <Icon name="Activity" size={13} color={k.c.accent} />
-                <Text selectable numberOfLines={2} style={[font.small, mono(), { flex: 1, color: k.c.muted }]}>
+                <Text selectable numberOfLines={2} style={[font.small, mono(), { flex: 1, minWidth: 0, flexShrink: 1, color: k.c.muted }]}>
                   {primary.latestActivity}
                 </Text>
               </View>
             ) : null
           ) : data.detail ? (
-            <Text selectable numberOfLines={6} style={[font.caption, mono(), { color: k.c.muted }]}>
+            <Text selectable numberOfLines={6} style={[font.caption, mono(), { color: k.c.muted, flexShrink: 1 }]}>
               {data.detail}
             </Text>
           ) : null}
@@ -369,6 +381,20 @@ function SubagentSpawnCard({
           host={host}
           layout={layout}
           agentId={agentId}
+          workspaceId={workspaceId}
+          onOpenPanel={
+            workspaceId
+              ? (childId) =>
+                  openSubagentInspector({
+                    client,
+                    hostId: host.id,
+                    agentId,
+                    workspaceId,
+                    childConversationId: childId,
+                    location: "workspace",
+                  })
+              : undefined
+          }
           initialChildId={localModalChild}
         />
       ) : null}
@@ -381,10 +407,12 @@ function SubagentControlCard({
   host,
   layout,
   agentId,
+  client,
   data,
   meta,
 }: PluginHostProps & {
   agentId: string;
+  client: Pick<PluginClientContext, "openPanel">;
   data: ToolCardData;
   meta: SubagentToolMeta;
 }) {
@@ -392,6 +420,7 @@ function SubagentControlCard({
   const k = kit(theme);
   const [expanded, setExpanded] = useState(false);
   const [localModalChild, setLocalModalChild] = useState<string | null | undefined>(undefined);
+  const workspaceId = useAgent(agentId, (agent) => agent.workspaceId);
 
   const action = meta.action ?? "";
   let title = t(data.name === "swarm" ? "swarm" : "manage_subagents");
@@ -405,17 +434,23 @@ function SubagentControlCard({
 
   const targetChildId = meta.childConversationIds[0] ?? null;
 
-  function openTrace(targetId: string | null) {
-    if (hasSubagentModalHost(host.id, agentId)) {
-      openSubagentModal(host.id, agentId, targetId);
-    } else {
+  function openTrace(targetId: string | null, location?: PluginPanelLocation) {
+    const opened = openSubagentInspector({
+      client,
+      hostId: host.id,
+      agentId,
+      workspaceId,
+      childConversationId: targetId,
+      location,
+    });
+    if (!opened) {
       setLocalModalChild(targetId);
     }
   }
 
   return (
-    <View style={{ gap: 6 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 31 }}>
+    <View style={{ gap: 6, minWidth: 0 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 31, minWidth: 0 }}>
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded }}
@@ -424,7 +459,7 @@ function SubagentControlCard({
         >
           <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={13} color={k.c.muted} />
           <Icon name={data.name === "swarm" ? "Network" : "Bot"} size={13} color={k.c.muted} />
-          <Text numberOfLines={1} style={[font.small, { color: k.c.muted, flexShrink: 1 }]}>
+          <Text numberOfLines={1} style={[font.small, { color: k.c.muted, minWidth: 0, flexShrink: 1 }]}>
             {title}
           </Text>
           {meta.tasks.length > 0 ? <Badge theme={theme} size="xs" label={String(meta.tasks.length)} /> : null}
@@ -441,7 +476,7 @@ function SubagentControlCard({
         ) : null}
       </View>
       {expanded ? (
-        <Text selectable style={[font.caption, mono(), { color: k.c.muted }]}>
+        <Text selectable style={[font.caption, mono(), { color: k.c.muted, flexShrink: 1 }]}>
           {data.detail || data.status}
         </Text>
       ) : null}
@@ -455,6 +490,20 @@ function SubagentControlCard({
           host={host}
           layout={layout}
           agentId={agentId}
+          workspaceId={workspaceId}
+          onOpenPanel={
+            workspaceId
+              ? (childId) =>
+                  openSubagentInspector({
+                    client,
+                    hostId: host.id,
+                    agentId,
+                    workspaceId,
+                    childConversationId: childId,
+                    location: "workspace",
+                  })
+              : undefined
+          }
           initialChildId={localModalChild}
         />
       ) : null}
@@ -462,7 +511,14 @@ function SubagentControlCard({
   );
 }
 
-function ToolCard({ theme, host, layout, agentId, item }: PluginTimelineItemProps<ToolCardData>) {
+function ToolCard({
+  theme,
+  host,
+  layout,
+  agentId,
+  item,
+  client,
+}: PluginTimelineItemProps<ToolCardData> & { client: Pick<PluginClientContext, "openPanel"> }) {
   const { t } = useTranslation(messages);
   const [expanded, setExpanded] = useState(false);
   const { steps, name, detail, subagent } = item.data;
@@ -474,6 +530,7 @@ function ToolCard({ theme, host, layout, agentId, item }: PluginTimelineItemProp
         host={host}
         layout={layout}
         agentId={agentId}
+        client={client}
         data={item.data}
         meta={subagent}
       />
@@ -487,6 +544,7 @@ function ToolCard({ theme, host, layout, agentId, item }: PluginTimelineItemProp
         host={host}
         layout={layout}
         agentId={agentId}
+        client={client}
         data={item.data}
         meta={subagent}
       />
@@ -546,6 +604,9 @@ function TaskSnapshot({ theme, agentId, host, report }: PluginHostProps & { agen
 }
 
 export function contributeTools(client: PluginClientContext) {
+  function BoundToolCard(props: PluginTimelineItemProps<ToolCardData>) {
+    return <ToolCard {...props} client={client} />;
+  }
   const stop = [
     client.addTimelineTransformer({
       id: "kit-agy-tools",
@@ -555,7 +616,7 @@ export function contributeTools(client: PluginClientContext) {
         if (tool) return { items: [{ type: "plugin", kind: toolKind, version: 1, data: tool }] };
       },
     }),
-    client.addTimelineRenderer({ kind: toolKind, version: 1, schema: toolCard, Component: ToolCard }),
+    client.addTimelineRenderer({ kind: toolKind, version: 1, schema: toolCard, Component: BoundToolCard }),
     client.addTimelineRenderer({
       kind: routingNoteKind,
       version: 1,

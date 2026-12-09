@@ -411,20 +411,59 @@ function extractRowText(content: unknown): string {
   return "";
 }
 
+function stripAuxTags(text: string): string {
+  return text
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, "")
+    .replace(/<paseo-message\b[^>]*\/>/gi, "")
+    .trim();
+}
+
 export function cleanMessageText(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
-  const userReq = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(trimmed);
-  if (userReq) {
-    return userReq[1].replace(/<paseo-message\b[^>]*\/>/gi, "").trim();
+  let text = raw.trim();
+  if (!text) return "";
+
+  // Strip trailing or embedded <ADDITIONAL_METADATA> blocks before envelope matching.
+  text = text.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, "").trim();
+  if (!text) return "";
+
+  // Strip AGY's leading explanatory sentence ("The following is a <SYSTEM_MESSAGE> not actually sent...")
+  // before extracting the standalone <SYSTEM_MESSAGE>...</SYSTEM_MESSAGE> block so the inline literal
+  // "<SYSTEM_MESSAGE>" in the preamble is never mistaken for the opening tag.
+  const preambleMatch = /^The following is a <SYSTEM_MESSAGE>[\s\S]*?\r?\n(?=[ \t]*<SYSTEM_MESSAGE>[ \t]*(?:\r?\n|$))/i.exec(text);
+  if (preambleMatch) {
+    text = text.slice(preambleMatch[0].length).trim();
   }
-  const sysBlock = /^<SYSTEM_MESSAGE>\s*([\s\S]*?)\s*<\/SYSTEM_MESSAGE>$/i.exec(trimmed);
-  const body = sysBlock ? sysBlock[1].trim() : trimmed;
-  const msgEnvelope = /^\[Message\]\s+[^\r\n]*?\bcontent=([\s\S]*)$/.exec(body);
+
+  // Extract standalone <SYSTEM_MESSAGE>...</SYSTEM_MESSAGE> block (outermost when anchored, or standalone line block).
+  const sysAnchored = /^<SYSTEM_MESSAGE>[ \t]*\r?\n([\s\S]*)\r?\n[ \t]*<\/SYSTEM_MESSAGE>$/i.exec(text)
+    ?? /^<SYSTEM_MESSAGE>\s*([\s\S]*)\s*<\/SYSTEM_MESSAGE>$/i.exec(text);
+  if (sysAnchored) {
+    text = sysAnchored[1].trim();
+  } else {
+    const sysStandalone = /(?:^|\r?\n)[ \t]*<SYSTEM_MESSAGE>[ \t]*\r?\n([\s\S]*)\r?\n[ \t]*<\/SYSTEM_MESSAGE>[ \t]*(?=\r?\n|$)/i.exec(text);
+    if (sysStandalone) {
+      text = sysStandalone[1].trim();
+    }
+  }
+
+  // Unwrap `[Message] timestamp=... sender=... priority=... content=<task body>` envelope.
+  const msgEnvelope = /^\[Message\]\s+[^\r\n]*?\bcontent=([\s\S]*)$/.exec(text);
   if (msgEnvelope) {
-    return msgEnvelope[1].replace(/<paseo-message\b[^>]*\/>/gi, "").trim();
+    text = msgEnvelope[1].trim();
   }
-  return body.replace(/<paseo-message\b[^>]*\/>/gi, "").trim();
+
+  // Unwrap <USER_REQUEST>...</USER_REQUEST> wrapper (preferring outermost when anchored).
+  const userReqAnchored = /^<USER_REQUEST>\s*([\s\S]*)\s*<\/USER_REQUEST>$/i.exec(text);
+  if (userReqAnchored) {
+    text = userReqAnchored[1].trim();
+  } else {
+    const userReqEmbedded = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(text);
+    if (userReqEmbedded) {
+      text = userReqEmbedded[1].trim();
+    }
+  }
+
+  return stripAuxTags(text);
 }
 
 export function summarizeToolCall(name: string, rawArgs: Record<string, unknown>): string | null {
@@ -766,6 +805,7 @@ interface ParsedChild {
 const INPUT_ROW_TYPES = new Set([
   "SYSTEM_MESSAGE",
   "USER_REQUEST",
+  "USER_INPUT",
   "USER_MESSAGE",
   "HUMAN_MESSAGE",
   "USER",
@@ -783,7 +823,9 @@ function parseChildTranscript(seed: SpawnSeed, slice: TranscriptSlice, includeEn
         const cleaned = cleanMessageText(rawText);
         if (cleaned) {
           firstPrompt = cleaned;
-          if (headType === "USER_REQUEST" || /<USER_REQUEST>/i.test(rawText)) userRequestPrompt = cleaned;
+          if (headType === "USER_REQUEST" || headType === "USER_INPUT" || /<USER_REQUEST>/i.test(rawText)) {
+            userRequestPrompt = cleaned;
+          }
         }
       }
     } catch {
@@ -863,7 +905,7 @@ function parseChildTranscript(seed: SpawnSeed, slice: TranscriptSlice, includeEn
       const cleaned = cleanMessageText(rawText);
       if (cleaned) {
         if (!firstPrompt) firstPrompt = cleaned;
-        if (!userRequestPrompt && (rowType === "USER_REQUEST" || /<USER_REQUEST>/i.test(rawText))) {
+        if (!userRequestPrompt && (rowType === "USER_REQUEST" || rowType === "USER_INPUT" || /<USER_REQUEST>/i.test(rawText))) {
           userRequestPrompt = cleaned;
         }
         if (includeEntries) {

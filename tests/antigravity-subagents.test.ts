@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { link, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import { transform } from "esbuild";
 import { Profiles } from "../plugins/antigravity-accounts/server/profiles";
-import { registerSubagents } from "../plugins/antigravity-accounts/server/subagents";
+import { cleanMessageText, registerSubagents } from "../plugins/antigravity-accounts/server/subagents";
 import type { listSubagents, readSubagent } from "../plugins/antigravity-accounts/shared/subagents";
 import { compactTool } from "../plugins/antigravity-accounts/shared/tools";
 
@@ -1024,3 +1026,465 @@ test(
     assert.equal(orderedDetail.finalReply, "final ordered reply");
   },
 );
+
+test(
+  "strips real AGY <SYSTEM_MESSAGE> preamble + [Message] envelope, recognizes USER_INPUT with <ADDITIONAL_METADATA>, and preserves realistic worktree fixture",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "paseo-agy-envelopes-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const gemini = path.join(root, "gemini");
+    const brain = path.join(gemini, "antigravity-cli", "brain");
+    await mkdir(brain, { recursive: true });
+
+    const rootConv = uuidFor(80);
+    const slideWorker = uuidFor(81);
+    const userInputWrappedChild = uuidFor(82);
+    const userInputPlainChild = uuidFor(83);
+    const nestedMentionChild = uuidFor(84);
+
+    // Exact real-device AGY SYSTEM_MESSAGE row whose English preamble itself contains literal "<SYSTEM_MESSAGE>"
+    const realSystemMessageRow = {
+      step_index: 0,
+      source: "SYSTEM",
+      type: "SYSTEM_MESSAGE",
+      status: "DONE",
+      content:
+        "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-09T18:32:48Z sender=15342652-e051-4d9b-af8b-17ac7a9c237e priority=MESSAGE_PRIORITY_HIGH content=You are building **Slide 8 Option B** as a standalone figure...\n</SYSTEM_MESSAGE>",
+    };
+
+    assert.equal(
+      cleanMessageText(realSystemMessageRow.content),
+      "You are building **Slide 8 Option B** as a standalone figure...",
+    );
+
+    await writeJsonLines(path.join(brain, rootConv, ".system_generated", "logs", "transcript.jsonl"), [
+      {
+        type: "PLANNER_RESPONSE",
+        step_index: 1,
+        status: "DONE",
+        created_at: "2026-12-09T18:32:48Z",
+        tool_calls: [
+          {
+            name: "invoke_subagent",
+            args: {
+              Role: '"Slide 8 Option B Builder"',
+              TypeName: '"self"',
+              Model: '"gemini-4-neon"',
+              Prompt: '"Fallback seed prompt"',
+            },
+          },
+          {
+            name: "invoke_subagent",
+            args: {
+              Role: '"UserInput Wrapped Worker"',
+              TypeName: '"self"',
+              Prompt: '"Seed prompt 2"',
+            },
+          },
+          {
+            name: "invoke_subagent",
+            args: {
+              Role: '"UserInput Plain Worker"',
+              TypeName: '"self"',
+              Prompt: '"Seed prompt 3"',
+            },
+          },
+          {
+            name: "invoke_subagent",
+            args: {
+              Role: '"Nested Tag Mention Worker"',
+              TypeName: '"self"',
+              Prompt: '"Seed prompt 4"',
+            },
+          },
+        ],
+      },
+      { type: "GENERIC", content: `Created the following subagent:\n{\n  "conversationId": "${slideWorker}"\n}` },
+      { type: "GENERIC", content: `Created the following subagent:\n{\n  "conversationId": "${userInputWrappedChild}"\n}` },
+      { type: "GENERIC", content: `Created the following subagent:\n{\n  "conversationId": "${userInputPlainChild}"\n}` },
+      { type: "GENERIC", content: `Created the following subagent:\n{\n  "conversationId": "${nestedMentionChild}"\n}` },
+    ]);
+
+    for (const [id, role] of [
+      [slideWorker, "Slide 8 Option B Builder"],
+      [userInputWrappedChild, "UserInput Wrapped Worker"],
+      [userInputPlainChild, "UserInput Plain Worker"],
+      [nestedMentionChild, "Nested Tag Mention Worker"],
+    ] as const) {
+      await writeSubagentMeta(brain, rootConv, id, { role, state: "SUBAGENT_STATE_ALIVE" });
+    }
+
+    // 1. Real-device worktree session fixture with SYSTEM_MESSAGE preamble + deep worktree file read/edit
+    await writeJsonLines(path.join(brain, slideWorker, ".system_generated", "logs", "transcript.jsonl"), [
+      realSystemMessageRow,
+      {
+        type: "PLANNER_RESPONSE",
+        step_index: 1,
+        status: "DONE",
+        created_at: "2026-12-09T18:32:55Z",
+        model: "gemini-4-neon-xhigh",
+        output_tokens: 420,
+        thinking: "Inspecting existing slide figure generator script.",
+        tool_calls: [
+          {
+            name: "read_file",
+            args: {
+              Path: '"/home/ms903/.paseo/worktrees/2stmmade/bhi-slides-opus/slides/scripts/make_figures.py"',
+              StartLine: 1,
+              EndLine: 320,
+            },
+          },
+          {
+            name: "edit_file",
+            args: {
+              Path: '"/home/ms903/.paseo/worktrees/2stmmade/bhi-slides-opus/slides/scripts/make_figures.py"',
+            },
+          },
+        ],
+      },
+      {
+        type: "GENERIC",
+        step_index: 2,
+        content: "Created At: 2026-12-09T18:32:55Z\nCompleted At: 2026-12-09T18:32:56Z\nShowing lines 1-320\nimport matplotlib.pyplot as plt",
+      },
+      {
+        type: "GENERIC",
+        step_index: 3,
+        content: "Created At: 2026-12-09T18:32:57Z\nCompleted At: 2026-12-09T18:32:58Z\nApplied 1 edit.",
+      },
+      {
+        type: "PLANNER_RESPONSE",
+        step_index: 4,
+        status: "DONE",
+        created_at: "2026-12-09T18:33:10Z",
+        model: "gemini-4-neon-xhigh",
+        output_tokens: 280,
+        tool_calls: [],
+        content: "Rendered Slide 8 Option B figure cleanly.",
+      },
+    ]);
+
+    // 2. USER_INPUT with <USER_REQUEST>, <paseo-message .../>, and trailing <ADDITIONAL_METADATA>
+    await writeJsonLines(path.join(brain, userInputWrappedChild, ".system_generated", "logs", "transcript.jsonl"), [
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        status: "DONE",
+        content:
+          "<USER_REQUEST>\nVerify responsive panel layout and check mobile safety.\n<paseo-message kind=\"agent-message\" message-id=\"71c5fd36\"/>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-10T03:20:26+08:00.\n</ADDITIONAL_METADATA>",
+      },
+      {
+        type: "PLANNER_RESPONSE",
+        step_index: 1,
+        status: "DONE",
+        model: "gemini-4-neon",
+        tool_calls: [],
+        content: "Panel layout verified.",
+      },
+    ]);
+
+    // 3. Plain USER_INPUT without <USER_REQUEST>, with trailing <ADDITIONAL_METADATA>
+    await writeJsonLines(path.join(brain, userInputPlainChild, ".system_generated", "logs", "transcript.jsonl"), [
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        status: "DONE",
+        content:
+          "Audit all flexDirection rows for minWidth: 0.\n\n<ADDITIONAL_METADATA>\nHost timezone: Asia/Shanghai\n</ADDITIONAL_METADATA>",
+      },
+      {
+        type: "PLANNER_RESPONSE",
+        step_index: 1,
+        status: "DONE",
+        model: "gemini-4-neon",
+        tool_calls: [],
+        content: "All row containers audited.",
+      },
+    ]);
+
+    // 4. Multiline SYSTEM_MESSAGE body that itself discusses literal <SYSTEM_MESSAGE> tags
+    await writeJsonLines(path.join(brain, nestedMentionChild, ".system_generated", "logs", "transcript.jsonl"), [
+      {
+        step_index: 0,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content:
+          "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-10T01:00:00Z sender=parent priority=MESSAGE_PRIORITY_HIGH content=Fix stripping of:\n<SYSTEM_MESSAGE>\nexample\n</SYSTEM_MESSAGE>\nin server/subagents.ts\n</SYSTEM_MESSAGE>\n<ADDITIONAL_METADATA>\nlocal time: 2026-12-10\n</ADDITIONAL_METADATA>",
+      },
+      {
+        type: "PLANNER_RESPONSE",
+        step_index: 1,
+        status: "DONE",
+        model: "gemini-4-neon",
+        tool_calls: [],
+        content: "Fixed envelope parser.",
+      },
+    ]);
+
+    const harness = createHarness(brain, path.join(root, "data"), gemini, {
+      main: mockAgent("main", rootConv),
+    });
+
+    const listing = await harness.list("main");
+    assert.equal(listing.status, "ready");
+    assert.equal(listing.items.length, 4);
+
+    const slideDetail = await harness.read({ agentId: "main", childConversationId: slideWorker });
+    assert.equal(slideDetail.summary.status, "completed");
+    assert.ok(slideDetail.prompt?.startsWith("You are building **Slide 8 Option B**"));
+    assert.equal(slideDetail.prompt, "You are building **Slide 8 Option B** as a standalone figure...");
+    assert.ok(!slideDetail.prompt.includes("<SYSTEM_MESSAGE>"));
+    assert.ok(!slideDetail.prompt.includes("[Message] timestamp="));
+    assert.ok(slideDetail.summary.promptPreview?.startsWith("You are building **Slide 8 Option B**"));
+    const readEntry = slideDetail.entries.find((e) => e.kind === "tool_call" && e.name === "read_file");
+    assert.equal(readEntry?.kind, "tool_call");
+    if (readEntry?.kind === "tool_call") {
+      assert.equal(
+        readEntry.summary,
+        "/home/ms903/.paseo/worktrees/2stmmade/bhi-slides-opus/slides/scripts/make_figures.py (L1-320)",
+      );
+      assert.equal(readEntry.status, "completed");
+    }
+
+    const wrappedDetail = await harness.read({ agentId: "main", childConversationId: userInputWrappedChild });
+    assert.equal(wrappedDetail.prompt, "Verify responsive panel layout and check mobile safety.");
+    assert.ok(!wrappedDetail.prompt.includes("<ADDITIONAL_METADATA>"));
+    assert.ok(!wrappedDetail.prompt.includes("<USER_REQUEST>"));
+    assert.ok(!wrappedDetail.prompt.includes("<paseo-message"));
+
+    const plainDetail = await harness.read({ agentId: "main", childConversationId: userInputPlainChild });
+    assert.equal(plainDetail.prompt, "Audit all flexDirection rows for minWidth: 0.");
+    assert.ok(!plainDetail.prompt.includes("<ADDITIONAL_METADATA>"));
+
+    const nestedDetail = await harness.read({ agentId: "main", childConversationId: nestedMentionChild });
+    assert.equal(
+      nestedDetail.prompt,
+      "Fix stripping of:\n<SYSTEM_MESSAGE>\nexample\n</SYSTEM_MESSAGE>\nin server/subagents.ts",
+    );
+    assert.ok(!nestedDetail.prompt.includes("The following is a <SYSTEM_MESSAGE>"));
+    assert.ok(!nestedDetail.prompt.includes("<ADDITIONAL_METADATA>"));
+  },
+);
+
+test("compactToolSummary preserves trailing parent/filename and line range, openSubagentInspector routes panel with fallback, and SubagentPillIcon mounts no Modal", async () => {
+  const clientFile = path.join(process.cwd(), "plugins/antigravity-accounts/client/subagents.tsx");
+  const source = await readFile(clientFile, "utf8");
+
+  // Regression guard: desktopMinWidth must be removed and SubagentPillIcon must not mount Modal
+  assert.ok(!source.includes("desktopMinWidth"));
+  const pillSection = source.slice(
+    source.indexOf("export function SubagentPillIcon"),
+    source.indexOf("export function SubagentPopover"),
+  );
+  assert.ok(!pillSection.includes("SubagentInspectorModal"));
+  assert.ok(!pillSection.includes("<Modal"));
+
+  const { code } = await transform(source, {
+    loader: "tsx",
+    jsx: "automatic",
+    format: "cjs",
+    target: "es2022",
+  });
+  const mod = { exports: {} as Record<string, unknown> };
+  const noop = () => null;
+  runInNewContext(
+    code,
+    {
+      module: mod,
+      exports: mod.exports,
+      require(id: string) {
+        if (id === "zod") {
+          return { z: { object: () => ({}), string: () => ({ nullable: () => ({}) }) } };
+        }
+        if (id === "react" || id === "react/jsx-runtime") {
+          return {
+            jsx: (type: unknown, props: unknown) => ({ type, props }),
+            jsxs: (type: unknown, props: unknown) => ({ type, props }),
+            Fragment: "Fragment",
+            useEffect: noop,
+            useRef: (v: unknown) => ({ current: v }),
+            useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, noop],
+          };
+        }
+        if (id === "react-native") {
+          return {
+            Pressable: "Pressable",
+            ScrollView: "ScrollView",
+            Text: "Text",
+            View: "View",
+            useWindowDimensions: () => ({ width: 520, height: 800 }),
+          };
+        }
+        if (id === "@tanstack/react-query") {
+          return {
+            useQuery: () => ({ data: undefined, isPending: false, isFetching: false, error: null, refetch: async () => ({}) }),
+          };
+        }
+        if (id === "@getpaseo/plugin/client") {
+          return {
+            useAgent: () => null,
+            useRpc: () => async () => ({}),
+            useTabState: (_tab: unknown, _schema: unknown, def: unknown) => [def, noop],
+            useTranslation: () => ({ t: (k: string) => k }),
+          };
+        }
+        if (id === "@getpaseo/plugin/client/ui") {
+          return {
+            copyText: async () => {},
+            Icon: "Icon",
+            Markdown: "Markdown",
+            Modal: Object.assign(() => null, { Content: () => null }),
+            Select: "Select",
+            useToast: () => ({ show: noop, error: noop }),
+          };
+        }
+        if (id === "../shared/subagents") return {};
+        if (id === "./messages") return { messages: {} };
+        if (id === "./ui-kit") {
+          return {
+            Badge: noop,
+            Button: noop,
+            Card: noop,
+            Divider: noop,
+            Dot: noop,
+            EmptyState: noop,
+            IconButton: noop,
+            Notice: noop,
+            PanelHeader: noop,
+            SectionTitle: noop,
+            Skeleton: noop,
+            font: {},
+            kit: () => ({ c: {}, tone: () => ({}) }),
+            mono: () => ({}),
+            motion: () => ({}),
+            radius: {},
+            space: {},
+            tabular: {},
+          };
+        }
+        throw new Error(`Unexpected import: ${id}`);
+      },
+    },
+    { filename: clientFile, timeout: 2_000 },
+  );
+
+  const exports = mod.exports as {
+    compactToolSummary: (summary: string | null | undefined, maxPathChars?: number) => string;
+    openSubagentInspector: (options: {
+      client?: { openPanel: (id: string, opts: Record<string, unknown>) => void } | null;
+      hostId: string;
+      agentId: string;
+      workspaceId?: string | null;
+      childConversationId?: string | null;
+      location?: "workspace" | "explorer";
+    }) => boolean;
+    getSubagentTarget: (hostId: string, agentId: string) => { childId: string | null; seq: number } | null;
+  };
+
+  // Long Unix worktree path with line range retains trailing dirs + filename + line range
+  assert.equal(
+    exports.compactToolSummary(
+      "/home/ms903/.paseo/worktrees/2stmmade/bhi-slides-opus/slides/scripts/make_figures.py (L1-320)",
+    ),
+    "…/slides/scripts/make_figures.py (L1-320)",
+  );
+
+  // Very long grandparent directory gracefully falls back to parent/filename + line range
+  assert.equal(
+    exports.compactToolSummary(
+      "/home/ms903/.paseo/worktrees/2stmmade/super-long-intermediate-directory-name/scripts/make_figures.py (L1-320)",
+    ),
+    "…/scripts/make_figures.py (L1-320)",
+  );
+
+  // Short path remains untouched
+  assert.equal(exports.compactToolSummary("/workspace/src/math.ts (L1-80)"), "/workspace/src/math.ts (L1-80)");
+
+  // Embedded long path inside command summary is shortened while command text & URLs remain intact
+  assert.equal(
+    exports.compactToolSummary(
+      "Build figure — python3 /home/ms903/.paseo/worktrees/2stmmade/bhi-slides-opus/slides/scripts/make_figures.py --slide 8",
+    ),
+    "Build figure — python3 …/slides/scripts/make_figures.py --slide 8",
+  );
+  assert.equal(
+    exports.compactToolSummary("Fetch https://github.com/getpaseo/paseo/releases/tag/v0.18.2"),
+    "Fetch https://github.com/getpaseo/paseo/releases/tag/v0.18.2",
+  );
+
+  // Windows path with line range
+  assert.equal(
+    exports.compactToolSummary(
+      "C:\\Users\\alice\\projects\\paseo-kit\\plugins\\antigravity-accounts\\client\\subagents.tsx (L10-90)",
+    ),
+    "…\\antigravity-accounts\\client\\subagents.tsx (L10-90)",
+  );
+  assert.equal(exports.compactToolSummary(null), "");
+  assert.equal(exports.compactToolSummary("   "), "");
+
+  // openSubagentInspector routes to native panel and increments target sequence
+  const openedCalls: Array<{ id: string; opts: Record<string, unknown> }> = [];
+  const child1 = uuidFor(91);
+  const child2 = uuidFor(92);
+  const ok1 = exports.openSubagentInspector({
+    client: {
+      openPanel(id, opts) {
+        openedCalls.push({ id, opts: { ...opts } });
+      },
+    },
+    hostId: "host-1",
+    agentId: "agent-1",
+    workspaceId: "ws-1",
+    childConversationId: child1,
+    location: "explorer",
+  });
+  assert.equal(ok1, true);
+  assert.deepEqual(openedCalls, [{ id: "subagents", opts: { workspaceId: "ws-1", agentId: "agent-1", location: "explorer" } }]);
+  const target1 = exports.getSubagentTarget("host-1", "agent-1");
+  assert.equal(target1?.childId, child1);
+
+  // Default location omits `location` so host opens default workspace panel
+  openedCalls.length = 0;
+  const okDefault = exports.openSubagentInspector({
+    client: {
+      openPanel(id, opts) {
+        openedCalls.push({ id, opts: { ...opts } });
+      },
+    },
+    hostId: "host-1",
+    agentId: "agent-1",
+    workspaceId: "ws-1",
+    childConversationId: child2,
+  });
+  assert.equal(okDefault, true);
+  assert.deepEqual(openedCalls, [{ id: "subagents", opts: { workspaceId: "ws-1", agentId: "agent-1" } }]);
+
+  // Missing workspaceId falls back cleanly (returns false) while still recording target
+  const okNoWs = exports.openSubagentInspector({
+    client: { openPanel() {} },
+    hostId: "host-1",
+    agentId: "agent-1",
+    workspaceId: null,
+    childConversationId: child2,
+  });
+  assert.equal(okNoWs, false);
+  const target2 = exports.getSubagentTarget("host-1", "agent-1");
+  assert.equal(target2?.childId, child2);
+  assert.ok((target2?.seq ?? 0) > (target1?.seq ?? 0));
+
+  // Throwing openPanel falls back cleanly (returns false)
+  const okThrowing = exports.openSubagentInspector({
+    client: {
+      openPanel() {
+        throw new Error("Host does not support openPanel");
+      },
+    },
+    hostId: "host-1",
+    agentId: "agent-1",
+    workspaceId: "ws-1",
+    childConversationId: child1,
+  });
+  assert.equal(okThrowing, false);
+});

@@ -2,15 +2,20 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import {
   useAgent,
   useRpc,
+  useTabState,
   useTranslation,
+  type PluginAgentPanelProps,
   type PluginButtonContentProps,
   type PluginButtonIconProps,
+  type PluginClientContext,
   type PluginHostProps,
+  type PluginPanelLocation,
 } from "@getpaseo/plugin/client";
-import { copyText, Icon, Markdown, Modal, useToast } from "@getpaseo/plugin/client/ui";
+import { copyText, Icon, Markdown, Modal, Select, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
+import { z } from "zod";
 import {
   listSubagents,
   readSubagent,
@@ -42,68 +47,86 @@ import {
   type Tone,
 } from "./ui-kit";
 
-/* ─────────────── Shared modal bus (Popover & Timeline -> Modal) ─────────────── */
+/* ─────────────── Target subagent selection sync (Popover / Timeline -> Panel) ─────────────── */
 
-interface ModalTargetState {
-  open: boolean;
+interface SubagentTargetState {
   childId: string | null;
+  seq: number;
 }
 
-const modalStates = new Map<string, ModalTargetState>();
-const modalListeners = new Map<string, Set<() => void>>();
-const modalHostCounts = new Map<string, number>();
+const targetStates = new Map<string, SubagentTargetState>();
+const targetListeners = new Map<string, Set<() => void>>();
+let nextTargetSeq = 0;
 
 function scopeKey(hostId: string, agentId: string): string {
   return `${hostId}:${agentId}`;
 }
 
-function notifyModal(key: string) {
-  modalListeners.get(key)?.forEach((listener) => listener());
-}
-
-export function hasSubagentModalHost(hostId: string, agentId: string): boolean {
-  return (modalHostCounts.get(scopeKey(hostId, agentId)) ?? 0) > 0;
-}
-
-export function openSubagentModal(hostId: string, agentId: string, childConversationId: string | null = null) {
+export function setSubagentTarget(hostId: string, agentId: string, childConversationId: string | null): number {
   const key = scopeKey(hostId, agentId);
-  modalStates.set(key, { open: true, childId: childConversationId });
-  notifyModal(key);
+  const seq = ++nextTargetSeq;
+  targetStates.set(key, { childId: childConversationId, seq });
+  targetListeners.get(key)?.forEach((listener) => listener());
+  return seq;
 }
 
-function closeSubagentModal(hostId: string, agentId: string) {
+export function getSubagentTarget(hostId: string, agentId: string): SubagentTargetState | null {
+  return targetStates.get(scopeKey(hostId, agentId)) ?? null;
+}
+
+function syncSubagentTargetSelection(hostId: string, agentId: string, childConversationId: string | null) {
   const key = scopeKey(hostId, agentId);
-  const current = modalStates.get(key);
-  if (!current?.open) return;
-  modalStates.set(key, { open: false, childId: current.childId });
-  notifyModal(key);
+  const current = targetStates.get(key);
+  if (current) {
+    targetStates.set(key, { childId: childConversationId, seq: current.seq });
+  }
 }
 
-function useHostedModalState(hostId: string, agentId: string): ModalTargetState {
+function useSubagentTarget(hostId: string, agentId: string): SubagentTargetState | null {
   const key = scopeKey(hostId, agentId);
   const [, bump] = useState(0);
   useEffect(() => {
-    modalHostCounts.set(key, (modalHostCounts.get(key) ?? 0) + 1);
-    let set = modalListeners.get(key);
+    let set = targetListeners.get(key);
     if (!set) {
       set = new Set();
-      modalListeners.set(key, set);
+      targetListeners.set(key, set);
     }
     const listener = () => bump((n) => n + 1);
     set.add(listener);
     return () => {
       set?.delete(listener);
-      if (set?.size === 0) modalListeners.delete(key);
-      const nextCount = (modalHostCounts.get(key) ?? 1) - 1;
-      if (nextCount <= 0) {
-        modalHostCounts.delete(key);
-        modalStates.delete(key);
-      } else {
-        modalHostCounts.set(key, nextCount);
-      }
+      if (set?.size === 0) targetListeners.delete(key);
     };
   }, [key]);
-  return modalStates.get(key) ?? { open: false, childId: null };
+  return targetStates.get(key) ?? null;
+}
+
+export interface OpenSubagentInspectorOptions {
+  client?: Pick<PluginClientContext, "openPanel"> | null;
+  hostId: string;
+  agentId: string;
+  workspaceId?: string | null;
+  childConversationId?: string | null;
+  location?: PluginPanelLocation;
+}
+
+export function openSubagentInspector(options: OpenSubagentInspectorOptions): boolean {
+  const childId = options.childConversationId ?? null;
+  setSubagentTarget(options.hostId, options.agentId, childId);
+  if (options.client && options.workspaceId) {
+    try {
+      options.client.openPanel(
+        "subagents",
+        options.location
+          ? { workspaceId: options.workspaceId, agentId: options.agentId, location: options.location }
+          : { workspaceId: options.workspaceId, agentId: options.agentId },
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 /* ─────────────────────────── Shared query & formatting ─────────────────────────── */
@@ -157,7 +180,51 @@ function formatTokenCount(tokens: number): string {
   return String(tokens);
 }
 
-/* ─────────────────────────── Composer Pill Icon & Host ─────────────────────────── */
+function shortenPathToken(rawPath: string, maxPathChars: number): string {
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.length <= maxPathChars) return trimmed;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return trimmed;
+  const sep = trimmed.includes("\\") && !trimmed.includes("/") ? "\\" : "/";
+  const segments = trimmed.split(/[/\\]+/).filter(Boolean);
+  if (segments.length <= 2) return trimmed;
+
+  const maxKeep = Math.min(3, segments.length - 1);
+  if (maxKeep >= 3) {
+    const three = `…${sep}${segments.slice(-3).join(sep)}`;
+    if (three.length <= maxPathChars) return three;
+  }
+  return `…${sep}${segments.slice(-2).join(sep)}`;
+}
+
+/**
+ * Formats tool call summaries for collapsed single-line display by shortening deep file paths
+ * while preserving trailing parent directory, filename, and line-range suffix.
+ */
+export function compactToolSummary(summary: string | null | undefined, maxPathChars = 44): string {
+  if (!summary) return "";
+  const trimmed = summary.trim();
+  if (!trimmed) return "";
+
+  const standalone = /^(.*?)(\s+\(L\d+(?:-\d+)?\))?$/.exec(trimmed);
+  const candidate = standalone?.[1]?.trim() ?? "";
+  const lineSuffix = standalone?.[2] ?? "";
+  const looksLikeStandalonePath =
+    candidate.length > 0 &&
+    !/\s/.test(candidate) &&
+    !/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate) &&
+    (/^[/~]/.test(candidate) || /^[A-Za-z]:[\\/]/.test(candidate) || (candidate.match(/[/\\]/g)?.length ?? 0) >= 2);
+
+  if (looksLikeStandalonePath) {
+    return `${shortenPathToken(candidate, maxPathChars)}${lineSuffix}`;
+  }
+
+  return trimmed.replace(/(^|[\s"'`(=])(\/(?:[^\s"'`()[\]]+\/){2,}[^\s"'`()[\]]+)/g, (full, prefix: string, pathToken: string) => {
+    if (prefix === "" && /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return full;
+    return `${prefix}${shortenPathToken(pathToken, maxPathChars)}`;
+  });
+}
+
+/* ─────────────────────────── Composer Pill Icon (Pure Watcher) ─────────────────────────── */
 
 export function SubagentPillIcon(
   props: PluginButtonIconProps & { report(running: number, total: number): void },
@@ -171,7 +238,6 @@ export function SubagentPillIcon(
 function AgentSubagentPillWatcher({
   host,
   theme,
-  layout,
   agentId,
   size,
   color,
@@ -182,8 +248,7 @@ function AgentSubagentPillWatcher({
   color: string;
   report(running: number, total: number): void;
 }) {
-  const modal = useHostedModalState(host.id, agentId);
-  const query = useSubagentsList(host.id, agentId, modal.open);
+  const query = useSubagentsList(host.id, agentId, false);
   const items = query.data?.items;
   const running = items?.filter((item) => item.status === "running").length ?? 0;
   const total = items?.length ?? 0;
@@ -192,33 +257,19 @@ function AgentSubagentPillWatcher({
     if (items) report(running, total);
   }, [items, running, total, report]);
 
-  return (
-    <>
-      <Icon name="GitFork" size={size} color={running > 0 ? theme.colors.accent : color} />
-      {modal.open ? (
-        <SubagentInspectorModal
-          open={modal.open}
-          onOpenChange={(nextOpen) => {
-            if (!nextOpen) closeSubagentModal(host.id, agentId);
-          }}
-          theme={theme}
-          host={host}
-          layout={layout}
-          agentId={agentId}
-          initialChildId={modal.childId}
-        />
-      ) : null}
-    </>
-  );
+  return <Icon name="GitFork" size={size} color={running > 0 ? theme.colors.accent : color} />;
 }
 
 /* ─────────────────────────── Composer Pill Popover ─────────────────────────── */
 
 export function SubagentPopover(
-  props: PluginButtonContentProps & { report(running: number, total: number): void },
+  props: PluginButtonContentProps & {
+    client?: Pick<PluginClientContext, "openPanel">;
+    report(running: number, total: number): void;
+  },
 ) {
   if (props.context !== "agent") return null;
-  return <SubagentPopoverBody {...props} agentId={props.agentId} />;
+  return <SubagentPopoverBody {...props} agentId={props.agentId} workspaceId={props.workspaceId} />;
 }
 
 function SubagentPopoverBody({
@@ -226,10 +277,14 @@ function SubagentPopoverBody({
   host,
   layout,
   agentId,
+  workspaceId,
+  client,
   close,
   report,
 }: PluginHostProps & {
   agentId: string;
+  workspaceId: string;
+  client?: Pick<PluginClientContext, "openPanel">;
   close(): void;
   report(running: number, total: number): void;
 }) {
@@ -246,35 +301,42 @@ function SubagentPopoverBody({
     if (data?.items) report(running, data.items.length);
   }, [data?.items, running, report]);
 
-  function inspect(childId: string | null) {
-    if (hasSubagentModalHost(host.id, agentId)) {
-      openSubagentModal(host.id, agentId, childId);
+  function inspect(childId: string | null, location?: PluginPanelLocation) {
+    const opened = openSubagentInspector({
+      client,
+      hostId: host.id,
+      agentId,
+      workspaceId,
+      childConversationId: childId,
+      location,
+    });
+    if (opened) {
       close();
     } else {
       setLocalModalChild(childId);
     }
   }
 
+  const canOpenPanel = !!(client && workspaceId);
+
   return (
-    <View style={{ padding: space.lg, gap: space.md, minWidth: layout.compact ? 280 : 368, maxWidth: layout.compact ? undefined : 440 }}>
-      <PanelHeader
-        theme={theme}
-        icon="GitFork"
-        tone={running > 0 ? "accent" : "neutral"}
-        title={t("subagents")}
-        subtitle={items.length > 0 ? t("subagentSummaryLine", { total: items.length, running, completed }) : null}
-        trailing={
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
-            {items.length > 0 ? (
-              <Button
-                theme={theme}
-                size="sm"
-                variant="ghost"
-                icon="Maximize2"
-                label={t("subagentOpenAll")}
-                onPress={() => inspect(items[0]?.conversationId ?? null)}
-              />
-            ) : null}
+    <View
+      style={{
+        padding: space.lg,
+        gap: space.md,
+        width: layout.compact ? "100%" : undefined,
+        minWidth: layout.compact ? 260 : 376,
+        maxWidth: layout.compact ? "100%" : 450,
+      }}
+    >
+      <View style={{ gap: space.sm, minWidth: 0 }}>
+        <PanelHeader
+          theme={theme}
+          icon="GitFork"
+          tone={running > 0 ? "accent" : "neutral"}
+          title={t("subagents")}
+          subtitle={items.length > 0 ? t("subagentSummaryLine", { total: items.length, running, completed }) : null}
+          trailing={
             <IconButton
               theme={theme}
               icon="RefreshCw"
@@ -283,9 +345,32 @@ function SubagentPopoverBody({
               onPress={() => void query.refetch()}
               size={28}
             />
+          }
+        />
+
+        {data?.status !== "unsupported" ? (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs, minWidth: 0 }}>
+            <Button
+              theme={theme}
+              size="sm"
+              variant="secondary"
+              icon="Maximize2"
+              label={t("subagentOpenPanel")}
+              onPress={() => inspect(null, "workspace")}
+            />
+            {canOpenPanel ? (
+              <Button
+                theme={theme}
+                size="sm"
+                variant="secondary"
+                icon="PanelRightOpen"
+                label={t("subagentOpenSidePane")}
+                onPress={() => inspect(null, "explorer")}
+              />
+            ) : null}
           </View>
-        }
-      />
+        ) : null}
+      </View>
 
       {query.error ? <Notice theme={theme} tone="danger" body={query.error.message} /> : null}
 
@@ -333,23 +418,24 @@ function SubagentPopoverBody({
                           ? k.tone("accent").soft
                           : k.c.raised,
                     gap: 4,
+                    minWidth: 0,
                   },
                   motion(),
                 ]}
               >
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 7, minWidth: 0 }}>
                   <Dot theme={theme} tone={tone} size={7} ring={item.status === "running"} />
-                  <Text numberOfLines={1} style={[font.label, { flex: 1, color: k.c.fg }]}>
+                  <Text numberOfLines={1} style={[font.label, { flex: 1, minWidth: 0, flexShrink: 1, color: k.c.fg }]}>
                     {item.role}
                   </Text>
                   {item.depth > 1 ? <Badge theme={theme} size="xs" variant="outline" label={`L${item.depth}`} /> : null}
                   <Badge theme={theme} size="xs" tone={tone} label={t(statusMessageKey(item.status))} />
                 </View>
-                <Text numberOfLines={1} style={[font.caption, tabular, { color: k.c.muted }]}>
+                <Text numberOfLines={1} style={[font.caption, tabular, { minWidth: 0, flexShrink: 1, color: k.c.muted }]}>
                   {metaParts.join(" · ")}
                 </Text>
                 {preview ? (
-                  <Text numberOfLines={1} style={[font.small, { color: k.c.muted }]}>
+                  <Text numberOfLines={1} style={[font.small, { minWidth: 0, flexShrink: 1, color: k.c.muted }]}>
                     {preview}
                   </Text>
                 ) : null}
@@ -369,6 +455,20 @@ function SubagentPopoverBody({
           host={host}
           layout={layout}
           agentId={agentId}
+          workspaceId={workspaceId}
+          onOpenPanel={
+            canOpenPanel
+              ? (childId) =>
+                  openSubagentInspector({
+                    client,
+                    hostId: host.id,
+                    agentId,
+                    workspaceId,
+                    childConversationId: childId,
+                    location: "workspace",
+                  })
+              : undefined
+          }
           initialChildId={localModalChild}
         />
       ) : null}
@@ -376,7 +476,398 @@ function SubagentPopoverBody({
   );
 }
 
-/* ─────────────────────────── Full Inspector Modal ─────────────────────────── */
+/* ─────────────────────────── Shared Subagent List & Switcher ─────────────────────────── */
+
+function SubagentListView({
+  theme,
+  items,
+  selectedId,
+  isPending,
+  status,
+  error,
+  onSelect,
+}: {
+  theme: PluginTheme;
+  items: readonly SubagentSummary[];
+  selectedId: string | null;
+  isPending: boolean;
+  status: "ready" | "waiting" | "unsupported" | undefined;
+  error: Error | null;
+  onSelect(conversationId: string): void;
+}) {
+  const { t } = useTranslation(messages);
+  const k = kit(theme);
+
+  if (error) {
+    return (
+      <View style={{ padding: 12 }}>
+        <Notice theme={theme} tone="danger" body={error.message} />
+      </View>
+    );
+  }
+
+  if (isPending) {
+    return (
+      <View style={{ padding: 12, gap: 8 }}>
+        <Skeleton theme={theme} height={46} />
+        <Skeleton theme={theme} height={46} />
+        <Skeleton theme={theme} height={46} />
+      </View>
+    );
+  }
+
+  if (items.length === 0) {
+    return (
+      <EmptyState
+        theme={theme}
+        compact
+        icon={status === "unsupported" ? "ServerOff" : status === "waiting" ? "Clock" : "GitFork"}
+        title={
+          status === "unsupported"
+            ? t("subagentUnsupported")
+            : status === "waiting"
+              ? t("subagentWaiting")
+              : t("subagentNoItems")
+        }
+      />
+    );
+  }
+
+  return (
+    <ScrollView style={{ flex: 1, minWidth: 0 }} contentContainerStyle={{ padding: 8, gap: 4 }}>
+      {items.map((entry) => {
+        const selected = selectedId === entry.conversationId;
+        const tone = subagentTone(entry.status);
+        return (
+          <Pressable
+            key={entry.conversationId}
+            accessibilityRole="button"
+            accessibilityState={{ selected }}
+            accessibilityLabel={`${entry.role}, ${t(statusMessageKey(entry.status))}`}
+            onPress={() => onSelect(entry.conversationId)}
+            style={({ hovered, pressed }: PressState) => [
+              {
+                marginLeft: Math.min(18, (entry.depth - 1) * 8),
+                paddingHorizontal: 10,
+                paddingVertical: 9,
+                borderRadius: radius.md,
+                borderWidth: 1,
+                borderColor: selected ? k.tone("accent").line : "transparent",
+                backgroundColor: selected
+                  ? k.c.raised
+                  : pressed
+                    ? k.c.press
+                    : hovered
+                      ? k.c.hover
+                      : "transparent",
+                gap: 4,
+                minWidth: 0,
+              },
+              motion(),
+            ]}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
+              <Dot theme={theme} tone={tone} size={7} ring={entry.status === "running"} />
+              <Text
+                numberOfLines={1}
+                style={[font.small, { flex: 1, minWidth: 0, flexShrink: 1, fontWeight: selected ? "600" : "500", color: k.c.fg }]}
+              >
+                {entry.role}
+              </Text>
+              {entry.depth > 1 ? <Badge theme={theme} size="xs" variant="outline" label={`L${entry.depth}`} /> : null}
+              <Badge theme={theme} size="xs" tone={tone} label={t(statusMessageKey(entry.status))} />
+            </View>
+            <Text numberOfLines={1} style={[font.caption, tabular, { minWidth: 0, flexShrink: 1, color: k.c.muted }]}>
+              {[
+                shortModelName(entry.model),
+                entry.kind === "swarm" ? "swarm" : entry.typeName,
+                t("subagentSteps", { count: entry.stepCount }),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </ScrollView>
+  );
+}
+
+function buildSelectOptions(
+  items: readonly SubagentSummary[],
+  formatStatus: (status: SubagentStatus) => string,
+  formatSteps: (count: number) => string,
+) {
+  return items.map((entry) => ({
+    value: entry.conversationId,
+    label: entry.depth > 1 ? `${"↳ ".repeat(Math.min(3, entry.depth - 1))}${entry.role}` : entry.role,
+    description: [
+      formatStatus(entry.status),
+      shortModelName(entry.model),
+      formatSteps(entry.stepCount),
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  }));
+}
+
+/* ─────────────────────────── Native AgentPanel (Wide & Narrow) ─────────────────────────── */
+
+const subagentTabStateSchema = z.object({
+  selectedId: z.string().nullable(),
+});
+const DEFAULT_TAB_STATE = { selectedId: null };
+
+export function SubagentsPanel(props: PluginAgentPanelProps) {
+  return (
+    <SubagentsPanelInner
+      key={JSON.stringify([props.host.id, props.workspaceId, props.params.agentId])}
+      {...props}
+    />
+  );
+}
+
+function SubagentsPanelInner({ theme, host, params, tab }: PluginAgentPanelProps) {
+  const agentId = params.agentId;
+  const { t } = useTranslation(messages);
+  const k = kit(theme);
+  const [panelWidth, setPanelWidth] = useState(0);
+  const [tabState, setTabState] = useTabState(tab, subagentTabStateSchema, DEFAULT_TAB_STATE);
+  const target = useSubagentTarget(host.id, agentId);
+  const [selectedId, setSelectedId] = useState<string | null>(() => target?.childId ?? tabState.selectedId);
+  const [showList, setShowList] = useState(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const lastAppliedSeqRef = useRef<number>(target?.seq ?? 0);
+
+  useEffect(() => {
+    if (target?.childId && target.childId !== tabState.selectedId) {
+      setTabState({ selectedId: target.childId });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!target || target.seq === lastAppliedSeqRef.current) return;
+    lastAppliedSeqRef.current = target.seq;
+    if (target.childId) {
+      setSelectedId(target.childId);
+      setTabState({ selectedId: target.childId });
+      setShowList(false);
+    }
+  }, [target, setTabState]);
+
+  useEffect(() => {
+    if (tabState.selectedId && !selectedId) {
+      setSelectedId(tabState.selectedId);
+    }
+  }, [tabState.selectedId, selectedId]);
+
+  const listQuery = useSubagentsList(host.id, agentId, true);
+  const items = listQuery.data?.items ?? [];
+  const running = items.filter((item) => item.status === "running").length;
+  const completed = items.filter((item) => item.status === "completed").length;
+
+  const split = panelWidth >= 680;
+  const activeItem = items.find((item) => item.conversationId === selectedId) ?? items[0] ?? null;
+
+  function selectChild(nextId: string) {
+    setSelectedId(nextId);
+    setTabState({ selectedId: nextId });
+    syncSubagentTargetSelection(host.id, agentId, nextId);
+    setShowList(false);
+  }
+
+  function handleRefreshAll() {
+    void listQuery.refetch();
+    setRefreshNonce((n) => n + 1);
+  }
+
+  return (
+    <View
+      onLayout={(event) => {
+        const nextWidth = Math.round(event.nativeEvent.layout.width);
+        if (nextWidth > 0 && nextWidth !== panelWidth) {
+          setPanelWidth(nextWidth);
+        }
+      }}
+      style={{
+        flex: 1,
+        width: "100%",
+        minWidth: 0,
+        minHeight: 0,
+        flexDirection: split ? "row" : "column",
+        backgroundColor: theme.colors.surface0,
+      }}
+    >
+      {split ? (
+        <>
+          <View
+            style={{
+              width: 268,
+              minHeight: 0,
+              borderRightWidth: 1,
+              borderColor: k.c.lineSoft,
+              backgroundColor: k.c.well,
+            }}
+          >
+            <View
+              style={{
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                minWidth: 0,
+              }}
+            >
+              <Text numberOfLines={1} style={[font.caption, tabular, { flex: 1, minWidth: 0, flexShrink: 1, color: k.c.muted }]}>
+                {items.length > 0
+                  ? t("subagentSummaryLine", { total: items.length, running, completed })
+                  : t("subagents")}
+              </Text>
+              <IconButton
+                theme={theme}
+                icon="RefreshCw"
+                label={t("refresh")}
+                busy={listQuery.isFetching}
+                onPress={() => void listQuery.refetch()}
+                size={28}
+              />
+            </View>
+            <Divider theme={theme} />
+            <SubagentListView
+              theme={theme}
+              items={items}
+              selectedId={activeItem?.conversationId ?? null}
+              isPending={listQuery.isPending}
+              status={listQuery.data?.status}
+              error={listQuery.error}
+              onSelect={selectChild}
+            />
+          </View>
+
+          <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+            {activeItem ? (
+              <SubagentDetailPane
+                key={activeItem.conversationId}
+                theme={theme}
+                hostId={host.id}
+                agentId={agentId}
+                summary={activeItem}
+              />
+            ) : (
+              <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+                <EmptyState theme={theme} icon="MousePointerClick" title={t("subagentSelectHint")} />
+              </View>
+            )}
+          </View>
+        </>
+      ) : activeItem && !showList ? (
+        <View style={{ flex: 1, width: "100%", minWidth: 0, minHeight: 0 }}>
+          <View
+            style={{
+              paddingHorizontal: 12,
+              paddingVertical: 8,
+              flexDirection: "row",
+              flexWrap: "wrap",
+              alignItems: "center",
+              gap: 6,
+              minWidth: 0,
+              backgroundColor: k.c.well,
+            }}
+          >
+            {items.length > 1 ? (
+              <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 140, minWidth: 0, maxWidth: "100%" }}>
+                <Select
+                  title={t("subagents")}
+                  icon="GitFork"
+                  value={activeItem.conversationId}
+                  options={buildSelectOptions(
+                    items,
+                    (status) => t(statusMessageKey(status)),
+                    (count) => t("subagentSteps", { count }),
+                  )}
+                  onValueChange={({ value }) => selectChild(value)}
+                />
+              </View>
+            ) : (
+              <Text numberOfLines={1} style={[font.caption, tabular, { flex: 1, minWidth: 0, flexShrink: 1, color: k.c.muted }]}>
+                {t("subagentSummaryLine", { total: items.length, running, completed })}
+              </Text>
+            )}
+            <Button
+              theme={theme}
+              size="sm"
+              variant="ghost"
+              icon="List"
+              label={t("subagentAllList")}
+              onPress={() => setShowList(true)}
+            />
+            <IconButton
+              theme={theme}
+              icon="RefreshCw"
+              label={t("refresh")}
+              busy={listQuery.isFetching}
+              onPress={handleRefreshAll}
+              size={28}
+            />
+          </View>
+          <Divider theme={theme} />
+          <SubagentDetailPane
+            key={activeItem.conversationId}
+            theme={theme}
+            hostId={host.id}
+            agentId={agentId}
+            summary={activeItem}
+            compact
+            hideRefresh
+            refreshNonce={refreshNonce}
+          />
+        </View>
+      ) : (
+        <View style={{ flex: 1, width: "100%", minWidth: 0, minHeight: 0 }}>
+          <View
+            style={{
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 6,
+              minWidth: 0,
+              backgroundColor: k.c.well,
+            }}
+          >
+            <Text numberOfLines={1} style={[font.caption, tabular, { flex: 1, minWidth: 0, flexShrink: 1, color: k.c.muted }]}>
+              {items.length > 0
+                ? t("subagentSummaryLine", { total: items.length, running, completed })
+                : t("subagents")}
+            </Text>
+            <IconButton
+              theme={theme}
+              icon="RefreshCw"
+              label={t("refresh")}
+              busy={listQuery.isFetching}
+              onPress={() => void listQuery.refetch()}
+              size={28}
+            />
+          </View>
+          <Divider theme={theme} />
+          <SubagentListView
+            theme={theme}
+            items={items}
+            selectedId={activeItem?.conversationId ?? null}
+            isPending={listQuery.isPending}
+            status={listQuery.data?.status}
+            error={listQuery.error}
+            onSelect={selectChild}
+          />
+        </View>
+      )}
+    </View>
+  );
+}
+
+/* ─────────────────────────── Fallback Single-Column Inspector Modal ─────────────────────────── */
 
 export function SubagentInspectorModal({
   open,
@@ -385,21 +876,29 @@ export function SubagentInspectorModal({
   host,
   layout,
   agentId,
+  workspaceId,
+  onOpenPanel,
   initialChildId,
 }: PluginHostProps & {
   open: boolean;
   onOpenChange(open: boolean): void;
   agentId: string;
+  workspaceId?: string | null;
+  onOpenPanel?: (childId: string | null) => boolean | void;
   initialChildId: string | null;
 }) {
   const { t } = useTranslation(messages);
   const k = kit(theme);
-  const { width: winWidth, height: winHeight } = useWindowDimensions();
-  const [containerWidth, setContainerWidth] = useState(0);
+  const { height: winHeight } = useWindowDimensions();
   const [selectedId, setSelectedId] = useState<string | null>(initialChildId);
+  const [showList, setShowList] = useState(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
 
   useEffect(() => {
-    if (initialChildId) setSelectedId(initialChildId);
+    if (initialChildId) {
+      setSelectedId(initialChildId);
+      setShowList(false);
+    }
   }, [initialChildId]);
 
   const listQuery = useSubagentsList(host.id, agentId, open);
@@ -407,52 +906,140 @@ export function SubagentInspectorModal({
   const running = items.filter((item) => item.status === "running").length;
   const completed = items.filter((item) => item.status === "completed").length;
 
-  const split = !layout.compact && (containerWidth >= 680 || (containerWidth === 0 && winWidth >= 820));
+  const activeItem = items.find((item) => item.conversationId === selectedId) ?? items[0] ?? null;
+  const bodyMinHeight = layout.compact ? 400 : Math.min(580, Math.max(400, Math.round(winHeight * 0.68)));
+  const bodyMaxHeight = layout.compact ? undefined : Math.max(440, Math.round(winHeight * 0.78));
 
-  useEffect(() => {
-    if (split && !selectedId && items.length > 0) {
-      setSelectedId(items[0].conversationId);
-    }
-  }, [split, selectedId, items]);
+  function handleSelect(nextId: string) {
+    setSelectedId(nextId);
+    setShowList(false);
+  }
 
-  const activeItem = items.find((item) => item.conversationId === selectedId) ?? (split ? items[0] ?? null : null);
-  const bodyMinHeight = layout.compact ? 420 : Math.min(620, Math.max(440, Math.round(winHeight * 0.72)));
-  const bodyMaxHeight = layout.compact ? undefined : Math.max(460, Math.round(winHeight * 0.82));
-  const desktopMinWidth = !layout.compact && winWidth >= 860 ? Math.min(880, winWidth - 64) : undefined;
+  function handleRefreshAll() {
+    void listQuery.refetch();
+    setRefreshNonce((n) => n + 1);
+  }
+
+  function handleOpenInPanel() {
+    if (!onOpenPanel) return;
+    const opened = onOpenPanel(activeItem?.conversationId ?? null);
+    if (opened !== false) onOpenChange(false);
+  }
 
   return (
     <Modal title={t("subagents")} open={open} onOpenChange={onOpenChange}>
-      <Modal.Content scrollable={false} style={{ padding: 0, flex: 1, backgroundColor: theme.colors.surface0 }}>
+      <Modal.Content scrollable={false} style={{ padding: 0, flex: 1, width: "100%", minWidth: 0, backgroundColor: theme.colors.surface0 }}>
         <View
-          onLayout={(event) => setContainerWidth(event.nativeEvent.layout.width)}
           style={{
             flex: 1,
             width: "100%",
-            minWidth: desktopMinWidth,
             maxWidth: "100%",
+            minWidth: 0,
             minHeight: bodyMinHeight,
             maxHeight: bodyMaxHeight,
-            flexDirection: split ? "row" : "column",
+            flexDirection: "column",
             backgroundColor: theme.colors.surface0,
           }}
         >
-          {split || !activeItem ? (
-            <View
-              style={{
-                width: split ? 256 : "100%",
-                flex: split ? undefined : 1,
-                minHeight: 0,
-                borderRightWidth: split ? 1 : 0,
-                borderColor: k.c.lineSoft,
-                backgroundColor: split ? k.c.well : theme.colors.surface0,
-              }}
-            >
-              <View style={{ paddingHorizontal: 12, paddingVertical: 10, flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <Text numberOfLines={1} style={[font.caption, tabular, { flex: 1, color: k.c.muted }]}>
+          {activeItem && !showList ? (
+            <View style={{ flex: 1, width: "100%", minWidth: 0, minHeight: 0 }}>
+              <View
+                style={{
+                  paddingHorizontal: 12,
+                  paddingVertical: 8,
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  gap: 6,
+                  minWidth: 0,
+                  backgroundColor: k.c.well,
+                }}
+              >
+                {items.length > 1 ? (
+                  <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 140, minWidth: 0, maxWidth: "100%" }}>
+                    <Select
+                      title={t("subagents")}
+                      icon="GitFork"
+                      value={activeItem.conversationId}
+                      options={buildSelectOptions(
+                    items,
+                    (status) => t(statusMessageKey(status)),
+                    (count) => t("subagentSteps", { count }),
+                  )}
+                      onValueChange={({ value }) => handleSelect(value)}
+                    />
+                  </View>
+                ) : (
+                  <View style={{ flex: 1, minWidth: 0 }} />
+                )}
+                <Button
+                  theme={theme}
+                  size="sm"
+                  variant="ghost"
+                  icon="ChevronLeft"
+                  label={t("subagentBackToList")}
+                  onPress={() => setShowList(true)}
+                />
+                {workspaceId && onOpenPanel ? (
+                  <Button
+                    theme={theme}
+                    size="sm"
+                    variant="secondary"
+                    icon="Maximize2"
+                    label={t("subagentOpenInPanel")}
+                    onPress={handleOpenInPanel}
+                  />
+                ) : null}
+                <IconButton
+                  theme={theme}
+                  icon="RefreshCw"
+                  label={t("refresh")}
+                  busy={listQuery.isFetching}
+                  onPress={handleRefreshAll}
+                  size={28}
+                />
+              </View>
+              <Divider theme={theme} />
+              <SubagentDetailPane
+                key={activeItem.conversationId}
+                theme={theme}
+                hostId={host.id}
+                agentId={agentId}
+                summary={activeItem}
+                compact
+                hideRefresh
+                refreshNonce={refreshNonce}
+              />
+            </View>
+          ) : (
+            <View style={{ flex: 1, width: "100%", minWidth: 0, minHeight: 0 }}>
+              <View
+                style={{
+                  paddingHorizontal: 12,
+                  paddingVertical: 10,
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  gap: 6,
+                  minWidth: 0,
+                  backgroundColor: k.c.well,
+                }}
+              >
+                <Text numberOfLines={1} style={[font.caption, tabular, { flex: 1, minWidth: 0, flexShrink: 1, color: k.c.muted }]}>
                   {items.length > 0
                     ? t("subagentSummaryLine", { total: items.length, running, completed })
                     : t("subagents")}
                 </Text>
+                {workspaceId && onOpenPanel ? (
+                  <Button
+                    theme={theme}
+                    size="sm"
+                    variant="secondary"
+                    icon="Maximize2"
+                    label={t("subagentOpenInPanel")}
+                    onPress={handleOpenInPanel}
+                  />
+                ) : null}
                 <IconButton
                   theme={theme}
                   icon="RefreshCw"
@@ -463,122 +1050,17 @@ export function SubagentInspectorModal({
                 />
               </View>
               <Divider theme={theme} />
-
-              {listQuery.isPending ? (
-                <View style={{ padding: 12, gap: 8 }}>
-                  <Skeleton theme={theme} height={46} />
-                  <Skeleton theme={theme} height={46} />
-                  <Skeleton theme={theme} height={46} />
-                </View>
-              ) : items.length === 0 ? (
-                <EmptyState
-                  theme={theme}
-                  compact
-                  icon="GitFork"
-                  title={
-                    listQuery.data?.status === "unsupported"
-                      ? t("subagentUnsupported")
-                      : listQuery.data?.status === "waiting"
-                        ? t("subagentWaiting")
-                        : t("subagentNoItems")
-                  }
-                />
-              ) : (
-                <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 8, gap: 4 }}>
-                  {items.map((entry) => {
-                    const selected = activeItem?.conversationId === entry.conversationId;
-                    const tone = subagentTone(entry.status);
-                    return (
-                      <Pressable
-                        key={entry.conversationId}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected }}
-                        accessibilityLabel={`${entry.role}, ${t(statusMessageKey(entry.status))}`}
-                        onPress={() => setSelectedId(entry.conversationId)}
-                        style={({ hovered, pressed }: PressState) => [
-                          {
-                            marginLeft: Math.min(18, (entry.depth - 1) * 8),
-                            paddingHorizontal: 10,
-                            paddingVertical: 9,
-                            borderRadius: radius.md,
-                            borderWidth: 1,
-                            borderColor: selected ? k.tone("accent").line : "transparent",
-                            backgroundColor: selected
-                              ? k.c.raised
-                              : pressed
-                                ? k.c.press
-                                : hovered
-                                  ? k.c.hover
-                                  : "transparent",
-                            gap: 4,
-                          },
-                          motion(),
-                        ]}
-                      >
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                          <Dot theme={theme} tone={tone} size={7} ring={entry.status === "running"} />
-                          <Text
-                            numberOfLines={1}
-                            style={[font.small, { flex: 1, fontWeight: selected ? "600" : "500", color: k.c.fg }]}
-                          >
-                            {entry.role}
-                          </Text>
-                          <Badge theme={theme} size="xs" tone={tone} label={t(statusMessageKey(entry.status))} />
-                        </View>
-                        <Text numberOfLines={1} style={[font.caption, tabular, { color: k.c.muted }]}>
-                          {[
-                            shortModelName(entry.model),
-                            entry.kind === "swarm" ? "swarm" : entry.typeName,
-                            t("subagentSteps", { count: entry.stepCount }),
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </ScrollView>
-              )}
-            </View>
-          ) : null}
-
-          {activeItem ? (
-            <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-              {!split ? (
-                <>
-                  <View style={{ paddingHorizontal: 12, paddingVertical: 8, flexDirection: "row", alignItems: "center", gap: 8 }}>
-                    <Button
-                      theme={theme}
-                      size="sm"
-                      icon="ChevronLeft"
-                      label={t("subagentBackToList")}
-                      onPress={() => setSelectedId(null)}
-                    />
-                    <View style={{ flex: 1 }} />
-                    {items.length > 1 ? (
-                      <Badge
-                        theme={theme}
-                        size="xs"
-                        label={`${items.findIndex((i) => i.conversationId === activeItem.conversationId) + 1} / ${items.length}`}
-                      />
-                    ) : null}
-                  </View>
-                  <Divider theme={theme} />
-                </>
-              ) : null}
-              <SubagentDetailPane
-                key={activeItem.conversationId}
+              <SubagentListView
                 theme={theme}
-                hostId={host.id}
-                agentId={agentId}
-                summary={activeItem}
+                items={items}
+                selectedId={activeItem?.conversationId ?? null}
+                isPending={listQuery.isPending}
+                status={listQuery.data?.status}
+                error={listQuery.error}
+                onSelect={handleSelect}
               />
             </View>
-          ) : split ? (
-            <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-              <EmptyState theme={theme} icon="MousePointerClick" title={t("subagentSelectHint")} />
-            </View>
-          ) : null}
+          )}
         </View>
       </Modal.Content>
     </Modal>
@@ -592,11 +1074,17 @@ function SubagentDetailPane({
   hostId,
   agentId,
   summary,
+  compact = false,
+  hideRefresh = false,
+  refreshNonce = 0,
 }: {
   theme: PluginTheme;
   hostId: string;
   agentId: string;
   summary: SubagentSummary;
+  compact?: boolean;
+  hideRefresh?: boolean;
+  refreshNonce?: number;
 }) {
   const { t } = useTranslation(messages);
   const toast = useToast();
@@ -622,6 +1110,15 @@ function SubagentDetailPane({
       return currentStatus === "running" ? 3_000 : false;
     },
   });
+
+  const { refetch: refetchDetail } = detailQuery;
+  const lastRefreshNonceRef = useRef(refreshNonce);
+  useEffect(() => {
+    if (refreshNonce !== lastRefreshNonceRef.current) {
+      lastRefreshNonceRef.current = refreshNonce;
+      void refetchDetail();
+    }
+  }, [refreshNonce, refetchDetail]);
 
   const detail = detailQuery.data;
   const liveSummary = detail?.summary ?? summary;
@@ -662,15 +1159,18 @@ function SubagentDetailPane({
   });
 
   return (
-    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.xl, gap: space.lg }}>
+    <ScrollView
+      style={{ flex: 1, width: "100%", minWidth: 0 }}
+      contentContainerStyle={{ padding: compact ? space.lg : space.xl, gap: space.lg, minWidth: 0 }}
+    >
       {/* Header Metadata */}
-      <View style={{ gap: space.sm }}>
-        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.sm }}>
+      <View style={{ gap: space.sm, minWidth: 0 }}>
+        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.sm, minWidth: 0 }}>
           <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-            <Text accessibilityRole="header" selectable style={[font.heading, { color: k.c.fg }]}>
+            <Text accessibilityRole="header" selectable style={[font.heading, { color: k.c.fg, flexShrink: 1 }]}>
               {liveSummary.role}
             </Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, minWidth: 0 }}>
               <Badge theme={theme} size="sm" dot tone={tone} label={t(statusMessageKey(liveSummary.status))} />
               {liveSummary.kind === "swarm" ? <Badge theme={theme} size="xs" variant="outline" icon="Network" label="swarm" /> : null}
               {liveSummary.typeName && liveSummary.typeName !== "swarm" ? (
@@ -696,13 +1196,15 @@ function SubagentDetailPane({
               ) : null}
             </View>
           </View>
-          <IconButton
-            theme={theme}
-            icon="RefreshCw"
-            label={t("refresh")}
-            busy={detailQuery.isFetching}
-            onPress={() => void detailQuery.refetch()}
-          />
+          {!hideRefresh ? (
+            <IconButton
+              theme={theme}
+              icon="RefreshCw"
+              label={t("refresh")}
+              busy={detailQuery.isFetching}
+              onPress={() => void detailQuery.refetch()}
+            />
+          ) : null}
         </View>
       </View>
 
@@ -710,13 +1212,13 @@ function SubagentDetailPane({
 
       {/* Section 1: Task Brief (Prompt) */}
       {promptText ? (
-        <Card theme={theme} variant="well" padding={space.lg}>
+        <Card theme={theme} variant="well" padding={space.lg} style={{ minWidth: 0 }}>
           <SectionTitle
             theme={theme}
             icon="FileText"
             title={t("subagentPrompt")}
             trailing={
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
                 {longPrompt ? (
                   <Button
                     theme={theme}
@@ -739,7 +1241,7 @@ function SubagentDetailPane({
           <Text
             selectable
             numberOfLines={longPrompt && !promptExpanded ? 6 : undefined}
-            style={[font.body, { color: k.c.fg }]}
+            style={[font.body, { color: k.c.fg, flexShrink: 1 }]}
           >
             {promptText}
           </Text>
@@ -753,6 +1255,7 @@ function SubagentDetailPane({
           variant="raised"
           tone={liveSummary.status === "completed" ? "success" : undefined}
           padding={space.lg}
+          style={{ minWidth: 0 }}
         >
           <SectionTitle
             theme={theme}
@@ -768,14 +1271,23 @@ function SubagentDetailPane({
               />
             }
           />
-          <View style={{ padding: space.md, borderRadius: radius.md, backgroundColor: k.c.bg, borderWidth: 1, borderColor: k.c.lineSoft }}>
+          <View
+            style={{
+              padding: space.md,
+              borderRadius: radius.md,
+              backgroundColor: k.c.bg,
+              borderWidth: 1,
+              borderColor: k.c.lineSoft,
+              minWidth: 0,
+            }}
+          >
             <Markdown>{latestStreamReply}</Markdown>
           </View>
         </Card>
       ) : null}
 
       {/* Section 3: Full Execution Trace */}
-      <View style={{ gap: space.md }}>
+      <View style={{ gap: space.md, minWidth: 0 }}>
         <SectionTitle
           theme={theme}
           icon="Activity"
@@ -796,7 +1308,7 @@ function SubagentDetailPane({
             <EmptyState theme={theme} compact icon="Loader" title={t("subagentNoTrace")} />
           )
         ) : (
-          <View style={{ gap: space.sm }}>
+          <View style={{ gap: space.sm, minWidth: 0 }}>
             {traceEntries.map((entry, idx) => (
               <TraceEntryRow
                 key={`${entry.kind}-${entry.stepIndex ?? idx}-${idx}`}
@@ -827,15 +1339,17 @@ function TraceEntryRow({
 
   if (entry.kind === "message") {
     return (
-      <Card theme={theme} variant="outline" padding={space.md}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+      <Card theme={theme} variant="outline" padding={space.md} style={{ minWidth: 0 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
           <Icon name="Send" size={13} color={k.c.accent} />
-          <Text style={[font.small, { fontWeight: "600", color: k.c.fg, flex: 1 }]}>{t("subagentMessage")}</Text>
+          <Text numberOfLines={1} style={[font.small, { fontWeight: "600", color: k.c.fg, flex: 1, minWidth: 0, flexShrink: 1 }]}>
+            {t("subagentMessage")}
+          </Text>
           {entry.stepIndex !== null ? (
-            <Text style={[font.caption, tabular, { color: k.c.faint }]}>#{entry.stepIndex}</Text>
+            <Text style={[font.caption, tabular, { color: k.c.faint, flexShrink: 0 }]}>#{entry.stepIndex}</Text>
           ) : null}
         </View>
-        <Text selectable style={[font.small, { color: k.c.fg }]}>
+        <Text selectable style={[font.small, { color: k.c.fg, flexShrink: 1 }]}>
           {entry.text}
         </Text>
       </Card>
@@ -853,30 +1367,31 @@ function TraceEntryRow({
           paddingHorizontal: 10,
           paddingVertical: 8,
           gap: 6,
+          minWidth: 0,
         }}
       >
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded }}
           onPress={() => setExpanded((prev) => !prev)}
-          style={{ flexDirection: "row", alignItems: "center", gap: 7 }}
+          style={{ flexDirection: "row", alignItems: "center", gap: 7, minWidth: 0 }}
         >
           <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={13} color={k.c.muted} />
           <Icon name="Sparkles" size={13} color={k.c.muted} />
-          <Text style={[font.small, { fontWeight: "600", color: k.c.muted }]}>{t("subagentThinking")}</Text>
+          <Text style={[font.small, { fontWeight: "600", color: k.c.muted, flexShrink: 0 }]}>{t("subagentThinking")}</Text>
           {!expanded ? (
-            <Text numberOfLines={1} style={[font.caption, { flex: 1, color: k.c.faint }]}>
+            <Text numberOfLines={1} style={[font.caption, { flex: 1, minWidth: 0, flexShrink: 1, color: k.c.faint }]}>
               {entry.text.replace(/\s+/g, " ")}
             </Text>
           ) : (
-            <View style={{ flex: 1 }} />
+            <View style={{ flex: 1, minWidth: 0 }} />
           )}
           {entry.stepIndex !== null ? (
-            <Text style={[font.caption, tabular, { color: k.c.faint }]}>#{entry.stepIndex}</Text>
+            <Text style={[font.caption, tabular, { color: k.c.faint, flexShrink: 0 }]}>#{entry.stepIndex}</Text>
           ) : null}
         </Pressable>
         {expanded ? (
-          <Text selectable style={[font.small, { color: k.c.muted }]}>
+          <Text selectable style={[font.small, { color: k.c.muted, flexShrink: 1 }]}>
             {entry.text}
           </Text>
         ) : null}
@@ -886,21 +1401,28 @@ function TraceEntryRow({
 
   if (entry.kind === "reply") {
     return (
-      <Card theme={theme} variant="raised" padding={space.md}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+      <Card theme={theme} variant="raised" padding={space.md} style={{ minWidth: 0 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
           <Icon name="MessageSquare" size={13} color={k.c.accent} />
-          <Text style={[font.small, { fontWeight: "600", color: k.c.fg, flex: 1 }]}>{t("subagentReplyEntry")}</Text>
+          <Text numberOfLines={1} style={[font.small, { fontWeight: "600", color: k.c.fg, flex: 1, minWidth: 0, flexShrink: 1 }]}>
+            {t("subagentReplyEntry")}
+          </Text>
           {entry.stepIndex !== null ? (
-            <Text style={[font.caption, tabular, { color: k.c.faint }]}>#{entry.stepIndex}</Text>
+            <Text style={[font.caption, tabular, { color: k.c.faint, flexShrink: 0 }]}>#{entry.stepIndex}</Text>
           ) : null}
         </View>
-        <Markdown>{entry.text}</Markdown>
+        <View style={{ minWidth: 0 }}>
+          <Markdown>{entry.text}</Markdown>
+        </View>
       </Card>
     );
   }
 
   // tool_call
+  const fullSummary = entry.summary?.trim() || null;
+  const compactSummary = fullSummary ? compactToolSummary(fullSummary) : "";
   const hasOutput = !!entry.output;
+  const canExpand = hasOutput || !!fullSummary;
   const statusIcon =
     entry.status === "completed"
       ? "CircleCheck"
@@ -928,18 +1450,19 @@ function TraceEntryRow({
         paddingHorizontal: 10,
         paddingVertical: 8,
         gap: 6,
+        minWidth: 0,
       }}
     >
       <Pressable
         accessibilityRole="button"
-        disabled={!hasOutput}
-        accessibilityState={{ expanded: hasOutput ? expanded : false }}
+        disabled={!canExpand}
+        accessibilityState={{ expanded: canExpand ? expanded : false }}
         onPress={() => {
-          if (hasOutput) setExpanded((prev) => !prev);
+          if (canExpand) setExpanded((prev) => !prev);
         }}
-        style={{ flexDirection: "row", alignItems: "center", gap: 7 }}
+        style={{ flexDirection: "row", alignItems: "center", gap: 7, minWidth: 0 }}
       >
-        {hasOutput ? (
+        {canExpand ? (
           <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={13} color={k.c.muted} />
         ) : (
           <View style={{ width: 13 }} />
@@ -953,32 +1476,57 @@ function TraceEntryRow({
             backgroundColor: k.c.well,
             borderWidth: 1,
             borderColor: k.c.lineSoft,
+            maxWidth: "45%",
+            minWidth: 0,
+            flexShrink: 1,
           }}
         >
-          <Text numberOfLines={1} style={[font.caption, mono(), { color: k.c.fg, fontWeight: "600" }]}>
+          <Text numberOfLines={1} style={[font.caption, mono(), { color: k.c.fg, fontWeight: "600", flexShrink: 1 }]}>
             {entry.name}
           </Text>
         </View>
-        <Text numberOfLines={1} style={[font.small, { flex: 1, color: k.c.muted }]}>
-          {entry.summary ?? ""}
+        <Text numberOfLines={1} style={[font.small, { flex: 1, minWidth: 0, flexShrink: 1, color: k.c.muted }]}>
+          {compactSummary}
         </Text>
         {entry.stepIndex !== null ? (
-          <Text style={[font.caption, tabular, { color: k.c.faint }]}>#{entry.stepIndex}</Text>
+          <Text style={[font.caption, tabular, { color: k.c.faint, flexShrink: 0 }]}>#{entry.stepIndex}</Text>
         ) : null}
       </Pressable>
-      {hasOutput && expanded ? (
-        <View
-          style={{
-            padding: 10,
-            borderRadius: radius.sm,
-            backgroundColor: k.c.well,
-            borderWidth: 1,
-            borderColor: k.c.lineSoft,
-          }}
-        >
-          <Text selectable style={[font.caption, mono(), { color: k.c.fg, lineHeight: 17 }]}>
-            {entry.output}
-          </Text>
+      {canExpand && expanded ? (
+        <View style={{ gap: 6, minWidth: 0 }}>
+          {fullSummary ? (
+            <View
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 7,
+                borderRadius: radius.sm,
+                backgroundColor: k.c.bg,
+                borderWidth: 1,
+                borderColor: k.c.lineSoft,
+                minWidth: 0,
+              }}
+            >
+              <Text selectable style={[font.caption, mono(), { color: k.c.fg, lineHeight: 17, flexShrink: 1 }]}>
+                {fullSummary}
+              </Text>
+            </View>
+          ) : null}
+          {hasOutput ? (
+            <View
+              style={{
+                padding: 10,
+                borderRadius: radius.sm,
+                backgroundColor: k.c.well,
+                borderWidth: 1,
+                borderColor: k.c.lineSoft,
+                minWidth: 0,
+              }}
+            >
+              <Text selectable style={[font.caption, mono(), { color: k.c.fg, lineHeight: 17, flexShrink: 1 }]}>
+                {entry.output}
+              </Text>
+            </View>
+          ) : null}
         </View>
       ) : null}
     </View>

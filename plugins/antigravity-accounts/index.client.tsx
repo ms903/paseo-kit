@@ -1,7 +1,7 @@
 import { contributeArtifacts } from "./client/artifacts/module";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { AccountPopover, AccountsScreen, AccountsSettingsScreen, DraftAccount, QuotaShortcut } from "./client/accounts";
-import { SubagentPillIcon, SubagentPopover } from "./client/subagents";
+import { SubagentPillIcon, SubagentPopover, SubagentsPanel } from "./client/subagents";
 import { contributeTools, TaskPopover } from "./client/tools";
 import { messages } from "./client/messages";
 import { ACCOUNT, accountId, INITIAL_ROUTE, isAgy, list, refreshQuotas, sessionAccount, sessionSwitch } from "./shared/accounts";
@@ -44,7 +44,7 @@ export default function contribute(client: PluginClientContext) {
       button: {
         title: messages.message("subagents"),
         icon: (props) => <SubagentPillIcon {...props} report={reportSubagents} />,
-        behavior: { kind: "popover", Content: (props) => <SubagentPopover {...props} report={reportSubagents} /> },
+        behavior: { kind: "popover", Content: (props) => <SubagentPopover {...props} client={client} report={reportSubagents} /> },
       },
     });
     function reportSubagents(running: number, total: number) {
@@ -127,6 +127,23 @@ export default function contribute(client: PluginClientContext) {
   const title = messages.message("title");
   const cleanup = [
     contributeTools(client),
+    client.addAgentPanel({
+      id: "subagents",
+      title: messages.message("subagents"),
+      icon: "GitFork",
+      locations: ["workspace", "explorer"],
+      Component: SubagentsPanel,
+    }),
+    client.addCommandCenterItem({
+      id: "open-subagents",
+      context: "agent",
+      title: messages.message("subagentOpenCommand"),
+      icon: "GitFork",
+      keywords: ["subagents", "swarm", "agent", "trace", "子代理", "轨迹"],
+      onSelect({ openPanel }) {
+        openPanel("subagents");
+      },
+    }),
     client.addSettingsScreen({ id: "accounts", title, icon: "UserRound", Component: AccountsSettingsScreen }),
     client.addScreen({ id: "accounts", title, Component: AccountsScreen }),
     contributeArtifacts(client),
