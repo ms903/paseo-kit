@@ -1,7 +1,7 @@
-import type { PluginClientContext } from "@getpaseo/plugin/client";
+import type { PluginClientContext, PluginWorkspaceLayout, PluginWorkspaceLayoutState } from "@getpaseo/plugin/client";
 import { useSyncExternalStore } from "react";
-import { closeRpc, hostRpc, openRpc, readRpc } from "../shared/download";
-import { base64ToBytes, readFocusedTab, openSaveSink, type SaveSink } from "./web";
+import { closeRpc, openRpc, readRpc } from "../shared/download";
+import { base64ToBytes, openSaveSink, type SaveSink } from "./web";
 
 type Rpc = PluginClientContext["rpc"];
 
@@ -134,32 +134,30 @@ export async function downloadFile(rpc: Rpc, workspaceId: string, path: string):
 }
 
 /**
- * The daemon's server ID, fetched once. With several hosts connected, each host's copy of the plugin
- * hears the shortcut; only the one that owns the workspace on screen answers it.
+ * Reads the file path of the currently focused Paseo file preview (`paseo/file`) from official
+ * workspace layout state. Returns `null` when the focused tab is not a file preview.
  */
-export function createHostCheck(rpc: Rpc): (serverId: string) => boolean {
-  let own: string | null = null;
-  let pending = false;
-  function identify() {
-    if (own !== null || pending) return;
-    pending = true;
-    void rpc(hostRpc, {}).then((result) => { own = result.serverId; })
-      .catch(() => {}).finally(() => { pending = false; });
-  }
-  identify();
-  return (serverId) => {
-    identify();
-    return own === serverId;
-  };
+export function getFocusedFilePath(layout: PluginWorkspaceLayoutState | null | undefined): string | null {
+  if (!layout) return null;
+  const activeId =
+    layout.focusedTabId ??
+    (layout.explorer.visible
+      ? layout.panes.find((pane) => pane.kind === "explorer")?.activeTabId ?? null
+      : null);
+  if (!activeId) return null;
+  const tab = layout.tabs.find((entry) => entry.id === activeId);
+  if (!tab || tab.panelId !== "paseo/file") return null;
+  const filePath = tab.params.path;
+  return typeof filePath === "string" && filePath.length > 0 ? filePath : null;
 }
 
 /**
- * Claims the save shortcut only for a focused file preview on this host.
+ * Claims the save action only when the active/focused workspace tab is a `paseo/file` preview.
+ * Returns `false` for non-file tabs so the save shortcut is not intercepted.
  */
-export function downloadFocusedFile(rpc: Rpc, ownsServer: (serverId: string) => boolean): boolean {
-  const focused = readFocusedTab();
-  if (!focused || !ownsServer(focused.serverId)) return false;
-  if (!focused.filePath) return false;
-  void downloadFile(rpc, focused.workspaceId, focused.filePath);
+export function downloadFocusedFile(rpc: Rpc, workspaceId: string, layout: PluginWorkspaceLayout): boolean {
+  const filePath = getFocusedFilePath(layout.get());
+  if (!filePath) return false;
+  void downloadFile(rpc, workspaceId, filePath);
   return true;
 }

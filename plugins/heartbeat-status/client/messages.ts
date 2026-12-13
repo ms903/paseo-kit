@@ -14,7 +14,7 @@ export const messages = defineTranslations({ resources: {
     showBranch: "Git branch", showPath: "Directory", showLabels: "Labels", showActivity: "Running subagent count",
     showHeartbeat: "Heartbeat label", reset: "Restore layout defaults", reload: "Retry", loading: "Loading…",
     empty: "No workspaces", host: "Host", project: "Project", options: "Layout settings", pinned: "Pinned",
-    done: "Idle", needs_input: "Needs input", failed: "Failed", attention: "Needs attention", busy: "Running",
+    done: "Idle", needs_input: "Needs input", failed: "Failed", attention: "Needs attention", busy: "Running", waiting: "Waiting",
   },
   "zh-CN": {
     title: "会话管理", layout: "工作区布局", activity: "会话活动",
@@ -28,6 +28,6 @@ export const messages = defineTranslations({ resources: {
     recent: "最近活动", name: "名称", showBranch: "Git 分支", showPath: "目录", showLabels: "标签",
     showActivity: "运行中的子 Agent 数量", showHeartbeat: "心跳文字", reset: "恢复默认布局", reload: "重试",
     loading: "正在读取…", empty: "暂无工作区", host: "主机", project: "项目", options: "布局设置", pinned: "已置顶",
-    done: "空闲", needs_input: "需要输入", failed: "失败", attention: "需要注意", busy: "运行中",
+    done: "空闲", needs_input: "需要输入", failed: "失败", attention: "需要注意", busy: "运行中", waiting: "等待中",
   },
 } });

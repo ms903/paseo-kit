@@ -11,9 +11,9 @@ export function contributeRecovery(client: PluginClientContext) {
     return state.enabled && !state.legacy;
   }, () => {
     const panel = client.addWorkspacePanel({ id: "closed", title: recoveryText.message("heading"), icon: "ArchiveRestore",
-      context: "workspace", locations: ["workspace", "explorer"], Component: ClosedAgentsPanel });
+      locations: ["workspace", "explorer"], Component: ClosedAgentsPanel });
     const command = client.addCommandCenterItem({ id: "reopen-closed-agent", title: recoveryText.message("reopen"), icon: "ArchiveRestore",
-      keywords: ["closed", "restore", "tab", "找回", "恢复"], context: "workspace", onSelect({ openPanel }) { openPanel("closed"); } });
+      keywords: ["closed", "restore", "tab", "找回", "恢复"], context: "workspace", onSelect({ workspaceLayout }) { workspaceLayout.open({ panelId: "closed" }); } });
     return () => { command(); panel(); };
   });
   return () => { stop(); screen(); };

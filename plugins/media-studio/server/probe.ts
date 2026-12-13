@@ -1,7 +1,7 @@
 import path from "node:path";
 import { mediaKindOf } from "../shared/media";
 import type { MediaInfo } from "../shared/rpc";
-import { heavy } from "./ffmpeg";
+import { abortError, heavy } from "./ffmpeg";
 import { ffmpegOn, type Located, type MediaHost } from "./hosts";
 
 /** What the player needs beyond the public info to decide whether video can be sent as it is. */
@@ -59,18 +59,40 @@ export async function statLocated(location: Located): Promise<{ size: number; mt
   return { size: stats.size, mtimeMs: stats.mtimeMs, modifiedAt: new Date(stats.mtimeMs).toISOString() };
 }
 
+function raceSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortError(signal));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 /** Probes a file once per version (location, size, modification time). */
-export async function probe(location: Located): Promise<ProbeDetails> {
-  const stats = await statLocated(location);
+export async function probe(location: Located, options?: { signal?: AbortSignal }): Promise<ProbeDetails> {
+  const signal = options?.signal;
+  if (signal?.aborted) throw abortError(signal);
+  const stats = await raceSignal(statLocated(location), signal);
+  if (signal?.aborted) throw abortError(signal);
   const key = `${location.ref}\u0000${stats.size}\u0000${stats.mtimeMs}`;
   let entry = memo.get(key);
   if (!entry) {
-    entry = heavy(() => probeUncached(location, stats));
+    entry = heavy(() => probeUncached(location, stats, signal), signal);
     memo.set(key, entry);
     entry.catch(() => memo.delete(key));
     if (memo.size > MAX_ENTRIES) memo.delete(memo.keys().next().value!);
   }
-  return entry;
+  return raceSignal(entry, signal);
 }
 
 interface Stream {
@@ -93,10 +115,12 @@ interface Parsed {
   streams: Stream[];
 }
 
-async function probeUncached(location: Located, stats: { size: number; modifiedAt: string }): Promise<ProbeDetails> {
+async function probeUncached(location: Located, stats: { size: number; modifiedAt: string }, signal?: AbortSignal): Promise<ProbeDetails> {
+  if (signal?.aborted) throw abortError(signal);
   const { host, path: file } = location;
-  const { ffprobe } = await host.tools();
-  const parsed = ffprobe ? await probeWithFfprobe(host, ffprobe, file) : await probeWithFfmpeg(host, file);
+  const { ffprobe } = await raceSignal(host.tools(), signal);
+  if (signal?.aborted) throw abortError(signal);
+  const parsed = ffprobe ? await probeWithFfprobe(host, ffprobe, file, signal) : await probeWithFfmpeg(host, file, signal);
   const video = parsed.streams.find((stream) => stream.kind === "video") ?? null;
   const audio = parsed.streams.find((stream) => stream.kind === "audio") ?? null;
   const byExtension = mediaKindOf(file);
@@ -145,9 +169,10 @@ function toNumber(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-async function probeWithFfprobe(host: MediaHost, ffprobe: string, file: string): Promise<Parsed> {
+async function probeWithFfprobe(host: MediaHost, ffprobe: string, file: string, signal?: AbortSignal): Promise<Parsed> {
   const result = await host.run(ffprobe, ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file], {
     timeoutMs: 30_000,
+    signal,
   });
   if (result.code !== 0) throw new Error(result.stderr.trim().split("\n").at(-1) || `Cannot read ${path.basename(file)}`);
   const json = JSON.parse(result.stdout.toString()) as {
@@ -200,9 +225,10 @@ function splitTopLevel(text: string): string[] {
 }
 
 /** For hosts with ffmpeg but no ffprobe: reads the stream summary `ffmpeg -i` prints. */
-async function probeWithFfmpeg(host: MediaHost, file: string): Promise<Parsed> {
-  const ffmpeg = await ffmpegOn(host);
-  const result = await host.run(ffmpeg, ["-hide_banner", "-nostdin", "-i", file], { timeoutMs: 30_000 });
+async function probeWithFfmpeg(host: MediaHost, file: string, signal?: AbortSignal): Promise<Parsed> {
+  if (signal?.aborted) throw abortError(signal);
+  const ffmpeg = await raceSignal(ffmpegOn(host), signal);
+  const result = await host.run(ffmpeg, ["-hide_banner", "-nostdin", "-i", file], { timeoutMs: 30_000, signal });
   const text = result.stderr;
   const durationMatch = /Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/.exec(text);
   const duration = durationMatch ? Number(durationMatch[1]) * 3600 + Number(durationMatch[2]) * 60 + Number(durationMatch[3]) : null;

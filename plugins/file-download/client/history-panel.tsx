@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useWorkspace, type PluginClientContext, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { copyText, FlatList, Icon, useToast } from "@getpaseo/plugin/client/react-native";
+import { copyText, FlatList, Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useMemo } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import {

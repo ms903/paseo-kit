@@ -21,7 +21,7 @@ const INPUT_ZONE =
 const CODE_ZONE =
   'code, pre, [data-pmono], [data-bccode], [data-paseo-markdown-tag="code"], [data-paseo-markdown-tag="pre"], [data-paseo-markdown-fence-source]';
 const NATIVE_MATH =
-  'math, mjx-container, .MathJax, .katex, [data-paseo-latex], [data-testid="better-paseo-formula-image"]';
+  'math, mjx-container, .MathJax, .katex, [data-math-source], [role="math"], [data-paseo-latex], [data-testid="better-paseo-formula-image"]';
 const UI_SKIP =
   '[data-pbl-output], [data-paseo-markdown-ignore="true"], [data-enrm-admonition-title], [aria-hidden="true"], button, [role="button"], svg, script, style';
 const NATIVE_UNIT =

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import contribute from "../plugins/heartbeat-status/index.server";
 import { workspaceActivity } from "../plugins/heartbeat-status/server/activity";
+import { resolveLocalListenTarget } from "../plugins/heartbeat-status/server/provider-activity";
 import { activityRpc } from "../plugins/heartbeat-status/shared/activity";
 import { recoveryOwner } from "../plugins/heartbeat-status/shared/recovery/settings";
 
@@ -31,4 +32,43 @@ test("active recovery owner reports settings and legacy takeover independently",
       }
     }
   } finally { await dispose(); }
+});
+
+test("resolveLocalListenTarget accepts loopback, unix sockets, and local NIC IPv4/IPv6 addresses including Tailscale while rejecting remote hosts", () => {
+  const nics = {
+    lo: [
+      { address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4", mac: "00:00:00:00:00:00", internal: true, cidr: "127.0.0.1/8" },
+      { address: "::1", netmask: "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", family: "IPv6", mac: "00:00:00:00:00:00", internal: true, cidr: "::1/128", scopeid: 0 },
+    ],
+    tailscale0: [
+      { address: "100.100.33.2", netmask: "255.255.255.255", family: "IPv4", mac: "00:00:00:00:00:00", internal: false, cidr: "100.100.33.2/32" },
+      { address: "fd7a:115c:a1e0::1", netmask: "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", family: "IPv6", mac: "00:00:00:00:00:00", internal: false, cidr: "fd7a:115c:a1e0::1/128", scopeid: 0 },
+    ],
+    eth0: [
+      { address: "fe80::1", netmask: "ffff:ffff:ffff:ffff::", family: "IPv6", mac: "aa:bb:cc:dd:ee:ff", internal: false, cidr: "fe80::1/64", scopeid: 2 },
+    ],
+  } as unknown as ReturnType<typeof import("node:os").networkInterfaces>;
+
+  assert.equal(resolveLocalListenTarget("6767", nics), "127.0.0.1:6767");
+  assert.equal(resolveLocalListenTarget("127.0.0.1:6767", nics), "127.0.0.1:6767");
+  assert.equal(resolveLocalListenTarget("0.0.0.0:6767", nics), "127.0.0.1:6767");
+  assert.equal(resolveLocalListenTarget("localhost:6767", nics), "127.0.0.1:6767");
+  assert.equal(resolveLocalListenTarget("[::1]:6767", nics), "[::1]:6767");
+  assert.equal(resolveLocalListenTarget("[::]:6767", nics), "[::1]:6767");
+  assert.equal(resolveLocalListenTarget("unix:///tmp/paseo.sock", nics), "unix:///tmp/paseo.sock");
+  assert.equal(resolveLocalListenTarget("/tmp/paseo.sock", nics), "/tmp/paseo.sock");
+
+  // Tailscale and local interface IPv4 / IPv6 addresses
+  assert.equal(resolveLocalListenTarget("100.100.33.2:6767", nics), "100.100.33.2:6767");
+  assert.equal(resolveLocalListenTarget("tcp://100.100.33.2:6767", nics), "100.100.33.2:6767");
+  assert.equal(resolveLocalListenTarget("[fd7a:115c:a1e0::1]:6767", nics), "[fd7a:115c:a1e0::1]:6767");
+  assert.equal(resolveLocalListenTarget("[FD7A:115C:A1E0:0000::1]:6767", nics), "[FD7A:115C:A1E0:0000::1]:6767");
+  assert.equal(resolveLocalListenTarget("[fe80::1%eth0]:6767", nics), "[fe80::1%eth0]:6767");
+
+  // Unassigned remote IPs, foreign hostnames, and invalid ports must be rejected
+  assert.equal(resolveLocalListenTarget("100.100.99.99:6767", nics), undefined);
+  assert.equal(resolveLocalListenTarget("[2001:db8::1]:6767", nics), undefined);
+  assert.equal(resolveLocalListenTarget("evil.example:6767", nics), undefined);
+  assert.equal(resolveLocalListenTarget("100.100.33.2:0", nics), undefined);
+  assert.equal(resolveLocalListenTarget("100.100.33.2:70000", nics), undefined);
 });

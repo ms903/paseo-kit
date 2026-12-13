@@ -1,5 +1,11 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { useSyncExternalStore } from "react";
+import { z } from "zod";
+
+export const mediaPanelParamsSchema = z.object({
+  path: z.string().optional(),
+});
+export type MediaPanelParams = z.output<typeof mediaPanelParamsSchema>;
 
 // Client-wide state for one host's copy of the plugin: the plugin context, requests to show a file
 // in the Media panel, and the transfer list. Each connected host evaluates its own bundle, so this
@@ -41,22 +47,12 @@ function createStore<T>(initial: T) {
   };
 }
 
-/** The file each workspace's Media panel should show next; `seq` makes repeated requests distinct. */
-const openRequests = createStore<ReadonlyMap<string, { path: string; seq: number }>>(new Map());
-let nextSeq = 1;
-
 /** Shows `path` in the Media panel of `workspaceId` and focuses the panel. */
 export function openInMediaPanel(workspaceId: string, path: string | null): void {
-  if (path) {
-    const next = new Map(openRequests.get());
-    next.set(workspaceId, { path, seq: nextSeq++ });
-    openRequests.set(next);
-  }
-  getPluginClient().openPanel("media", { workspaceId });
-}
-
-export function useOpenRequest(workspaceId: string): { path: string; seq: number } | null {
-  return useSyncExternalStore(openRequests.subscribe, () => openRequests.get().get(workspaceId) ?? null);
+  getPluginClient().workspaceLayout(workspaceId).open({
+    panelId: "media",
+    ...(path ? { params: { path } } : {}),
+  });
 }
 
 export interface Transfer {

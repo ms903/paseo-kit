@@ -1,56 +1,93 @@
 import type { PluginCleanup } from "@getpaseo/plugin";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { createHostCheck, downloadFile, downloadFocusedFile } from "./client/downloads";
+import { downloadFocusedFile, notify } from "./client/downloads";
 import { message, translateClient } from "./client/messages";
 import { createHistoryPanel } from "./client/history-panel";
 import { DownloadSettingsScreen } from "./client/settings-screen";
 import { watchSaveShortcut } from "./client/shortcut-settings";
 import { NoticeHost } from "./client/notice-host";
-import { isWeb, listenForSaveShortcut, readFocusedTab } from "./client/web";
+import { isCommandCenterFocused, isEditableElementFocused, isWeb } from "./client/web";
+
+const DOWNLOAD_ACTION_ID = "download-current-file";
 
 export default function contribute(client: PluginClientContext): PluginCleanup {
-  client.addSettingsScreen({ id: "downloads", title: message("downloads"), icon: "Download", Component: DownloadSettingsScreen });
+  const cleanups: PluginCleanup[] = [];
 
-  if (isWeb) client.addCommandCenterItem({
-    id: "download-current-file",
-    title: message("download"),
-    icon: "Download",
-    keywords: ["download", "save", "file", "export", "下载", "保存"],
-    context: "workspace",
-    onSelect({ workspace, rpc }) {
-      const focused = readFocusedTab();
-      // Paseo shows a thrown error as a toast.
-      if (!focused?.filePath || focused.workspaceId !== workspace.id ||
-          (workspace.hostId && focused.serverId !== workspace.hostId)) {
-        throw new Error(translateClient(client, "notAFile"));
-      }
-      void downloadFile(rpc, workspace.id, focused.filePath);
-    },
-  });
-  client.addCommandCenterItem({
-    id: "open-downloads",
-    title: message("open"),
-    icon: "FolderDown",
-    keywords: ["download", "history", "files", "下载", "记录"],
-    context: "workspace",
-    onSelect({ openPanel }) {
-      openPanel("downloads");
-    },
-  });
-  client.addWorkspacePanel({
-    id: "downloads",
-    title: message("downloads"),
-    icon: "FolderDown",
-    context: "workspace",
-    locations: ["workspace", "explorer"],
-    Component: createHistoryPanel(client.rpc),
-  });
-  client.addSidebarFooterItem({ id: "notices", title: message("notices"), Component: NoticeHost });
+  cleanups.push(
+    client.addSettingsScreen({ id: "downloads", title: message("downloads"), icon: "Download", Component: DownloadSettingsScreen }),
+  );
 
-  // Paseo removes registered UI on unload. Only web has a shortcut listener to release.
-  if (!isWeb) return () => {};
-  const ownsServer = createHostCheck(client.rpc);
-  return watchSaveShortcut(client, () => listenForSaveShortcut((event) => {
-    if (downloadFocusedFile(client.rpc, ownsServer)) event.preventDefault();
-  }));
+  if (isWeb) {
+    cleanups.push(
+      client.addAction({
+        id: DOWNLOAD_ACTION_ID,
+        title: message("download"),
+        icon: "Download",
+        context: "workspace",
+        run({ workspace, workspaceLayout, rpc }) {
+          const fromCommandCenter = isCommandCenterFocused();
+          if (!fromCommandCenter && isEditableElementFocused()) {
+            return { handled: false } as unknown as void;
+          }
+          if (downloadFocusedFile(rpc, workspace.id, workspaceLayout)) return;
+          if (fromCommandCenter) {
+            notify({ message: translateClient(client, "notAFile"), variant: "info" });
+            return;
+          }
+          return { handled: false } as unknown as void;
+        },
+      }),
+    );
+    cleanups.push(
+      client.addCommandCenterItem({
+        id: DOWNLOAD_ACTION_ID,
+        action: DOWNLOAD_ACTION_ID,
+        keywords: ["download", "save", "file", "export", "下载", "保存"],
+      }),
+    );
+  }
+
+  cleanups.push(
+    client.addCommandCenterItem({
+      id: "open-downloads",
+      title: message("open"),
+      icon: "FolderDown",
+      keywords: ["download", "history", "files", "下载", "记录"],
+      context: "workspace",
+      onSelect({ workspaceLayout }) {
+        workspaceLayout.open({ panelId: "downloads" });
+      },
+    }),
+  );
+
+  cleanups.push(
+    client.addWorkspacePanel({
+      id: "downloads",
+      title: message("downloads"),
+      icon: "FolderDown",
+      locations: ["workspace", "explorer"],
+      Component: createHistoryPanel(client.rpc),
+    }),
+  );
+
+  cleanups.push(
+    client.addSidebarFooterItem({ id: "notices", title: message("notices"), Component: NoticeHost }),
+  );
+
+  if (isWeb) {
+    cleanups.push(
+      watchSaveShortcut(client, () =>
+        client.addKeybinding({
+          action: DOWNLOAD_ACTION_ID,
+          combo: "Mod+S",
+        }),
+      ),
+    );
+  }
+
+  return () => {
+    for (const stop of [...cleanups].reverse()) {
+      void stop?.();
+    }
+  };
 }

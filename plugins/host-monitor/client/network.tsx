@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Icon } from "@getpaseo/plugin/client/react-native";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { Text, View } from "react-native";
 import type { HostSample } from "../shared/stats";
 import { formatRate } from "./format";

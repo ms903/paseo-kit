@@ -9,7 +9,6 @@ export default function contribute(client: PluginClientContext) {
     id: "closed",
     title: message("heading"),
     icon: "ArchiveRestore",
-    context: "workspace",
     locations: ["workspace", "explorer"],
     Component: ClosedAgentsPanel,
   });
@@ -19,8 +18,8 @@ export default function contribute(client: PluginClientContext) {
     icon: "ArchiveRestore",
     keywords: ["closed", "archived", "restore", "undo", "tab", "unarchive", "找回", "恢复"],
     context: "workspace",
-    onSelect({ openPanel }) {
-      openPanel("closed");
+    onSelect({ workspaceLayout }) {
+      workspaceLayout.open({ panelId: "closed" });
     },
   });
   return () => {};

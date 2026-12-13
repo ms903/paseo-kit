@@ -3,7 +3,8 @@
   "name": "Closed agents",
   "description": "Legacy compatibility plugin merged into Workspace Sessions (heartbeat-status). Retained only for existing installations; use heartbeat-status for new installs.",
   "requirements": {
-    "paseo": ">=0.11.1"
+    "paseo": ">=0.21.0",
+    "app": ">=0.20.0"
   },
   "translations": {
     "zh-CN": {

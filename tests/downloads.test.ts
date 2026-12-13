@@ -5,33 +5,18 @@ import vm from "node:vm";
 import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { PluginWorkspaceLayout, PluginWorkspaceLayoutState } from "@getpaseo/plugin/client";
 import { createTransferStore } from "../plugins/file-download/server/transfers";
 import { CHUNK_BYTES } from "../plugins/file-download/shared/download";
 
-interface Preview {
-  path: string;
-  host?: string;
-  focused?: boolean;
-  visible?: boolean;
-  inSheet?: boolean;
-}
-
-function renderedFile({ path, host = "host", focused = true, visible = true, inSheet = false }: Preview) {
-  // RetainedPanel's mounted View has WorkspacePaneContent as its direct React child.
-  const props = {
-    isWorkspaceFocused: true,
-    isPaneFocused: focused,
-    content: { paneContextValue: { serverId: host, workspaceId: "work", target: { kind: "file", path } } },
-  };
-  const parentElement = { __reactProps$test: { children: inSheet ? { props: { children: { props } } } : { props } }, parentElement: null };
+function makeLayout(state: PluginWorkspaceLayoutState): PluginWorkspaceLayout {
   return {
-    parentElement,
-    getClientRects: () => ({ length: visible ? 1 : 0 }),
-    closest: () => inSheet ? parentElement : null,
-  };
+    workspaceId: "work",
+    get: () => state,
+  } as unknown as PluginWorkspaceLayout;
 }
 
-async function client(picker: boolean, previews: Preview[] = [], localStorage?: { getItem(key: string): string }, sheetOpen = false) {
+async function client(picker: boolean) {
   const events: string[] = [],
     written: Uint8Array[] = [];
   let aborted = false;
@@ -93,15 +78,6 @@ async function client(picker: boolean, previews: Preview[] = [], localStorage?: 
     atob,
     Blob,
     URL,
-    location: { pathname: "/h/host/workspace/work" },
-    localStorage,
-    document: {
-      querySelectorAll: (selector: string) => {
-        if (selector === '[data-testid="workspace-file-pane"]') return previews.map(renderedFile);
-        if (selector === '[data-testid="sheet-tab-body"]' && sheetOpen) return [{ getClientRects: () => ({ length: 1 }) }];
-        return [];
-      },
-    },
   };
   context.exports = context.module.exports;
   vm.runInNewContext(bundle.outputFiles[0].text, context);
@@ -135,59 +111,106 @@ test("streams chunks to disk, invokes picker during the gesture and releases ser
   assert.equal(calls.at(-1), "download.close");
 });
 
-test("two windows showing the same workspace download their own focused previews despite a stale shared layout", async () => {
+test("downloads focused paseo/file tab via workspaceLayout.get() including paths outside the workspace", async () => {
   const leftFile = String.raw`C:\reports\figure.csv`;
   const rightFile = "/exports/figure.csv";
-  const raw = JSON.stringify({
-    state: { layoutByWorkspace: { "host:work": {
-      focusedPaneId: "p", root: { kind: "pane", pane: { id: "p", focusedTabId: "stale",
-        tabs: [{ tabId: "stale", target: { kind: "file", path: rightFile } }],
-      } },
-    } } },
-  });
-  const sharedStorage = { getItem: () => raw };
-  const left = await client(true, [{ path: leftFile }, { path: rightFile, focused: false }], sharedStorage);
-  const right = await client(true, [{ path: leftFile, visible: false }, { path: rightFile }], sharedStorage);
+  const left = await client(true);
+  const right = await client(true);
   const paths: string[] = [];
   const rpc = async (contract: { name: string }, input: { path: string }) => {
     if (contract.name !== "download.open") return {};
     paths.push(input.path);
     return { transferId: "t", name: "figure.csv", size: 0 };
   };
-  assert.equal(left.api.downloadFocusedFile(rpc, () => true), true);
-  assert.equal(right.api.downloadFocusedFile(rpc, () => true), true);
+  const leftLayout = makeLayout({
+    panes: [{ id: "p1", kind: "main", tabIds: ["t1", "t2"], activeTabId: "t1" }],
+    tabs: [
+      { id: "t1", paneId: "p1", panelId: "paseo/file", params: { path: leftFile }, locations: ["workspace"], title: "figure.csv", modified: false },
+      { id: "t2", paneId: "p1", panelId: "paseo/file", params: { path: rightFile }, locations: ["workspace"], title: "figure.csv", modified: false },
+    ],
+    focusedPaneId: "p1",
+    focusedTabId: "t1",
+    explorer: { visible: false },
+  });
+  const rightLayout = makeLayout({
+    panes: [{ id: "p1", kind: "main", tabIds: ["t1", "t2"], activeTabId: "t2" }],
+    tabs: [
+      { id: "t1", paneId: "p1", panelId: "paseo/file", params: { path: leftFile }, locations: ["workspace"], title: "figure.csv", modified: false },
+      { id: "t2", paneId: "p1", panelId: "paseo/file", params: { path: rightFile }, locations: ["workspace"], title: "figure.csv", modified: false },
+    ],
+    focusedPaneId: "p1",
+    focusedTabId: "t2",
+    explorer: { visible: false },
+  });
+  assert.equal(left.api.downloadFocusedFile(rpc, "work", leftLayout), true);
+  assert.equal(right.api.downloadFocusedFile(rpc, "work", rightLayout), true);
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(paths, [leftFile, rightFile]);
   assert.equal(left.suggestedName(), "figure.csv");
   assert.equal(right.suggestedName(), "figure.csv");
 });
 
-test("ignores ambiguous, wrong-host and background previews, and uses a focused sheet", async () => {
-  const failRpc = () => { throw Error("unexpected RPC"); };
-  const other = await client(true, [{ path: "wrong", host: "other" }]);
-  const ambiguous = await client(true, [{ path: "a" }, { path: "b" }]);
-  const sheetOverFile = await client(true, [{ path: "under.md" }], undefined, true);
-  for (const page of [other, ambiguous, sheetOverFile]) {
-    assert.equal(page.api.downloadFocusedFile(failRpc, () => true), false);
-  }
-  const fileSheet = await client(true, [{ path: "under.md" }, { path: "sheet.md", inSheet: true }], undefined, true);
-  assert.equal(fileSheet.api.downloadFocusedFile(async () => ({ transferId: "t", size: 0 }), () => true), true);
-  assert.equal(fileSheet.suggestedName(), "sheet.md");
-});
-
-test("waits for the shortcut host identity and retries an initially failed lookup", async () => {
+test("ignores non-file tabs even when a background file tab exists, and supports compact sheets and visible explorer fallback", async () => {
   const c = await client(true);
-  let attempts = 0;
-  const owns = c.api.createHostCheck(async () => {
-    if (++attempts === 1) throw new Error("reconnecting");
-    return { serverId: "host" };
+  const failRpc = () => { throw Error("unexpected RPC"); };
+
+  // Focused tab is an agent tab, background file tab is open in another pane
+  const agentFocused = makeLayout({
+    panes: [
+      { id: "main", kind: "main", tabIds: ["agent-1"], activeTabId: "agent-1" },
+      { id: "exp", kind: "explorer", tabIds: ["file-1"], activeTabId: "file-1" },
+    ],
+    tabs: [
+      { id: "agent-1", paneId: "main", panelId: "paseo/agent", params: { agentId: "a1" }, locations: ["workspace"], title: "Agent", modified: false },
+      { id: "file-1", paneId: "exp", panelId: "paseo/file", params: { path: "/tmp/under.md" }, locations: ["workspace", "explorer"], title: "under.md", modified: false },
+    ],
+    focusedPaneId: "main",
+    focusedTabId: "agent-1",
+    explorer: { visible: true },
   });
-  assert.equal(owns("other"), false);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(owns("host"), false);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(owns("other"), false);
-  assert.equal(owns("host"), true);
+  // Focused tab is downloads history panel
+  const historyFocused = makeLayout({
+    panes: [{ id: "main", kind: "main", tabIds: ["dl"], activeTabId: "dl" }],
+    tabs: [{ id: "dl", paneId: "main", panelId: "file-download/downloads", params: {}, locations: ["workspace", "explorer"], title: "Downloads", modified: false }],
+    focusedPaneId: "main",
+    focusedTabId: "dl",
+    explorer: { visible: false },
+  });
+  // Hidden explorer with no focused main tab
+  const hiddenExplorer = makeLayout({
+    panes: [],
+    tabs: [{ id: "file-1", paneId: "exp", panelId: "paseo/file", params: { path: "/tmp/hidden.md" }, locations: ["explorer"], title: "hidden.md", modified: false }],
+    focusedPaneId: null,
+    focusedTabId: null,
+    explorer: { visible: false },
+  });
+  for (const layout of [agentFocused, historyFocused, hiddenExplorer]) {
+    assert.equal(c.api.downloadFocusedFile(failRpc, "work", layout), false);
+  }
+
+  // Compact sheet file preview (`paneId: null`, `focusedTabId` points to the top sheet)
+  const fileSheet = makeLayout({
+    panes: [{ id: "main", kind: "main", tabIds: ["agent-1"], activeTabId: "agent-1" }],
+    tabs: [
+      { id: "agent-1", paneId: "main", panelId: "paseo/agent", params: { agentId: "a1" }, locations: ["workspace"], title: "Agent", modified: false },
+      { id: "sheet-1", paneId: null, panelId: "paseo/file", params: { path: "/outside/sheet.md" }, locations: ["workspace"], title: "sheet.md", modified: false },
+    ],
+    focusedPaneId: "main",
+    focusedTabId: "sheet-1",
+    explorer: { visible: false },
+  });
+  assert.equal(c.api.downloadFocusedFile(async () => ({ transferId: "t", size: 0 }), "work", fileSheet), true);
+  assert.equal(c.suggestedName(), "sheet.md");
+
+  // Visible explorer fallback when no main tab is focused
+  const explorerOnly = makeLayout({
+    panes: [{ id: "exp", kind: "explorer", tabIds: ["file-1"], activeTabId: "file-1" }],
+    tabs: [{ id: "file-1", paneId: "exp", panelId: "paseo/file", params: { path: "/outside/exp.txt" }, locations: ["explorer"], title: "exp.txt", modified: false }],
+    focusedPaneId: null,
+    focusedTabId: null,
+    explorer: { visible: true },
+  });
+  assert.equal(c.api.getFocusedFilePath(explorerOnly.get()), "/outside/exp.txt");
 });
 
 test("an atomic save between chunks aborts the old transfer and a new download reads the updated file", async () => {
@@ -229,12 +252,20 @@ test("rejects large memory fallback before reading file data and leaves agent-ta
   );
   assert.equal(reads, 0);
   assert.equal(c.api.useDownloadRecords()[0].status, "failed");
+  const emptyLayout = makeLayout({
+    panes: [],
+    tabs: [],
+    focusedPaneId: null,
+    focusedTabId: null,
+    explorer: { visible: false },
+  });
   assert.equal(
     c.api.downloadFocusedFile(
       () => {
         throw Error("unexpected RPC");
       },
-      () => true,
+      "w",
+      emptyLayout,
     ),
     false,
   );

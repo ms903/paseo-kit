@@ -1,4 +1,4 @@
-import { useToast } from "@getpaseo/plugin/client/react-native";
+import { useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef } from "react";
 import { subscribeNotices, type Notice } from "./downloads";
 import { localizeDownloadError, useDownloadLabels, type Translate } from "./messages";

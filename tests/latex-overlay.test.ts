@@ -979,3 +979,81 @@ test("wakes pending streaming units when Fiber props stabilize without DOM mutat
   assert.equal(doc.activeTimers(), 0);
   assert.equal(doc.body.querySelector("[data-paseo-latex]"), null);
 });
+
+test("skips Paseo 0.20+ native [data-math-source] and [role=math] placeholders before KaTeX lazy-loads without DOM interference", () => {
+  const doc = createMockDocument();
+
+  // Paseo 0.20+ pre-KaTeX placeholder with both role="math" and data-math-source (no .katex yet)
+  const nativePlaceholderP = doc.createElement("p");
+  const preKatexSpan = doc.createElement("span");
+  preKatexSpan.setAttribute("role", "math");
+  preKatexSpan.setAttribute("data-display", "block");
+  preKatexSpan.setAttribute("data-math-source", "E = mc^2");
+  preKatexSpan.textContent = "$$E = mc^2$$";
+  nativePlaceholderP.append(preKatexSpan);
+
+  // Node with only data-math-source
+  const sourceOnlyP = doc.createElement("p");
+  const sourceOnlySpan = doc.createElement("span");
+  sourceOnlySpan.setAttribute("data-math-source", "a^2 + b^2");
+  sourceOnlySpan.textContent = "$a^2 + b^2$";
+  sourceOnlyP.append("Result: ", sourceOnlySpan);
+
+  // Node with only role="math" inside a native table cell
+  const nativeTable = doc.createElement("table");
+  const tr = doc.createElement("tr");
+  const roleOnlyCell = doc.createElement("td");
+  const roleOnlySpan = doc.createElement("span");
+  roleOnlySpan.setAttribute("role", "math");
+  roleOnlySpan.textContent = "$\\alpha + \\beta$";
+  roleOnlyCell.append(roleOnlySpan);
+  tr.append(roleOnlyCell);
+  nativeTable.append(tr);
+
+  // Better Paseo block delegated to host <Markdown> (emits [data-math-source] before KaTeX loads)
+  const bpSurface = doc.createElement("div");
+  bpSurface.setAttribute("data-bcselection", "");
+  const bpBlock = doc.createElement("div");
+  bpBlock.setAttribute("data-bcblock", "");
+  bpBlock.__reactFiber$test = {
+    memoizedProps: { raw: "$$\\int_0^1 x\\,dx$$", open: false, first: true, id: "b-native", context: {} },
+  };
+  const bpNativeSpan = doc.createElement("span");
+  bpNativeSpan.setAttribute("role", "math");
+  bpNativeSpan.setAttribute("data-math-source", "\\int_0^1 x\\,dx");
+  bpNativeSpan.textContent = "$$\\int_0^1 x\\,dx$$";
+  bpBlock.append(bpNativeSpan);
+  bpSurface.append(bpBlock);
+
+  // Plain fallback paragraph without native math attributes still renders normally
+  const fallbackP = doc.createElement("p");
+  fallbackP.textContent = "Fallback $x_1 + y_1$";
+
+  doc.body.append(nativePlaceholderP, sourceOnlyP, nativeTable, bpSurface, fallbackP);
+
+  const untouchedSnapshots = [preKatexSpan, sourceOnlySpan, roleOnlySpan, bpNativeSpan].map(el => ({
+    el,
+    text: el.textContent,
+    childCount: el.childNodes.length,
+    firstData: (el.firstChild as MockText | null)?.data,
+  }));
+
+  const handle = observeBetterPaseo(doc as unknown as Document, makeTypeset(doc), () => true);
+  try {
+    for (const host of [nativePlaceholderP, sourceOnlyP, nativeTable, bpSurface]) {
+      assert.equal(host.querySelector("[data-paseo-latex]"), null);
+      assert.equal(host.querySelector("[data-pbl-output]"), null);
+      assert.equal(host.hasAttribute("data-pbl-source"), false);
+    }
+    for (const snap of untouchedSnapshots) {
+      assert.equal(snap.el.textContent, snap.text);
+      assert.equal(snap.el.childNodes.length, snap.childCount);
+      assert.equal((snap.el.firstChild as MockText | null)?.data, snap.firstData);
+    }
+    // Non-native fallback paragraph is still typeset
+    assert.equal(fallbackP.querySelector('[data-paseo-latex="inline"]')?.getAttribute("data-tex"), "x_1 + y_1");
+  } finally {
+    handle.stop();
+  }
+  assert.equal(doc.body.querySelector("[data-paseo-latex]"), null);
+});

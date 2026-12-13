@@ -1,10 +1,10 @@
-import { settingsRpc } from "@getpaseo/plugin";
+import { settingsRpc, type PluginCleanup } from "@getpaseo/plugin";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { downloadSettings } from "../shared/settings";
 
 /** The first read and reconnects must respect a previously disabled shortcut. */
-export function watchSaveShortcut(client: Pick<PluginClientContext, "paseo" | "rpc">, listen: () => () => void) {
-  let unlisten: (() => void) | undefined;
+export function watchSaveShortcut(client: Pick<PluginClientContext, "paseo" | "rpc">, listen: () => PluginCleanup) {
+  let unlisten: PluginCleanup | undefined;
   let nextRead = 0;
   const contract = settingsRpc(downloadSettings.id).read;
   function refresh() {

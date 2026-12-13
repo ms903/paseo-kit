@@ -1,6 +1,6 @@
 # LaTeX Math Companion
 
-在 Paseo 网页版与桌面端自动排版行内和块级 LaTeX 数学公式。**无论是否安装 Better Paseo、也无论 Better Paseo 是否开启「回复使用插件 Markdown」**，都能在 Paseo 原生回复、Better Paseo 回复、段落/列表混排块级公式、表格、思考摘要以及插件 `<Markdown>` 预览面板中正常渲染。KaTeX 和字体已内联打包，公式在当前客户端本地排版。
+在 Paseo 网页版与桌面端自动排版行内和块级 LaTeX 数学公式。**Paseo `0.20+` 已原生内置 KaTeX 数学公式渲染**；在 `0.20+` 环境下，本插件会自动避让宿主生成的 `[data-math-source]` 与 `[role="math"]` 原生数学节点（含 KaTeX 懒加载前的过渡文本节点），避免与 React DOM 发生冲突，同时继续兜底旧版宿主（`0.14–0.19`）与未被原生接管的边缘场景。KaTeX 和字体已内联打包，公式在当前客户端本地排版。
 
 ## 从 GitHub 安装
 
@@ -22,7 +22,7 @@ paseo plugin install git:ms903/paseo-kit:plugins/paseo-latex-companion
 
 ## 使用 ZIP 安装
 
-下载预构建的 [LaTeX Companion 1.2.0 ZIP](https://github.com/ms903/paseo-kit/releases/download/paseo-latex-companion-v1.2.0/Paseo-LaTeX-Companion-1.2.0.zip)。
+下载预构建的 [LaTeX Companion 1.2.1 ZIP](https://github.com/ms903/paseo-kit/releases/download/paseo-latex-companion-v1.2.1/Paseo-LaTeX-Companion-1.2.1.zip)。
 
 1. 将 ZIP 解压到运行 **Paseo 守护进程** 的机器上，保留解压目录。如果连接的是 WSL 或远程主机，请使用那台主机上的目录。
 2. 在该主机的 **设置 → 插件 → 插件来源** 中填入包含 `paseo-plugin.json` 的目录绝对路径，点击安装。也可在终端执行 `paseo plugin install "目录的绝对路径"`。预构建包可以直接安装，无需运行 npm。
@@ -37,8 +37,9 @@ paseo plugin install git:ms903/paseo-kit:plugins/paseo-latex-companion
 ## 兼容范围
 
 本插件用于 Paseo 网页端和使用网页渲染的桌面端，采用双引擎自适应渲染：
+- **Paseo `0.20+` 原生 KaTeX 避让**：Paseo `0.20+` 与新版 Better Paseo 已内置 KaTeX 渲染；本插件会自动跳过所有 `[data-math-source]` 与 `[role="math"]` 原生数学节点（即使在宿主动态加载 `katex` 资源前的瞬间也不会改写文本节点），实现零冲突共存；
 - **Better Paseo 模式**：支持助手回复、思考摘要、子代理/工具卡片与表格公式排版；
-- **Paseo 原生与 `<Markdown>` 面板模式**：在未安装 Better Paseo、关闭其 Markdown 接管、以及原生思考摘要与各类 `<Markdown>` 预览面板中直接排版公式，未受损的文本节点原地替换以保留原生文件链接交互。
+- **旧版 Paseo 原生与 `<Markdown>` 面板模式**：在 Paseo `<0.20`、未安装 Better Paseo、关闭其 Markdown 接管以及未被原生委托的边缘场景中直接排版公式，未受损的文本节点原地替换以保留原生文件链接交互。
 
 原生 iOS 和 Android 客户端保持空安全入口，不访问任何浏览器 DOM 全局对象。所有渲染仅以非破坏镜像方式附加，停用本插件或关闭表格公式开关即可无损恢复原始 DOM。
 
