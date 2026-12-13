@@ -15,11 +15,22 @@ import { createSessionMatcher } from "../plugins/ccusage-stats/server/sessions";
 import { PARENT_AGENT_LABEL, SESSION_PAGE_SIZE, type SessionUsage } from "../plugins/ccusage-stats/shared/usage";
 
 let isolatedGemini: string;
+let isolatedCache: string;
 const originalGemini = process.env.GEMINI_DIR;
-before(async () => { isolatedGemini = await mkdtemp(path.join(os.tmpdir(), "ccusage-empty-gemini-")); process.env.GEMINI_DIR = isolatedGemini; });
+const originalCache = process.env.XDG_CACHE_HOME;
+before(async () => {
+  isolatedGemini = await mkdtemp(path.join(os.tmpdir(), "ccusage-empty-gemini-"));
+  isolatedCache = await mkdtemp(path.join(os.tmpdir(), "ccusage-empty-cache-"));
+  process.env.GEMINI_DIR = isolatedGemini;
+  process.env.XDG_CACHE_HOME = isolatedCache;
+});
 after(async () => {
   if (originalGemini === undefined) delete process.env.GEMINI_DIR; else process.env.GEMINI_DIR = originalGemini;
-  await rm(isolatedGemini, { recursive: true, force: true });
+  if (originalCache === undefined) delete process.env.XDG_CACHE_HOME; else process.env.XDG_CACHE_HOME = originalCache;
+  await Promise.all([
+    rm(isolatedGemini, { recursive: true, force: true }),
+    rm(isolatedCache, { recursive: true, force: true }),
+  ]);
 });
 
 test("identifies ccusage timeouts, termination signals, and quiet exit codes", () => {
