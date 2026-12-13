@@ -3,15 +3,15 @@
 | 插件 | 版本 | 在 Paseo 中可以看到的变化 |
 | --- | --- | --- |
 | Antigravity 工作台 | 0.11.0 | 升级 Paseo 0.21.3 SDK 与 `workspaceLayout`：纯插件原生子代理面板支持「并排分屏（`beside`）」「标签页」「右侧抽屉」、动态标签页标题、Zod `params.childId` 原地切换与已关闭会话停轮询（无需旧 `0.18` 补丁）；全量迁移异步 `addHook`，支持 `paseo plugin require antigravity-accounts` 必选保护。[截图](images/quota-phone.png) |
-| Token Usage | 0.7.1 | 提供 Antigravity、Codex、Grok 请求记录：紧凑表格、来源与模型筛选、缓存异常、费用与计时详情；手机端使用可展开列表。[设计与数据口径](request-records.md) |
-| [Colab 状态](../plugins/colab-status) | 0.2.1 | 左下角显示剩余 CU 和活动机器数。详情中可对照账号色标看余额分布，并查看近期 CU/h 变化。 |
-| 主机监控 | 0.2.1 | 上传与下载按同一刻度上下对照，显示可比的实际速率。修复较慢刷新间隔导致速率或 CPU 用量误报为零的问题。[截图](images/network-traffic.png) |
-| 会话管理 | 0.4.1 | 可在已关闭会话中按标题、模型和服务商搜索；多个关键词可组合匹配，保留最近关闭的顺序。[截图](images/closed-session-filter.png) |
-| 文件下载 | 0.2.2 | 将进行中的下载置顶，单独列出历史记录。清理历史时仍可查看和取消活动下载。[截图](images/download-queue.png) |
-| 媒体工作室 | 0.2.1 | 传输队列可展开查看完整列表，正在进行和可续传的任务都有入口。[截图](images/media-transfers.png) |
-| LaTeX Companion | 1.1.4 | 在设置页的表格单元格内实时预览字号和公式开关。[截图](images/formula-settings.png) |
+| Token Usage | 0.8.0 | 提供 Antigravity、Codex、Grok 请求记录：紧凑表格、来源与模型筛选、缓存异常、费用与计时详情；手机端使用可展开列表。[设计与数据口径](request-records.md) |
+| [Colab 状态](../plugins/colab-status) | 0.2.2 | 左下角显示剩余 CU 和活动机器数。详情中可对照账号色标看余额分布，并查看近期 CU/h 变化。 |
+| 主机监控 | 0.2.2 | 上传与下载按同一刻度上下对照，显示可比的实际速率。修复较慢刷新间隔导致速率或 CPU 用量误报为零的问题。[截图](images/network-traffic.png) |
+| 会话管理 | 0.5.0 | 可在已关闭会话中按标题、模型和服务商搜索；多个关键词可组合匹配，保留最近关闭的顺序。[截图](images/closed-session-filter.png) |
+| 文件下载 | 0.3.0 | 将进行中的下载置顶，单独列出历史记录。清理历史时仍可查看和取消活动下载。[截图](images/download-queue.png) |
+| 媒体工作室 | 0.3.0 | 传输队列可展开查看完整列表，正在进行和可续传的任务都有入口。[截图](images/media-transfers.png) |
+| LaTeX Companion | 1.2.1 | 在设置页的表格单元格内实时预览字号和公式开关。[截图](images/formula-settings.png) |
 | Antigravity Artifacts（兼容旧版） | 0.2.3 | 已并入 Antigravity 工作台，目录仅作存量安装升级兼容保留。同步升级至 Paseo 0.21.3 SDK（`workspaceLayout.open`、`paseo >= 0.20.0`、`app >= 0.20.0`），独立版和工作台内置版共用同一文件列表布局。 |
-| Tab Recovery（兼容旧版） | 0.2.1 | 已并入会话管理，目录仅作存量安装升级兼容保留。独立版的已关闭会话面板同步支持标题、模型和服务商搜索。 |
+| Tab Recovery（兼容旧版） | 0.2.2 | 已并入会话管理，目录仅作存量安装升级兼容保留。独立版的已关闭会话面板同步支持标题、模型和服务商搜索。 |
 
 ## 在 Paseo 中的效果
 
