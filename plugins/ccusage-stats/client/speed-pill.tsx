@@ -1,5 +1,5 @@
 import { useSettings, type PluginButtonIconProps } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/react-native";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef } from "react";
 import { CCUSAGE_SETTINGS } from "../shared/settings";
 import { useFocusedAgentComposer, type ReadAgentComposer } from "./composer-focus";

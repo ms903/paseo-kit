@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View, type PressableStateCallbackType } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { Icon, Select } from "@getpaseo/plugin/client/ui";
-import { canonicalRequestSession, requestsRpc, type RequestFilters, type RequestPage } from "../shared/requests";
+import { AgentChat, Icon, Modal, Select, useToast } from "@getpaseo/plugin/client/ui";
+import { canonicalRequestSession, requestsRpc, type RequestFilters, type RequestPage, type RequestRow } from "../shared/requests";
+import { canNavigateToAgent, hasNativeComponent, ProviderGlyph } from "./provider-icon";
 import { REQUEST_TABLE_MIN_WIDTH, RequestTable, requestTime } from "./request-table";
 import { useRequestText } from "./request-messages";
 import { Tabs, toneColors } from "./tremor/blocks";
@@ -25,10 +26,15 @@ function parseProviderParam(provider?: string): RequestFilters["provider"] {
 
 /** Agy Powertools' search + scoped filters + dense ledger, adapted to Paseo surfaces. */
 export function RequestRecords({ theme, host, layout, navigation, params }: PluginScreenProps) {
-  const { t, locale } = useRequestText(), rpc = useRpc(requestsRpc), force = useRef(false);
+  const { t, locale } = useRequestText(), rpc = useRpc(requestsRpc), toast = useToast(), force = useRef(false);
   const [width, setWidth] = useState(layout.compact ? 360 : 1080);
   const [text, setText] = useState("");
   const [showFilters, setShowFilters] = useState(false);
+  const [previewRow, setPreviewRow] = useState<RequestRow | null>(null);
+  const openAgent = canNavigateToAgent(navigation)
+    ? (agentId: string) => navigation!.openAgent({ agentId, serverId: host.id })
+    : undefined;
+  const canPreview = hasNativeComponent(Modal) && hasNativeComponent(AgentChat);
   const initialTreeAgentId = params.treeAgentId?.trim() || undefined;
   const initialProvider = parseProviderParam(params.provider);
   const initialSession = !initialTreeAgentId && params.session
@@ -404,12 +410,90 @@ export function RequestRecords({ theme, host, layout, navigation, params }: Plug
       {controls(data)}
     </View>}
     {query.isPending ? <View style={{ gap: 8 }}>{[0, 1, 2, 3, 4].map(i => <Skeleton key={i} theme={theme} height={compact ? 54 : 34} />)}</View> :
-      data?.rows.length ? compact ? <RequestTable key={host.id + ":" + JSON.stringify(filters)} theme={theme} rows={data.rows} compact
-        openAgent={agentId => navigation?.openAgent({ agentId, serverId: host.id })} /> :
+      data?.rows.length ? compact ? <RequestTable key={host.id + ":" + JSON.stringify(filters)} theme={theme} hostId={host.id} rows={data.rows} compact
+        openAgent={openAgent} onPreview={canPreview ? setPreviewRow : undefined} /> :
         <ScrollView horizontal contentContainerStyle={{ flexGrow: 1 }} style={{ maxWidth: "100%" }}>
-          <View style={{ flex: 1, minWidth: Math.max(width, REQUEST_TABLE_MIN_WIDTH) }}><RequestTable key={host.id + ":" + JSON.stringify(filters)} theme={theme} rows={data.rows}
-            compact={false} openAgent={agentId => navigation?.openAgent({ agentId, serverId: host.id })} /></View>
+          <View style={{ flex: 1, minWidth: Math.max(width, REQUEST_TABLE_MIN_WIDTH) }}><RequestTable key={host.id + ":" + JSON.stringify(filters)} theme={theme} hostId={host.id} rows={data.rows}
+            compact={false} openAgent={openAgent} onPreview={canPreview ? setPreviewRow : undefined} /></View>
         </ScrollView> : data && !data.indexing ? <EmptyState theme={theme} icon="ListFilter" title={t("empty")} body={t("noSource")} /> : null}
     {data && data.total > data.pageSize && <View style={{ alignItems: "flex-end" }}>{controls(data)}</View>}
+    {canPreview ? (
+      <Modal
+        title={previewRow?.title?.trim() || previewRow?.model || t("previewTitle")}
+        icon={previewRow ? <ProviderGlyph provider={previewRow.provider} hostId={host.id} size={16} color={k.c.fg} /> : undefined}
+        open={Boolean(previewRow?.agentId)}
+        onOpenChange={(open) => { if (!open) setPreviewRow(null); }}
+      >
+        <Modal.Content scrollable={false} style={{ padding: 0, flex: 1 }}>
+          {previewRow?.agentId ? (
+            <View testID="request-preview-modal-body" style={{ flex: 1, minHeight: 0 }}>
+              <View
+                testID="request-preview-summary"
+                style={{
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  paddingHorizontal: 14,
+                  paddingVertical: 10,
+                  borderBottomWidth: 1,
+                  borderBottomColor: k.c.lineSoft,
+                  backgroundColor: k.c.well,
+                }}
+              >
+                <View style={{ flex: 1, minWidth: 180, gap: 3 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
+                    <ProviderGlyph provider={previewRow.provider} hostId={host.id} size={14} color={k.c.fg} />
+                    <Text numberOfLines={1} style={[font.small, { fontWeight: "600", color: k.c.fg, flexShrink: 1 }]}>
+                      {previewRow.model ?? t("unknown")}{previewRow.effort ? ` · ${previewRow.effort}` : ""}
+                    </Text>
+                    <Badge theme={theme} size="xs" tone="neutral" variant="outline" label={t("readOnlyPreview")} />
+                  </View>
+                  <Text numberOfLines={1} style={[font.caption, tabular, { color: k.c.muted }]}>
+                    {[
+                      requestTime(previewRow.durationMs ?? previewRow.ttftMs),
+                      previewRow.speed !== null && Number.isFinite(previewRow.speed) ? `${previewRow.speed.toFixed(1)} tok/s` : null,
+                      previewRow.cost !== null && Number.isFinite(previewRow.cost) ? formatCost(previewRow.cost) : null,
+                      previewRow.cacheHit !== null && Number.isFinite(previewRow.cacheHit)
+                        ? `${previewRow.cacheHit.toFixed(1)}% ${t("cacheShort")}`
+                        : null,
+                    ].filter((item): item is string => Boolean(item && item !== "—")).join(" · ") || (
+                      Number.isFinite(previewRow.at) ? new Date(previewRow.at).toLocaleString(locale) : "—"
+                    )}
+                  </Text>
+                </View>
+                {openAgent ? (
+                  <Button
+                    theme={theme}
+                    testID="request-preview-open-agent"
+                    size="sm"
+                    variant="secondary"
+                    trailingIcon="ArrowUpRight"
+                    label={t("openConversationShort")}
+                    onPress={() => {
+                      const agentId = previewRow.agentId;
+                      setPreviewRow(null);
+                      if (!agentId) return;
+                      void Promise.resolve()
+                        .then(() => openAgent(agentId))
+                        .catch((error) => toast.show(error instanceof Error && error.message ? error.message : t("unknown")));
+                    }}
+                  />
+                ) : null}
+              </View>
+              <View testID="request-preview-chat-container" style={{ flex: 1, minHeight: 420, backgroundColor: k.c.bg }}>
+                <AgentChat
+                  testID="request-preview-agent-chat"
+                  agentId={previewRow.agentId}
+                  hostId={host.id}
+                  composer={false}
+                />
+              </View>
+            </View>
+          ) : null}
+        </Modal.Content>
+      </Modal>
+    ) : null}
   </View>;
 }

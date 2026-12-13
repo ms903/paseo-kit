@@ -2,7 +2,7 @@
 // Copyright (c) 2025 Tremor Labs, Inc. MIT. See LICENSE and the pinned examples in the plugin README.
 // Restyled on the shared Paseo Kit tokens (client/ui-kit.tsx): every tone is derived from the theme.
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Icon } from "@getpaseo/plugin/client/react-native";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import type { ComponentProps, ReactNode } from "react";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { font, kit, mix, motion, tabular, type PressState, type Tone as KitTone } from "../ui-kit";

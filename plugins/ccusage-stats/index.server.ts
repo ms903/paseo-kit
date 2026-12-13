@@ -47,12 +47,24 @@ export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(CCUSAGE_SETTINGS);
   server.registerSettings(turnCalibration);
   let trackSpeed = false;
+  let seenSettings = false;
   const updateSpeed = (state: Awaited<ReturnType<typeof settings.read>>) => {
     trackSpeed = state.status === "ready" && state.values.showSessionSpeed;
-    if (!trackSpeed) { speed.clear(); diagnostics.clear(); void roster.stop().catch(() => {}); }
+    if (trackSpeed) {
+      roster.resume();
+    } else {
+      speed.clear();
+      diagnostics.clear();
+      void roster.pause().catch(() => {});
+    }
   };
-  const stopSettings = settings.subscribe(updateSpeed);
-  void settings.read().then(updateSpeed).catch(() => {});
+  const stopSettings = settings.subscribe((state) => {
+    seenSettings = true;
+    updateSpeed(state);
+  });
+  const readySettings = settings.read().then((state) => {
+    if (!seenSettings) updateSpeed(state);
+  }).catch(() => {});
   server.handle(usageReportRpc, ({ refresh, retry, knownRevision }) => readyRates.then(() => cache.read(refresh || retry, knownRevision)));
   server.handle(requestsRpc, async (filters, { paseo }) => {
     await readyRates;
@@ -73,19 +85,26 @@ export default function contribute(server: PluginServerContext) {
     const state = await settings.read();
     return { recorded: state.status === "ready" && state.values.showSessionSpeed && await speed.record(input) };
   });
-  server.handle(diagnosticsRpc, (input, { paseo }) => trackSpeed ? diagnostics.read(paseo, input.target, input.backfill) : { turn: null, baseline: {} });
-  server.handle(rosterRpc, (input, { paseo }) => trackSpeed ? roster.read(paseo, input.agentId, input.scope) : { members: [], partial: false });
+  server.handle(diagnosticsRpc, async (input, { paseo }) => {
+    await readySettings;
+    return trackSpeed ? diagnostics.read(paseo, input.target, input.backfill) : { turn: null, baseline: {} };
+  });
+  server.handle(rosterRpc, async (input, { paseo }) => {
+    await readySettings;
+    return trackSpeed ? roster.read(paseo, input.agentId, input.scope) : { members: [], partial: false };
+  });
   server.handle(agyPerformanceRpc, async (input, { paseo }) => {
+    await readySettings;
     if (!trackSpeed) return null;
     const target = await performanceTarget(paseo, input);
     return target?.provider === "antigravity" ? cache.agyPerformance(target.sessionId) : null;
   });
-  server.on("agent.turn_started", (event, { paseo }) => {
+  const stopTurnBefore = server.addHook("agent.turn.before", async (event, { paseo }) => {
     agentTree.onTurnStarted(paseo, event.agent);
     if (trackSpeed) diagnostics.begin(paseo, event.agent.id, event.turnId);
   });
   // A finished turn may establish a provider session id.
-  server.on("agent.turn_ended", (event, { paseo }) => {
+  const stopTurnAfter = server.addHook("agent.turn.after", async (event, { paseo }) => {
     agentTree.onTurnEnded(paseo, event.agent);
     matcher.forget(event.agent.id);
     if (trackSpeed) diagnostics.end(paseo, event.agent.id, event.turnId);
@@ -94,6 +113,8 @@ export default function contribute(server: PluginServerContext) {
     }
   });
   return async () => {
+    stopTurnBefore?.();
+    stopTurnAfter?.();
     await stopSettings?.();
     await stopAgy?.();
     cache.stop();

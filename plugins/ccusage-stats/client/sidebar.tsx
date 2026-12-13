@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginPopoverProps, PluginSidebarItemProps } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/react-native";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { useCallback, useMemo, useState } from "react";
 import {
   Pressable,
@@ -185,7 +185,7 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
           <Text style={{ fontSize: FONT.body, color: theme.colors.foregroundMuted }}>
             {data.refreshing ? t("collectingAllTime") : t("allTimeUnavailable")}
           </Text>
-        ) : <AgentList theme={theme} order={data.agents} period={periods[selected]} dense />}
+        ) : <AgentList theme={theme} hostId={host.id} order={data.agents} period={periods[selected]} dense />}
       </View>
       <Footer theme={theme} report={data} reference={kind === "daily" ? typical?.cost : undefined} onMore={() => {
         close();

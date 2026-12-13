@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/react-native";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
@@ -9,6 +9,7 @@ import { agyPerformanceRpc, diagnosticsRpc, metricIds, rosterRpc,
 import type { SessionSpeedSample } from "../shared/speed";
 import { agentLabel } from "./format";
 import { formatDuration, outputRate, type ObservedTurn } from "./live-speed-display";
+import { ProviderGlyph } from "./provider-icon";
 import { useSpeedMessages } from "./speed-messages";
 import { cardGrid, cardSurface, KpiCard, StatusBadge, Tabs, toneColors } from "./tremor/blocks";
 import { EmptyState, font, kit, mono, Notice, Skeleton, tabular } from "./ui-kit";
@@ -124,7 +125,18 @@ function Roster({ hostId, agentId, theme, copy, dense }: { hostId: string; agent
         }]}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-              <Icon name={m.parent ? "GitBranch" : "Bot"} size={12} color={k.c.muted} />
+              {providerFamily ? (
+                <ProviderGlyph
+                  provider={providerFamily}
+                  hostId={hostId}
+                  size={14}
+                  color={isArchived ? k.c.faint : k.c.muted}
+                  fallback={<Icon name={m.parent ? "GitBranch" : "Bot"} size={12} color={k.c.muted} />}
+                />
+              ) : (
+                <Icon name={m.parent ? "GitBranch" : "Bot"} size={12} color={k.c.muted} />
+              )}
+              {providerFamily && m.parent ? <Icon name="GitBranch" size={11} color={k.c.faint} /> : null}
               <Text style={[font.micro, { color: k.c.muted }]}>{t(m.parent ? "subagent" : "agent")}</Text>
             </View>
             <StatusBadge theme={theme} tone={phaseTones[m.phase]} icon={isArchived ? "Archive" : undefined} label={t(m.phase)} dot={!isArchived} />
