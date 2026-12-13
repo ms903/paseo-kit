@@ -3,7 +3,8 @@
   "name": "Antigravity Workbench",
   "description": "Manage Antigravity accounts, quotas, task lists and session artifacts on an Ubuntu daemon.",
   "requirements": {
-    "paseo": ">=0.18.1"
+    "paseo": ">=0.21.0",
+    "app": ">=0.20.0"
   },
   "translations": {
     "zh-CN": {

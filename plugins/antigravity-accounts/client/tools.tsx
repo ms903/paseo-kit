@@ -8,7 +8,7 @@ import {
   type PluginButtonContentProps,
   type PluginClientContext,
   type PluginHostProps,
-  type PluginPanelLocation,
+  type PluginTabPlacement,
   type PluginTimelineItemProps,
 } from "@getpaseo/plugin/client";
 import { Icon, Markdown } from "@getpaseo/plugin/client/ui";
@@ -126,7 +126,7 @@ function SubagentSpawnCard({
   meta,
 }: PluginHostProps & {
   agentId: string;
-  client: Pick<PluginClientContext, "openPanel">;
+  client: Pick<PluginClientContext, "workspaceLayout">;
   data: ToolCardData;
   meta: SubagentToolMeta;
 }) {
@@ -185,14 +185,13 @@ function SubagentSpawnCard({
 
   const canInspect = !!primaryId || allItems.length > 0;
 
-  function openTrace(targetId: string | null, location?: PluginPanelLocation) {
+  function openTrace(targetId: string | null, placement?: PluginTabPlacement) {
     const opened = openSubagentInspector({
       client,
-      hostId: host.id,
       agentId,
       workspaceId,
       childConversationId: targetId,
-      location,
+      placement,
     });
     if (!opened) {
       setLocalModalChild(targetId);
@@ -247,9 +246,10 @@ function SubagentSpawnCard({
             theme={theme}
             size="sm"
             variant="ghost"
-            icon="PanelRightOpen"
+            icon="Columns2"
             label={t("subagentViewTrace")}
-            onPress={() => openTrace(primaryId)}
+            accessibilityLabel={`${t("subagentViewTrace")} · ${t("subagentOpenBeside")}`}
+            onPress={() => openTrace(primaryId, { type: "beside" })}
           />
         ) : null}
       </View>
@@ -294,7 +294,7 @@ function SubagentSpawnCard({
                   <Pressable
                     key={worker.conversationId}
                     accessibilityRole="button"
-                    onPress={() => openTrace(worker.conversationId)}
+                    onPress={() => openTrace(worker.conversationId, { type: "beside" })}
                     style={({ hovered, pressed }: PressState) => [
                       {
                         paddingHorizontal: 9,
@@ -358,13 +358,30 @@ function SubagentSpawnCard({
           ) : null}
 
           {canInspect ? (
-            <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: space.xs }}>
               <Button
                 theme={theme}
                 size="sm"
-                icon="Maximize2"
-                label={t("subagentViewTrace")}
-                onPress={() => openTrace(primaryId)}
+                variant="primary"
+                icon="Columns2"
+                label={t("subagentOpenBeside")}
+                onPress={() => openTrace(primaryId, { type: "beside" })}
+              />
+              <Button
+                theme={theme}
+                size="sm"
+                variant="secondary"
+                icon="AppWindow"
+                label={t("subagentOpenTab")}
+                onPress={() => openTrace(primaryId, { type: "focused" })}
+              />
+              <Button
+                theme={theme}
+                size="sm"
+                variant="secondary"
+                icon="PanelRightOpen"
+                label={t("subagentOpenDrawer")}
+                onPress={() => openTrace(primaryId, { type: "explorer" })}
               />
             </View>
           ) : null}
@@ -387,11 +404,10 @@ function SubagentSpawnCard({
               ? (childId) =>
                   openSubagentInspector({
                     client,
-                    hostId: host.id,
                     agentId,
                     workspaceId,
                     childConversationId: childId,
-                    location: "workspace",
+                    placement: { type: "beside" },
                   })
               : undefined
           }
@@ -412,7 +428,7 @@ function SubagentControlCard({
   meta,
 }: PluginHostProps & {
   agentId: string;
-  client: Pick<PluginClientContext, "openPanel">;
+  client: Pick<PluginClientContext, "workspaceLayout">;
   data: ToolCardData;
   meta: SubagentToolMeta;
 }) {
@@ -434,14 +450,13 @@ function SubagentControlCard({
 
   const targetChildId = meta.childConversationIds[0] ?? null;
 
-  function openTrace(targetId: string | null, location?: PluginPanelLocation) {
+  function openTrace(targetId: string | null, placement?: PluginTabPlacement) {
     const opened = openSubagentInspector({
       client,
-      hostId: host.id,
       agentId,
       workspaceId,
       childConversationId: targetId,
-      location,
+      placement,
     });
     if (!opened) {
       setLocalModalChild(targetId);
@@ -469,9 +484,10 @@ function SubagentControlCard({
             theme={theme}
             size="sm"
             variant="ghost"
-            icon="PanelRightOpen"
+            icon="Columns2"
             label={t("subagentViewTrace")}
-            onPress={() => openTrace(targetChildId)}
+            accessibilityLabel={`${t("subagentViewTrace")} · ${t("subagentOpenBeside")}`}
+            onPress={() => openTrace(targetChildId, { type: "beside" })}
           />
         ) : null}
       </View>
@@ -496,11 +512,10 @@ function SubagentControlCard({
               ? (childId) =>
                   openSubagentInspector({
                     client,
-                    hostId: host.id,
                     agentId,
                     workspaceId,
                     childConversationId: childId,
-                    location: "workspace",
+                    placement: { type: "beside" },
                   })
               : undefined
           }
@@ -518,7 +533,7 @@ function ToolCard({
   agentId,
   item,
   client,
-}: PluginTimelineItemProps<ToolCardData> & { client: Pick<PluginClientContext, "openPanel"> }) {
+}: PluginTimelineItemProps<ToolCardData> & { client: Pick<PluginClientContext, "workspaceLayout"> }) {
   const { t } = useTranslation(messages);
   const [expanded, setExpanded] = useState(false);
   const { steps, name, detail, subagent } = item.data;

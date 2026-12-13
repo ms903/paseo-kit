@@ -1,6 +1,6 @@
 # Antigravity Console 功能对照
 
-对照版本为 Antigravity Console 的 `acee7e8`。Kit 使用 Ubuntu daemon，Paseo SDK 兼容基线为 0.18.1。[原版功能说明](https://github.com/Kel077/paseo-antigravity-console/blob/acee7e846f17c2399e3dc979e85f2bed95136da9/README.md)
+对照版本为 Antigravity Console 的 `acee7e8`。Kit 使用 Ubuntu daemon，**Antigravity 工作台 `0.11.0`** 基于 Paseo `0.21.3` SDK（要求 `paseo >= 0.21.0`、`app >= 0.20.0`），并支持运行 `paseo plugin require antigravity-accounts` 开启 Paseo `0.21.0+` 必选插件保护。[原版功能说明](https://github.com/Kel077/paseo-antigravity-console/blob/acee7e846f17c2399e3dc979e85f2bed95136da9/README.md)
 
 | 功能 | Kit 中的位置和行为 | 核对方式 |
 | --- | --- | --- |
@@ -14,8 +14,8 @@
 | 任务和工具 | 工作台任务弹层读取已确认的清单，`schedule`、`run_workflow`、`send_message` 保留摘要 | 从同一会话的 daemon 回读 `update_steps` 结果 |
 | 用量、费用、价格和上下文 | 在 Token Usage 的 Antigravity 页查看趋势、热力日历、主／子会话、按账号／模型筛选、按账号汇总和会话排行。价格可逐模型填写和重置。会话用量弹层显示上下文与速度 | 回归测试覆盖会话匹配、价格、上下文、时间口径和统计索引 |
 | 产物和附件 | 工作台的会话产物按归属筛选，展示 Markdown、文本、图片，可复制正文或路径。附件搜索包含已关联的 worker | 实测主会话和 swarm worker 预览与附件查询。回归测试还覆盖跨会话、链接和预览大小 |
-| 子 Agent 运行状态 | 沿用 Paseo 原生「运行中／子代理」入口。工作区计数由会话管理汇总，产物从工作台查看 | 在 Ubuntu 24.04 的官方 0.18.2 daemon 上，用模拟 AGY worker 验证了从原生列表点开子会话。覆盖直接委派、swarm 和延迟出现的 worker。[安装和回退](agy-native-subagents.md) |
+| 子 Agent 运行状态与轨迹 | 纯插件原生子代理与 Swarm 检视器（无需宿主补丁，已退役旧 `0.18` 补丁）：时间线卡片原地展开状态/步数/回报并支持一键「查看记录」并排分屏打开；输入框上方「子代理」弹层提供「并排分屏」「标签页」「右侧抽屉」三种打开方式；面板支持 Zod `params.childId` 原地切换、动态标签标题与关闭态停轮询 | 在 Paseo 0.21.3 SDK 下通过单测与隔离验证覆盖并行 `invoke_subagent`、`swarm`、嵌套子代理、安全防链接穿越、`workspaceLayout` 并排分屏路由、动态标题与已关闭会话零空转轮询 |
 
-原生子代理面板显示的字段取决于 daemon provider。原 Console 独立检查器里的逐 worker 费用、完整步骤筛选和日志操作仍有差异。账号卡片使用保存的别名、备注和套餐识别账号，原版从日志提取的邮箱字段暂未接入。
+纯插件原生子代理检视器已完整呈现任务简报、每步思考、工具调用摘要与输出以及最终 Markdown 回报；原 Console 独立检查器里的逐 worker 费用统计在 Token Usage 的 Antigravity 标签中查看。账号卡片使用保存的别名、备注和套餐识别账号，原版从日志提取的邮箱字段暂未接入。
 
 账号和额度面板在 390px、1420px 的 Paseo Web 渲染中检查过。移动入口通过客户端 API 检查。自动续跑默认关闭，开启后才会发送续跑消息。Ubuntu 联调使用模拟账号与 CLI 输出，个人 Google 套餐的实际数值由各自 daemon 查询。

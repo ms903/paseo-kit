@@ -50,10 +50,13 @@ export function contributeArtifacts(client: PluginClientContext) {
     removeCommand = client.addCommandCenterItem({ id: next === "legacy" ? "adopt-artifacts" : "open-artifacts",
       title: messages.message(next === "legacy" ? "handoff" : "open"), icon: "FileStack",
       keywords: ["artifacts", "brain", "产物", "接续"], context: "agent",
-      onSelect({ agent, openPanel }) {
+      onSelect({ agent, workspaceLayout }) {
         if (!isAntigravity(agent.provider)) throw new Error(client.i18n.t(messages, "unavailable"));
         mountPanel();
-        openPanel("artifacts");
+        workspaceLayout.open(
+          { panelId: "artifacts", params: { agentId: agent.id } },
+          { placement: { type: "focused" } },
+        );
       },
     });
   }

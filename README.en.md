@@ -2,7 +2,7 @@
 
 [中文](README.md) · [Maintainer guide (Chinese)](docs/maintenance.md) · [Changelog](CHANGELOG.md)
 
-ms903 maintains this collection with **Paseo 0.18.1** as the general minimum baseline and tests the active plugin suite on **Paseo 0.19.1** (native AGY questions require 0.18.2+; the optional host patch `scripts/agy-native-subagents.mjs` only targets hash-pinned Paseo **0.18.1** and **0.18.2**, see [details](docs/agy-native-subagents.md)). Plugins installed through the Kit registry follow their individual published releases. [Host release](https://github.com/getpaseo/paseo/releases/tag/v0.19.1)
+ms903 maintains this collection against **Paseo 0.21.3**. **Antigravity Workbench (`0.11.0`)** uses Paseo `0.21` workspace layout and lifecycle hooks (`paseo >= 0.21.0`, `app >= 0.20.0`) with a pure-plugin native subagent inspector supporting side-by-side split views (`beside`), retiring the obsolete `0.18` host monkey patch. Other plugins retain their respective minimum baselines. Plugins installed through the Kit registry follow their individual published releases. [Host release](https://github.com/getpaseo/paseo/releases/tag/v0.21.3)
 
 | Plugin | Purpose |
 | --- | --- |
@@ -13,7 +13,7 @@ ms903 maintains this collection with **Paseo 0.18.1** as the general minimum bas
 | [host-monitor](plugins/host-monitor) | Read CPU, memory, disk, network and available GPU metrics for the selected host. |
 | [Colab Status](plugins/colab-status) | See remaining compute units and active Colab runtimes in the sidebar footer. Open it for balances, hourly usage and runtimes by account. Requires an authorized colab-ctl installation on the Ubuntu daemon. |
 | [ccusage-stats](plugins/ccusage-stats) | Filter token and cost trends, an activity calendar and model breakdowns by agent source. See time to first token, agent activity and 14-day same-model performance in each session, plus native request records and cache anomalies for Antigravity, Codex and Grok. Installation runs npm on the daemon host. |
-| [Antigravity Workbench](plugins/antigravity-accounts) | Accounts, live quotas, routing, tasks, artifact previews and attachments on an Ubuntu daemon. |
+| [Antigravity Workbench](plugins/antigravity-accounts) | Accounts, live quotas, routing, tasks, native subagent & swarm inspector (with side-by-side split view), artifact previews and attachments on an Ubuntu daemon (`paseo >= 0.21.0`, `app >= 0.20.0`). |
 
 Workspace Sessions retains the `heartbeat-status` install ID. Workbench retains `antigravity-accounts`. After upgrading, disable the standalone `tab-recovery` and `antigravity-artifacts` to hand over their panels. [Migration](docs/plugin-registry.md#两个合并插件的交接)
 
@@ -41,7 +41,7 @@ paseo plugin ls
 
 To install a specific revision, append `--ref <tag-or-commit>`. To return to a known revision of an existing Git installation, run `paseo plugin update <id> --ref <tag-or-commit>`. [Git source reference](https://github.com/getpaseo/paseo/blob/v0.18.1/docs/plugins.md#install-a-git-source)
 
-Use **Settings → Host → Plugins → Antigravity Workbench** or `/account` to manage sessions. Saved quota appears in Paseo Usage, and the **Antigravity** tab in Token Usage provides conversation analytics.
+Use **Settings → Host → Plugins → Antigravity Workbench** or `/account` to manage sessions. On **Paseo 0.21.0+**, you can run `paseo plugin require antigravity-accounts` to enable required-plugin protection so the daemon never bypasses account routing hooks on plugin failure. Saved quota appears in Paseo Usage, and the **Antigravity** tab in Token Usage provides conversation analytics.
 
 [Plugin interfaces and design sources](docs/plugin-interfaces.md)
 

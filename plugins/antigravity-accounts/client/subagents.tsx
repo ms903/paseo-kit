@@ -9,7 +9,7 @@ import {
   type PluginButtonIconProps,
   type PluginClientContext,
   type PluginHostProps,
-  type PluginPanelLocation,
+  type PluginTabPlacement,
 } from "@getpaseo/plugin/client";
 import { copyText, Icon, Markdown, Modal, Select, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
@@ -47,92 +47,74 @@ import {
   type Tone,
 } from "./ui-kit";
 
-/* ─────────────── Target subagent selection sync (Popover / Timeline -> Panel) ─────────────── */
+/* ─────────────── Panel params & workspaceLayout launcher ─────────────── */
 
-interface SubagentTargetState {
-  childId: string | null;
-  seq: number;
-}
+export const subagentPanelParams = z.object({
+  childId: z.string().optional(),
+});
 
-const targetStates = new Map<string, SubagentTargetState>();
-const targetListeners = new Map<string, Set<() => void>>();
-let nextTargetSeq = 0;
-
-function scopeKey(hostId: string, agentId: string): string {
-  return `${hostId}:${agentId}`;
-}
-
-export function setSubagentTarget(hostId: string, agentId: string, childConversationId: string | null): number {
-  const key = scopeKey(hostId, agentId);
-  const seq = ++nextTargetSeq;
-  targetStates.set(key, { childId: childConversationId, seq });
-  targetListeners.get(key)?.forEach((listener) => listener());
-  return seq;
-}
-
-export function getSubagentTarget(hostId: string, agentId: string): SubagentTargetState | null {
-  return targetStates.get(scopeKey(hostId, agentId)) ?? null;
-}
-
-function syncSubagentTargetSelection(hostId: string, agentId: string, childConversationId: string | null) {
-  const key = scopeKey(hostId, agentId);
-  const current = targetStates.get(key);
-  if (current) {
-    targetStates.set(key, { childId: childConversationId, seq: current.seq });
-  }
-}
-
-function useSubagentTarget(hostId: string, agentId: string): SubagentTargetState | null {
-  const key = scopeKey(hostId, agentId);
-  const [, bump] = useState(0);
-  useEffect(() => {
-    let set = targetListeners.get(key);
-    if (!set) {
-      set = new Set();
-      targetListeners.set(key, set);
-    }
-    const listener = () => bump((n) => n + 1);
-    set.add(listener);
-    return () => {
-      set?.delete(listener);
-      if (set?.size === 0) targetListeners.delete(key);
-    };
-  }, [key]);
-  return targetStates.get(key) ?? null;
-}
+export type SubagentPanelParams = z.infer<typeof subagentPanelParams>;
 
 export interface OpenSubagentInspectorOptions {
-  client?: Pick<PluginClientContext, "openPanel"> | null;
-  hostId: string;
+  client?: Pick<PluginClientContext, "workspaceLayout"> | null;
   agentId: string;
   workspaceId?: string | null;
   childConversationId?: string | null;
-  location?: PluginPanelLocation;
+  placement?: PluginTabPlacement;
 }
 
 export function openSubagentInspector(options: OpenSubagentInspectorOptions): boolean {
-  const childId = options.childConversationId ?? null;
-  setSubagentTarget(options.hostId, options.agentId, childId);
-  if (options.client && options.workspaceId) {
-    try {
-      options.client.openPanel(
-        "subagents",
-        options.location
-          ? { workspaceId: options.workspaceId, agentId: options.agentId, location: options.location }
-          : { workspaceId: options.workspaceId, agentId: options.agentId },
-      );
-      return true;
-    } catch {
-      return false;
+  if (!options.client || !options.workspaceId) return false;
+  try {
+    const params: { agentId: string; childId?: string } = { agentId: options.agentId };
+    if (options.childConversationId) {
+      params.childId = options.childConversationId;
     }
+    const placement: PluginTabPlacement = options.placement ?? { type: "beside" };
+    options.client.workspaceLayout(options.workspaceId).open(
+      { panelId: "subagents", params },
+      { placement },
+    );
+    return true;
+  } catch {
+    return false;
   }
-  return false;
 }
 
 /* ─────────────────────────── Shared query & formatting ─────────────────────────── */
 
 export function subagentsQueryKey(hostId: string, agentId: string) {
   return ["kit-agy-subagents", hostId, agentId] as const;
+}
+
+export function subagentListRefetchInterval({
+  agentStatus,
+  interactive,
+  hasData,
+  anyRunning,
+}: {
+  agentStatus: string | null | undefined;
+  interactive: boolean;
+  hasData: boolean;
+  anyRunning: boolean;
+}): number | false {
+  if (!anyRunning && agentStatus === "closed" && hasData) return false;
+  if (interactive || agentStatus === "running" || anyRunning) return 3_000;
+  return 15_000;
+}
+
+export function subagentDetailRefetchInterval({
+  agentStatus,
+  subagentStatus,
+  hasData,
+}: {
+  agentStatus: string | null | undefined;
+  subagentStatus: SubagentStatus;
+  hasData: boolean;
+}): number | false {
+  if (subagentStatus !== "running") return false;
+  if (agentStatus === "closed" && hasData) return false;
+  return 3_000;
 }
 
 export function useSubagentsList(hostId: string, agentId: string, interactive = false) {
@@ -145,9 +127,12 @@ export function useSubagentsList(hostId: string, agentId: string, interactive = 
     refetchInterval: (query) => {
       const items = query.state.data?.items;
       const anyRunning = items?.some((entry) => entry.status === "running") ?? false;
-      if (interactive || agentStatus === "running" || anyRunning) return 3_000;
-      if (agentStatus === "closed" && query.state.data) return false;
-      return 15_000;
+      return subagentListRefetchInterval({
+        agentStatus,
+        interactive,
+        hasData: !!query.state.data,
+        anyRunning,
+      });
     },
   });
 }
@@ -264,7 +249,7 @@ function AgentSubagentPillWatcher({
 
 export function SubagentPopover(
   props: PluginButtonContentProps & {
-    client?: Pick<PluginClientContext, "openPanel">;
+    client?: Pick<PluginClientContext, "workspaceLayout">;
     report(running: number, total: number): void;
   },
 ) {
@@ -284,7 +269,7 @@ function SubagentPopoverBody({
 }: PluginHostProps & {
   agentId: string;
   workspaceId: string;
-  client?: Pick<PluginClientContext, "openPanel">;
+  client?: Pick<PluginClientContext, "workspaceLayout">;
   close(): void;
   report(running: number, total: number): void;
 }) {
@@ -301,14 +286,13 @@ function SubagentPopoverBody({
     if (data?.items) report(running, data.items.length);
   }, [data?.items, running, report]);
 
-  function inspect(childId: string | null, location?: PluginPanelLocation) {
+  function inspect(childId: string | null, placement?: PluginTabPlacement) {
     const opened = openSubagentInspector({
       client,
-      hostId: host.id,
       agentId,
       workspaceId,
       childConversationId: childId,
-      location,
+      placement,
     });
     if (opened) {
       close();
@@ -350,24 +334,43 @@ function SubagentPopoverBody({
 
         {data?.status !== "unsupported" ? (
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs, minWidth: 0 }}>
-            <Button
-              theme={theme}
-              size="sm"
-              variant="secondary"
-              icon="Maximize2"
-              label={t("subagentOpenPanel")}
-              onPress={() => inspect(null, "workspace")}
-            />
             {canOpenPanel ? (
+              <>
+                <Button
+                  theme={theme}
+                  size="sm"
+                  variant="primary"
+                  icon="Columns2"
+                  label={t("subagentOpenBeside")}
+                  onPress={() => inspect(null, { type: "beside" })}
+                />
+                <Button
+                  theme={theme}
+                  size="sm"
+                  variant="secondary"
+                  icon="AppWindow"
+                  label={t("subagentOpenTab")}
+                  onPress={() => inspect(null, { type: "focused" })}
+                />
+                <Button
+                  theme={theme}
+                  size="sm"
+                  variant="secondary"
+                  icon="PanelRightOpen"
+                  label={t("subagentOpenDrawer")}
+                  onPress={() => inspect(null, { type: "explorer" })}
+                />
+              </>
+            ) : (
               <Button
                 theme={theme}
                 size="sm"
                 variant="secondary"
-                icon="PanelRightOpen"
-                label={t("subagentOpenSidePane")}
-                onPress={() => inspect(null, "explorer")}
+                icon="Maximize2"
+                label={t("subagentOpenPanel")}
+                onPress={() => inspect(null)}
               />
-            ) : null}
+            )}
           </View>
         ) : null}
       </View>
@@ -401,7 +404,7 @@ function SubagentPopoverBody({
                 key={item.conversationId}
                 accessibilityRole="button"
                 accessibilityLabel={`${item.role}, ${t(statusMessageKey(item.status))}`}
-                onPress={() => inspect(item.conversationId)}
+                onPress={() => inspect(item.conversationId, { type: "beside" })}
                 style={({ hovered, pressed }: PressState) => [
                   {
                     marginLeft: Math.min(24, (item.depth - 1) * 10),
@@ -461,11 +464,10 @@ function SubagentPopoverBody({
               ? (childId) =>
                   openSubagentInspector({
                     client,
-                    hostId: host.id,
                     agentId,
                     workspaceId,
                     childConversationId: childId,
-                    location: "workspace",
+                    placement: { type: "beside" },
                   })
               : undefined
           }
@@ -618,7 +620,7 @@ const subagentTabStateSchema = z.object({
 });
 const DEFAULT_TAB_STATE = { selectedId: null };
 
-export function SubagentsPanel(props: PluginAgentPanelProps) {
+export function SubagentsPanel(props: PluginAgentPanelProps<SubagentPanelParams>) {
   return (
     <SubagentsPanelInner
       key={JSON.stringify([props.host.id, props.workspaceId, props.params.agentId])}
@@ -627,34 +629,39 @@ export function SubagentsPanel(props: PluginAgentPanelProps) {
   );
 }
 
-function SubagentsPanelInner({ theme, host, params, tab }: PluginAgentPanelProps) {
+function SubagentsPanelInner({ theme, host, params, revision, tab }: PluginAgentPanelProps<SubagentPanelParams>) {
   const agentId = params.agentId;
+  const paramChildId = params.childId ?? null;
+  const { setTitle } = tab;
   const { t } = useTranslation(messages);
   const k = kit(theme);
   const [panelWidth, setPanelWidth] = useState(0);
   const [tabState, setTabState] = useTabState(tab, subagentTabStateSchema, DEFAULT_TAB_STATE);
-  const target = useSubagentTarget(host.id, agentId);
-  const [selectedId, setSelectedId] = useState<string | null>(() => target?.childId ?? tabState.selectedId);
+  const [selectedId, setSelectedId] = useState<string | null>(() => paramChildId ?? tabState.selectedId);
   const [showList, setShowList] = useState(false);
   const [refreshNonce, setRefreshNonce] = useState(0);
-  const lastAppliedSeqRef = useRef<number>(target?.seq ?? 0);
+  const lastAppliedRef = useRef<{ revision: number; childId: string | null }>({
+    revision,
+    childId: paramChildId,
+  });
 
   useEffect(() => {
-    if (target?.childId && target.childId !== tabState.selectedId) {
-      setTabState({ selectedId: target.childId });
+    if (paramChildId && paramChildId !== tabState.selectedId) {
+      setTabState({ selectedId: paramChildId });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (!target || target.seq === lastAppliedSeqRef.current) return;
-    lastAppliedSeqRef.current = target.seq;
-    if (target.childId) {
-      setSelectedId(target.childId);
-      setTabState({ selectedId: target.childId });
+    const prev = lastAppliedRef.current;
+    if (revision === prev.revision && paramChildId === prev.childId) return;
+    lastAppliedRef.current = { revision, childId: paramChildId };
+    if (paramChildId) {
+      setSelectedId(paramChildId);
+      setTabState({ selectedId: paramChildId });
       setShowList(false);
     }
-  }, [target, setTabState]);
+  }, [paramChildId, revision, setTabState]);
 
   useEffect(() => {
     if (tabState.selectedId && !selectedId) {
@@ -669,11 +676,15 @@ function SubagentsPanelInner({ theme, host, params, tab }: PluginAgentPanelProps
 
   const split = panelWidth >= 680;
   const activeItem = items.find((item) => item.conversationId === selectedId) ?? items[0] ?? null;
+  const nextTabTitle = activeItem ? `${t("subagents")} · ${activeItem.role}` : null;
+
+  useEffect(() => {
+    setTitle(nextTabTitle);
+  }, [setTitle, nextTabTitle]);
 
   function selectChild(nextId: string) {
     setSelectedId(nextId);
     setTabState({ selectedId: nextId });
-    syncSubagentTargetSelection(host.id, agentId, nextId);
     setShowList(false);
   }
 
@@ -1089,6 +1100,7 @@ function SubagentDetailPane({
   const { t } = useTranslation(messages);
   const toast = useToast();
   const k = kit(theme);
+  const agentStatus = useAgent(agentId, (agent) => agent.status);
   const fetchDetail = useRpc(readSubagent);
   const [promptExpanded, setPromptExpanded] = useState(false);
 
@@ -1107,7 +1119,11 @@ function SubagentDetailPane({
     staleTime: 1_000,
     refetchInterval: (query) => {
       const currentStatus = query.state.data?.summary.status ?? summary.status;
-      return currentStatus === "running" ? 3_000 : false;
+      return subagentDetailRefetchInterval({
+        agentStatus,
+        subagentStatus: currentStatus,
+        hasData: !!query.state.data,
+      });
     },
   });
 

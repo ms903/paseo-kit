@@ -1,7 +1,7 @@
 import { contributeArtifacts } from "./client/artifacts/module";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { AccountPopover, AccountsScreen, AccountsSettingsScreen, DraftAccount, QuotaShortcut } from "./client/accounts";
-import { SubagentPillIcon, SubagentPopover, SubagentsPanel } from "./client/subagents";
+import { SubagentPillIcon, SubagentPopover, subagentPanelParams, SubagentsPanel } from "./client/subagents";
 import { contributeTools, TaskPopover } from "./client/tools";
 import { messages } from "./client/messages";
 import { ACCOUNT, accountId, INITIAL_ROUTE, isAgy, list, refreshQuotas, sessionAccount, sessionSwitch } from "./shared/accounts";
@@ -132,6 +132,8 @@ export default function contribute(client: PluginClientContext) {
       title: messages.message("subagents"),
       icon: "GitFork",
       locations: ["workspace", "explorer"],
+      minWidth: 380,
+      params: subagentPanelParams,
       Component: SubagentsPanel,
     }),
     client.addCommandCenterItem({
@@ -139,9 +141,12 @@ export default function contribute(client: PluginClientContext) {
       context: "agent",
       title: messages.message("subagentOpenCommand"),
       icon: "GitFork",
-      keywords: ["subagents", "swarm", "agent", "trace", "子代理", "轨迹"],
-      onSelect({ openPanel }) {
-        openPanel("subagents");
+      keywords: ["subagents", "swarm", "agent", "trace", "beside", "split", "子代理", "轨迹", "分屏"],
+      onSelect({ agent, workspaceLayout }) {
+        workspaceLayout.open(
+          { panelId: "subagents", params: { agentId: agent.id } },
+          { placement: { type: "beside" } },
+        );
       },
     }),
     client.addSettingsScreen({ id: "accounts", title, icon: "UserRound", Component: AccountsSettingsScreen }),

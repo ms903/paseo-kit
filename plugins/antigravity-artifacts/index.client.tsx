@@ -12,9 +12,12 @@ export default function contribute(client: PluginClientContext) {
     icon: "FileStack",
     keywords: ["artifacts", "brain", "产物"],
     context: "agent",
-    onSelect({ agent, openPanel }) {
+    onSelect({ agent, workspaceLayout }) {
       if (!isAntigravity(agent.provider)) throw new Error(client.i18n.t(messages, "unavailable"));
-      openPanel("artifacts");
+      workspaceLayout.open(
+        { panelId: "artifacts", params: { agentId: agent.id } },
+        { placement: { type: "focused" } },
+      );
     },
   });
   const removeAttachment = client.addAttachmentSource(defineAttachmentSource({

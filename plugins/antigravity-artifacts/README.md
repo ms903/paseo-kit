@@ -4,7 +4,7 @@
 
 在 Antigravity 会话的「+」菜单选择 **Antigravity 产物**，也可在命令面板搜索 **打开 Antigravity 产物**。可以筛选文件、预览文本和图片、复制 daemon 路径，或把路径插入当前会话的输入框。
 
-需要 Paseo 0.18.1 及以上，以及 Linux daemon。在目标 daemon 上安装。
+需要 Paseo 0.20.0 及以上（App 0.20.0+），以及 Linux daemon。在目标 daemon 上安装。
 
 ```sh
 paseo plugin install git:ms903/paseo-kit:plugins/antigravity-artifacts

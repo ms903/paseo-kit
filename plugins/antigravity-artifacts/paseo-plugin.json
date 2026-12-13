@@ -3,7 +3,8 @@
   "name": "Antigravity Artifacts",
   "description": "Legacy compatibility plugin merged into Antigravity Workbench (antigravity-accounts). Retained only for existing installations; use antigravity-accounts for new installs.",
   "requirements": {
-    "paseo": ">=0.18.1"
+    "paseo": ">=0.20.0",
+    "app": ">=0.20.0"
   },
   "translations": {
     "zh-CN": {

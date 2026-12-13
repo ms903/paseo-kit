@@ -1,6 +1,6 @@
 # Antigravity 工作台 · Antigravity Workbench
 
-在 Paseo 里选账号、检查套餐额度、查看任务和会话产物。需要 Ubuntu daemon 和 Paseo 0.18.1 或更新版本。
+在 Paseo 里选账号、检查套餐额度、检视子代理轨迹、查看任务和会话产物。需要 Ubuntu daemon，以及 **Paseo 0.21.0+**（App `0.20.0+`）。可运行 `paseo plugin require antigravity-accounts` 启用 Paseo `0.21.0+` 必选插件保护，确保账号路由钩子异常时不会绕过隔离配置。
 
 Paseo 客户端和 daemon 均为 **0.18.2 或更新版本**时，AGY 通过 ACP `elicitation/create` 发出的表单由原生提问卡处理。它把选择直接返回给等待中的 AGY 请求。旧记录里的文字回复仍可在会话中阅读。[Paseo 0.18.2 发布说明](https://github.com/getpaseo/paseo/releases/tag/v0.18.2)
 
@@ -11,11 +11,11 @@ Paseo 客户端和 daemon 均为 **0.18.2 或更新版本**时，AGY 通过 ACP 
 | 已有会话输入框 → 账号 | 立即切换空闲会话，或在下次打开时切换。也可用 `/account [名称或编号]` |
 | 原生使用情况 | 按 daemon 显示系统登录和附加账号。读取套餐、各模型池的余额、重置时间和更新时间 |
 | 设置中的侧栏开关 | 打开带刷新和默认账号选择的快捷额度弹层。默认隐藏，命令面板和输入框旁的入口仍可使用 |
-| 时间线和输入框旁 | 任务清单、`invoke_subagent` / `swarm` 原地可展开子代理卡片（显示角色、模型、实时真实状态、步数、简报摘要与 Markdown 回报预览），以及 `manage_subagents`、`schedule`、`run_workflow`、`send_message` 摘要 |
-| 输入框上方 → 子代理 / 命令面板 → 打开子代理面板 | 纯插件原生的 AGY 内部子代理与 Swarm 检视器：支持宽屏工作区标签页（左树右详情）与右侧分栏 / 窄屏自适应单栏（顶栏 `<Select>` 切换），同时支持展开查看完整任务简报、每步思考、紧凑文件路径/完整工具调用输出与最终回报，无需宿主 daemon 补丁 |
+| 时间线和输入框旁 | 任务清单、`invoke_subagent` / `swarm` 原地可展开子代理卡片（显示角色、模型、实时真实状态、步数、简报摘要与 Markdown 回报预览，右侧一键「查看记录」在对话旁并排分屏展开），以及 `manage_subagents`、`schedule`、`run_workflow`、`send_message` 摘要 |
+| 输入框上方 → 子代理 / 命令面板 → 打开子代理面板 | 纯插件原生的 AGY 内部子代理与 Swarm 检视器（基于 Paseo `0.21` `workspaceLayout` 与 Zod `params`，无需宿主补丁）：弹层顶部提供「并排分屏」「标签页」「右侧抽屉」三种快捷入口，支持动态标签页标题、宽屏左树右详情 / 窄屏 `<Select>` 切换、完整任务简报、每步思考、紧凑文件路径与工具调用输出、最终回报，且已关闭会话自动停止空转轮询 |
 | 会话产物 | 查看当前会话和已关联子 Agent 的 Markdown、文本、图片，筛选归属，复制正文或路径，将产物作为附件加入输入框 |
 
-Token 统计和用量筛选在独立的 **Token Usage** 插件中。AGY 内置 `invoke_subagent` 与 `swarm` 子代理状态、执行轨迹和最终回报已由本插件原生解析展示，升级 Paseo 不会失效；若还需接入 Paseo 宿主自带的「运行中」抽屉，可按需参考[原生列表适配器说明](../../docs/agy-native-subagents.md)。
+Token 统计和用量筛选在独立的 **Token Usage** 插件中。AGY 内置 `invoke_subagent` 与 `swarm` 子代理状态、执行轨迹和最终回报均由本插件原生解析展示，随 Paseo 升级持续可用（旧版 `0.18` 宿主补丁已退役）。
 
 
 **派发子 Agent 时使用哪个账号？** 同一台 daemon 上，AGY 子会话沿用父会话实际使用的账号，跨工作区和多层派发也一样。子会话显式选择账号或「自动」时，按它自己的选择启动。排队等待的父会话切号在生效后才影响新派发的子会话。独立会话继续使用新会话默认账号。通过 daemon 配置继承 Antigravity，或以 `agy acp` 启动的命名 provider 也可使用「账号」入口。

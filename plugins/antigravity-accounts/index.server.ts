@@ -280,7 +280,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   // The provider starts before Paseo registers the child. Keep its actual choice visible to
-  // immediate descendants until agent.created persists it. Failed launches have no created event.
+  // immediate descendants until agent.create.after persists it. Failed launches have no created event.
   function forgetInitial(id: string) {
     clearTimeout(initial.get(id)?.timer);
     initial.delete(id);
@@ -381,8 +381,11 @@ export default function contribute(server: PluginServerContext) {
         return { ...request, env: { ...request.env, ...profiles.environment(target) } };
       } catch (error) { launching.delete(request.agentId); throw error; }
     }),
-    server.on("agent.created", ({ agent }, { paseo }) => { launching.delete(agent.id); return persistInitial(paseo, agent.id); }),
-    server.on("agent.turn_started", async ({ agent: item, turnId }, { paseo }) => {
+    server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
+      launching.delete(agent.id);
+      await persistInitial(paseo, agent.id);
+    }),
+    server.addHook("agent.turn.before", async ({ agent: item, turnId }, { paseo }) => {
       launching.delete(item.id);
       if (!await profiles.manages(item.provider)) return;
       await persistInitial(paseo, item.id);
@@ -394,7 +397,7 @@ export default function contribute(server: PluginServerContext) {
         await attribution.record(id, runtimeChoice(current).effective, Date.now());
       }
     }),
-    server.on("agent.turn_ended", async ({ agent: item, outcome, turnId }, { paseo }) => {
+    server.addHook("agent.turn.after", async ({ agent: item, outcome, turnId }, { paseo }) => {
       launching.delete(item.id);
       if (!await profiles.manages(item.provider)) return;
       if (outcome.kind === "failed") {
@@ -403,7 +406,7 @@ export default function contribute(server: PluginServerContext) {
       }
       recovery.cancel(item.id);
       if (outcome.kind !== "completed") return;
-      return serialize(item.id, async () => {
+      await serialize(item.id, async () => {
         const { ref, current } = await agent(paseo, item.id);
         const effective = runtimeChoice(current).effective;
         void updateQuota(effective).catch(() => undefined);
@@ -423,14 +426,14 @@ export default function contribute(server: PluginServerContext) {
         }
       });
     }),
-    server.on("agent.closed", ({ agent }) => {
+    server.addHook("agent.close.after", async ({ agent }) => {
       launching.delete(agent.id);
       if (!switching.has(agent.id)) recovery.cancel(agent.id);
       forgetInitial(agent.id);
       adopting.delete(agent.id);
       preempting.delete(agent.id);
     }),
-    server.on("agent.archived", ({ agent }) => {
+    server.addHook("agent.archive.after", async ({ agent }) => {
       launching.delete(agent.id);
       recovery.cancel(agent.id);
       forgetInitial(agent.id);

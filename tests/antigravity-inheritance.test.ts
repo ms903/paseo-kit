@@ -46,22 +46,33 @@ test("the first provider open binds implicit AGY children, aliases and grandchil
     address: { serverId: "local", agentId: id }, refresh: async () => ({ agent: agents.get(id) }),
     setMetadata: async (patch: Record<string, unknown>) => Object.assign(agents.get(id)!.metadata, patch),
   }; } } } };
-  const hooks = new Map<string, (event: { request: Request }, ctx: typeof context) => Promise<Request | undefined>>();
-  const events = new Map<string, (event: { agent: Agent }, ctx: typeof context) => Promise<void>>();
+  const hooks = new Map<string, (event: unknown, ctx: typeof context) => Promise<unknown>>();
   const handlers = new Map<string, Function>();
   const off = contribute({
     registerSettings: () => ({}), registerUsageSource() {}, handle(contract: { name: string }, handler: Function) { handlers.set(contract.name, handler); },
     addHook(name: string, handler: NonNullable<ReturnType<typeof hooks.get>>) { hooks.set(name, handler); return () => {}; },
-    on(name: string, handler: NonNullable<ReturnType<typeof events.get>>) { events.set(name, handler); return () => {}; },
+    on(name: string) { throw new Error(`Deprecated server.on(${name}) should not be used`); },
+    before(name: string) { throw new Error(`Deprecated server.before(${name}) should not be used`); },
   } as unknown as Parameters<typeof contribute>[0]);
   t.after(off);
+  for (const name of [
+    "agent.create.before",
+    "agent.open.before",
+    "agent.create.after",
+    "agent.turn.before",
+    "agent.turn.after",
+    "agent.close.after",
+    "agent.archive.after",
+  ]) {
+    assert.ok(hooks.has(name), `Expected addHook(${name}) to be registered`);
+  }
   async function open(id: string, parent?: Agent, selected?: string, provider = "research-carbon", parentHost = "local") {
     const req: Request = { agentId: id, provider, config: { provider, model: "gemini-4-carbon" }, env: {}, reason: "create",
       purpose: "interactive", labels: {}, metadata: selected ? { [ACCOUNT]: selected } : {} };
-    const created = await hooks.get("agent.create.before")!({ request: req }, context) ?? req;
+    const created = (await hooks.get("agent.create.before")!({ request: req }, context) as Request | undefined) ?? req;
     const labels = parent ? { "paseo.parent-agent-id": parent.id, "paseo.parent-server-id": parentHost } : {};
     Object.assign(created.labels, labels);
-    const launched = await hooks.get("agent.open.before")!({ request: created }, context) ?? created;
+    const launched = (await hooks.get("agent.open.before")!({ request: created }, context) as Request | undefined) ?? created;
     const a = { id, provider, metadata: created.metadata, labels: created.labels, model: req.config.model };
     agents.set(id, a);
     return { agent: a, profile: launched.env[LAUNCH_HOME] };
@@ -76,13 +87,21 @@ test("the first provider open binds implicit AGY children, aliases and grandchil
   assert.equal(implicit.profile, signin);
   const grand = await open("grand", implicit.agent, undefined, "agy-acp");
   assert.equal(grand.profile, signin);
-  await events.get("agent.created")!({ agent: implicit.agent }, context);
+  const createdPromise = hooks.get("agent.create.after")!({ agent: implicit.agent }, context);
+  assert.ok(createdPromise instanceof Promise);
+  await createdPromise;
   assert.equal(implicit.agent.metadata[ACCOUNT], second);
   assert.equal(implicit.agent.metadata[INITIAL_ROUTE], null);
   parent.agent.metadata[ACCOUNT] = SYSTEM;
   const resumed = await hooks.get("agent.open.before")!({ request: { ...implicit.agent, agentId: "child", reason: "resume",
-    purpose: "interactive", env: {}, config: { provider: implicit.agent.provider, model: implicit.agent.model } } }, context);
+    purpose: "interactive", env: {}, config: { provider: implicit.agent.provider, model: implicit.agent.model } } }, context) as Request | undefined;
   assert.equal(resumed?.env[LAUNCH_HOME], signin);
+  const closePromise = hooks.get("agent.close.after")!({ agent: implicit.agent }, context);
+  assert.ok(closePromise instanceof Promise);
+  await closePromise;
+  const archivePromise = hooks.get("agent.archive.after")!({ agent: implicit.agent, archivedAt: "2026-12-14T00:00:00Z" }, context);
+  assert.ok(archivePromise instanceof Promise);
+  await archivePromise;
   parent.agent.metadata[ACCOUNT] = second;
   assert.equal((await open("override", parent.agent, SYSTEM)).profile, undefined);
   assert.equal((await open("another-root")).profile, undefined);

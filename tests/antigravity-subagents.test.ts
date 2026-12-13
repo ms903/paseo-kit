@@ -867,16 +867,27 @@ test(
     try {
       const { default: contributeServer } = await import("../plugins/antigravity-accounts/index.server");
       const registered = new Set<string>();
+      const hookNames = new Set<string>();
       const stop = contributeServer({
         registerSettings: () => ({ read: async () => ({ status: "ready", values: { enabled: true } }) }),
         registerUsageSource: () => () => {},
         handle: (contract: { name: string }) => registered.add(contract.name),
-        addHook: () => () => {},
-        on: () => () => {},
+        addHook: (name: string) => {
+          hookNames.add(name);
+          return () => {};
+        },
+        on: (name: string) => {
+          throw new Error(`Deprecated server.on(${name}) must not be called`);
+        },
       } as unknown as PluginServerContext);
       stop();
       assert.ok(registered.has("subagents.list"));
       assert.ok(registered.has("subagents.read"));
+      assert.ok(hookNames.has("agent.create.after"));
+      assert.ok(hookNames.has("agent.turn.before"));
+      assert.ok(hookNames.has("agent.turn.after"));
+      assert.ok(hookNames.has("agent.close.after"));
+      assert.ok(hookNames.has("agent.archive.after"));
     } finally {
       if (prevPaseoHome === undefined) delete process.env.PASEO_HOME;
       else process.env.PASEO_HOME = prevPaseoHome;
@@ -1268,12 +1279,44 @@ test(
   },
 );
 
-test("compactToolSummary preserves trailing parent/filename and line range, openSubagentInspector routes panel with fallback, and SubagentPillIcon mounts no Modal", async () => {
+test("compactToolSummary, workspaceLayout beside split, dynamic tab.setTitle, closed-session polling stop, and zero deprecated openPanel/global target maps", async () => {
   const clientFile = path.join(process.cwd(), "plugins/antigravity-accounts/client/subagents.tsx");
-  const source = await readFile(clientFile, "utf8");
+  const toolsFile = path.join(process.cwd(), "plugins/antigravity-accounts/client/tools.tsx");
+  const indexClientFile = path.join(process.cwd(), "plugins/antigravity-accounts/index.client.tsx");
+  const artifactsModuleFile = path.join(process.cwd(), "plugins/antigravity-accounts/client/artifacts/module.tsx");
+  const legacyArtifactsClientFile = path.join(process.cwd(), "plugins/antigravity-artifacts/index.client.tsx");
 
-  // Regression guard: desktopMinWidth must be removed and SubagentPillIcon must not mount Modal
+  const [source, toolsSource, indexClientSource, artifactsModuleSource, legacyArtifactsSource] = await Promise.all([
+    readFile(clientFile, "utf8"),
+    readFile(toolsFile, "utf8"),
+    readFile(indexClientFile, "utf8"),
+    readFile(artifactsModuleFile, "utf8"),
+    readFile(legacyArtifactsClientFile, "utf8"),
+  ]);
+
+  // Regression guards: no deprecated openPanel, no global target maps, no desktopMinWidth, no Modal in SubagentPillIcon
+  for (const [label, text] of [
+    ["client/subagents.tsx", source],
+    ["client/tools.tsx", toolsSource],
+    ["index.client.tsx", indexClientSource],
+    ["client/artifacts/module.tsx", artifactsModuleSource],
+    ["antigravity-artifacts/index.client.tsx", legacyArtifactsSource],
+  ] as const) {
+    assert.ok(!/\bopenPanel\b/.test(text), `${label} must not call deprecated openPanel`);
+  }
   assert.ok(!source.includes("desktopMinWidth"));
+  assert.ok(!source.includes("targetStates"));
+  assert.ok(!source.includes("targetListeners"));
+  assert.ok(!source.includes("setSubagentTarget"));
+  assert.ok(!source.includes("getSubagentTarget"));
+  assert.ok(indexClientSource.includes("minWidth: 380"));
+  assert.ok(indexClientSource.includes("params: subagentPanelParams"));
+  assert.ok(indexClientSource.includes("workspaceLayout.open"));
+  assert.ok(source.includes('{ type: "beside" }'));
+  assert.ok(source.includes('{ type: "focused" }'));
+  assert.ok(source.includes('{ type: "explorer" }'));
+  assert.ok(toolsSource.includes('{ type: "beside" }'));
+
   const pillSection = source.slice(
     source.indexOf("export function SubagentPillIcon"),
     source.indexOf("export function SubagentPopover"),
@@ -1289,6 +1332,9 @@ test("compactToolSummary preserves trailing parent/filename and line range, open
   });
   const mod = { exports: {} as Record<string, unknown> };
   const noop = () => null;
+  let mockQueryItems: Array<{ conversationId: string; role: string; status: string; depth: number; stepCount: number; toolCallCount: number; outputTokens: number; kind: string; typeName: string; model: string | null; promptPreview: string | null; latestActivity: string | null; parentConversationId: string | null }> = [];
+  const { createRequire } = await import("node:module");
+  const realZod = createRequire(path.join(process.cwd(), "plugins/antigravity-accounts/package.json"))("zod");
   runInNewContext(
     code,
     {
@@ -1296,14 +1342,16 @@ test("compactToolSummary preserves trailing parent/filename and line range, open
       exports: mod.exports,
       require(id: string) {
         if (id === "zod") {
-          return { z: { object: () => ({}), string: () => ({ nullable: () => ({}) }) } };
+          return realZod;
         }
         if (id === "react" || id === "react/jsx-runtime") {
           return {
             jsx: (type: unknown, props: unknown) => ({ type, props }),
             jsxs: (type: unknown, props: unknown) => ({ type, props }),
             Fragment: "Fragment",
-            useEffect: noop,
+            useEffect: (fn: () => void) => {
+              fn();
+            },
             useRef: (v: unknown) => ({ current: v }),
             useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, noop],
           };
@@ -1319,12 +1367,18 @@ test("compactToolSummary preserves trailing parent/filename and line range, open
         }
         if (id === "@tanstack/react-query") {
           return {
-            useQuery: () => ({ data: undefined, isPending: false, isFetching: false, error: null, refetch: async () => ({}) }),
+            useQuery: () => ({
+              data: { status: "ready", rootConversationId: "root", items: mockQueryItems },
+              isPending: false,
+              isFetching: false,
+              error: null,
+              refetch: async () => ({}),
+            }),
           };
         }
         if (id === "@getpaseo/plugin/client") {
           return {
-            useAgent: () => null,
+            useAgent: () => "idle",
             useRpc: () => async () => ({}),
             useTabState: (_tab: unknown, _schema: unknown, def: unknown) => [def, noop],
             useTranslation: () => ({ t: (k: string) => k }),
@@ -1371,17 +1425,37 @@ test("compactToolSummary preserves trailing parent/filename and line range, open
   );
 
   const exports = mod.exports as {
+    subagentPanelParams: { safeParse: (value: unknown) => { success: boolean; data?: { childId?: string } } };
     compactToolSummary: (summary: string | null | undefined, maxPathChars?: number) => string;
     openSubagentInspector: (options: {
-      client?: { openPanel: (id: string, opts: Record<string, unknown>) => void } | null;
-      hostId: string;
+      client?: {
+        workspaceLayout: (workspaceId: string) => {
+          open: (target: { panelId: string; params?: Record<string, unknown> }, opts?: { placement?: Record<string, unknown> }) => void;
+        };
+      } | null;
       agentId: string;
       workspaceId?: string | null;
       childConversationId?: string | null;
-      location?: "workspace" | "explorer";
+      placement?: { type: "beside" } | { type: "focused" } | { type: "explorer" };
     }) => boolean;
-    getSubagentTarget: (hostId: string, agentId: string) => { childId: string | null; seq: number } | null;
+    subagentListRefetchInterval: (options: {
+      agentStatus: string | null | undefined;
+      interactive: boolean;
+      hasData: boolean;
+      anyRunning: boolean;
+    }) => number | false;
+    subagentDetailRefetchInterval: (options: {
+      agentStatus: string | null | undefined;
+      subagentStatus: "running" | "completed" | "failed" | "stopped";
+      hasData: boolean;
+    }) => number | false;
+    SubagentsPanel: (props: Record<string, unknown>) => { type: (props: Record<string, unknown>) => unknown; props: Record<string, unknown> };
   };
+
+  // Validate subagentPanelParams Zod schema
+  assert.equal(exports.subagentPanelParams.safeParse({}).success, true);
+  assert.deepEqual(exports.subagentPanelParams.safeParse({ childId: "abc" }).data, { childId: "abc" });
+  assert.equal(exports.subagentPanelParams.safeParse({ childId: 123 }).success, false);
 
   // Long Unix worktree path with line range retains trailing dirs + filename + line range
   assert.equal(
@@ -1410,8 +1484,8 @@ test("compactToolSummary preserves trailing parent/filename and line range, open
     "Build figure — python3 …/slides/scripts/make_figures.py --slide 8",
   );
   assert.equal(
-    exports.compactToolSummary("Fetch https://github.com/getpaseo/paseo/releases/tag/v0.18.2"),
-    "Fetch https://github.com/getpaseo/paseo/releases/tag/v0.18.2",
+    exports.compactToolSummary("Fetch https://github.com/getpaseo/paseo/releases/tag/v0.21.3"),
+    "Fetch https://github.com/getpaseo/paseo/releases/tag/v0.21.3",
   );
 
   // Windows path with line range
@@ -1424,67 +1498,188 @@ test("compactToolSummary preserves trailing parent/filename and line range, open
   assert.equal(exports.compactToolSummary(null), "");
   assert.equal(exports.compactToolSummary("   "), "");
 
-  // openSubagentInspector routes to native panel and increments target sequence
-  const openedCalls: Array<{ id: string; opts: Record<string, unknown> }> = [];
+  // openSubagentInspector routes via workspaceLayout(workspaceId).open with placement & params
+  const openedCalls: Array<{ workspaceId: string; target: unknown; opts: unknown }> = [];
+  const mockClient = {
+    workspaceLayout(workspaceId: string) {
+      return {
+        open(target: { panelId: string; params?: Record<string, unknown> }, opts?: { placement?: Record<string, unknown> }) {
+          openedCalls.push(JSON.parse(JSON.stringify({ workspaceId, target, opts })));
+        },
+      };
+    },
+  };
   const child1 = uuidFor(91);
   const child2 = uuidFor(92);
-  const ok1 = exports.openSubagentInspector({
-    client: {
-      openPanel(id, opts) {
-        openedCalls.push({ id, opts: { ...opts } });
-      },
-    },
-    hostId: "host-1",
-    agentId: "agent-1",
-    workspaceId: "ws-1",
-    childConversationId: child1,
-    location: "explorer",
-  });
-  assert.equal(ok1, true);
-  assert.deepEqual(openedCalls, [{ id: "subagents", opts: { workspaceId: "ws-1", agentId: "agent-1", location: "explorer" } }]);
-  const target1 = exports.getSubagentTarget("host-1", "agent-1");
-  assert.equal(target1?.childId, child1);
 
-  // Default location omits `location` so host opens default workspace panel
+  // Default placement is beside split and forwards childId in params
+  assert.equal(
+    exports.openSubagentInspector({
+      client: mockClient,
+      agentId: "agent-1",
+      workspaceId: "ws-1",
+      childConversationId: child1,
+    }),
+    true,
+  );
+  assert.deepEqual(openedCalls, [
+    {
+      workspaceId: "ws-1",
+      target: { panelId: "subagents", params: { agentId: "agent-1", childId: child1 } },
+      opts: { placement: { type: "beside" } },
+    },
+  ]);
+
+  // Explicit explorer / focused placements and omitted childId when null
   openedCalls.length = 0;
-  const okDefault = exports.openSubagentInspector({
-    client: {
-      openPanel(id, opts) {
-        openedCalls.push({ id, opts: { ...opts } });
+  assert.equal(
+    exports.openSubagentInspector({
+      client: mockClient,
+      agentId: "agent-1",
+      workspaceId: "ws-1",
+      childConversationId: null,
+      placement: { type: "focused" },
+    }),
+    true,
+  );
+  assert.equal(
+    exports.openSubagentInspector({
+      client: mockClient,
+      agentId: "agent-1",
+      workspaceId: "ws-1",
+      childConversationId: child2,
+      placement: { type: "explorer" },
+    }),
+    true,
+  );
+  assert.deepEqual(openedCalls, [
+    {
+      workspaceId: "ws-1",
+      target: { panelId: "subagents", params: { agentId: "agent-1" } },
+      opts: { placement: { type: "focused" } },
+    },
+    {
+      workspaceId: "ws-1",
+      target: { panelId: "subagents", params: { agentId: "agent-1", childId: child2 } },
+      opts: { placement: { type: "explorer" } },
+    },
+  ]);
+
+  // Missing workspaceId or throwing workspaceLayout falls back cleanly (returns false)
+  assert.equal(
+    exports.openSubagentInspector({
+      client: mockClient,
+      agentId: "agent-1",
+      workspaceId: null,
+      childConversationId: child2,
+    }),
+    false,
+  );
+  assert.equal(
+    exports.openSubagentInspector({
+      client: {
+        workspaceLayout() {
+          throw new Error("Workspace unavailable");
+        },
+      },
+      agentId: "agent-1",
+      workspaceId: "ws-1",
+      childConversationId: child1,
+    }),
+    false,
+  );
+
+  // Closed-session polling stops immediately even when interactive === true
+  assert.equal(
+    exports.subagentListRefetchInterval({ agentStatus: "closed", interactive: true, hasData: true, anyRunning: false }),
+    false,
+  );
+  assert.equal(
+    exports.subagentListRefetchInterval({ agentStatus: "closed", interactive: false, hasData: true, anyRunning: false }),
+    false,
+  );
+  assert.equal(
+    exports.subagentListRefetchInterval({ agentStatus: "closed", interactive: true, hasData: true, anyRunning: true }),
+    3_000,
+  );
+  assert.equal(
+    exports.subagentListRefetchInterval({ agentStatus: "closed", interactive: true, hasData: false, anyRunning: false }),
+    3_000,
+  );
+  assert.equal(
+    exports.subagentListRefetchInterval({ agentStatus: "idle", interactive: true, hasData: true, anyRunning: false }),
+    3_000,
+  );
+  assert.equal(
+    exports.subagentListRefetchInterval({ agentStatus: "idle", interactive: false, hasData: true, anyRunning: false }),
+    15_000,
+  );
+  assert.equal(
+    exports.subagentListRefetchInterval({ agentStatus: "running", interactive: false, hasData: true, anyRunning: false }),
+    3_000,
+  );
+
+  // SubagentDetailPane polling stops for non-running or closed sessions with data
+  assert.equal(
+    exports.subagentDetailRefetchInterval({ agentStatus: "idle", subagentStatus: "completed", hasData: true }),
+    false,
+  );
+  assert.equal(
+    exports.subagentDetailRefetchInterval({ agentStatus: "closed", subagentStatus: "running", hasData: true }),
+    false,
+  );
+  assert.equal(
+    exports.subagentDetailRefetchInterval({ agentStatus: "running", subagentStatus: "running", hasData: true }),
+    3_000,
+  );
+  assert.equal(
+    exports.subagentDetailRefetchInterval({ agentStatus: "closed", subagentStatus: "running", hasData: false }),
+    3_000,
+  );
+
+  // Dynamic tab.setTitle sets "${t('subagents')} · ${activeItem.role}" and resets to null when empty
+  const titles: Array<string | null> = [];
+  const basePanelProps = {
+    theme: { colors: { surface0: "#000" } },
+    host: { id: "host-1", label: "Host" },
+    layout: { compact: false, platform: "web" },
+    workspaceId: "ws-1",
+    revision: 1,
+    tab: {
+      id: "tab-1",
+      state: undefined,
+      setState: noop,
+      setModified: noop,
+      setTitle(next: string | null) {
+        titles.push(next);
       },
     },
-    hostId: "host-1",
-    agentId: "agent-1",
-    workspaceId: "ws-1",
-    childConversationId: child2,
-  });
-  assert.equal(okDefault, true);
-  assert.deepEqual(openedCalls, [{ id: "subagents", opts: { workspaceId: "ws-1", agentId: "agent-1" } }]);
-
-  // Missing workspaceId falls back cleanly (returns false) while still recording target
-  const okNoWs = exports.openSubagentInspector({
-    client: { openPanel() {} },
-    hostId: "host-1",
-    agentId: "agent-1",
-    workspaceId: null,
-    childConversationId: child2,
-  });
-  assert.equal(okNoWs, false);
-  const target2 = exports.getSubagentTarget("host-1", "agent-1");
-  assert.equal(target2?.childId, child2);
-  assert.ok((target2?.seq ?? 0) > (target1?.seq ?? 0));
-
-  // Throwing openPanel falls back cleanly (returns false)
-  const okThrowing = exports.openSubagentInspector({
-    client: {
-      openPanel() {
-        throw new Error("Host does not support openPanel");
-      },
+    openScreen: noop,
+  };
+  mockQueryItems = [
+    {
+      conversationId: child1,
+      parentConversationId: "root",
+      depth: 1,
+      kind: "invoke",
+      typeName: "self",
+      role: "Mode A Click-Build Author",
+      model: "gemini-4-neon",
+      status: "completed",
+      stepCount: 3,
+      toolCallCount: 2,
+      outputTokens: 200,
+      promptPreview: "Build",
+      latestActivity: "Done",
     },
-    hostId: "host-1",
-    agentId: "agent-1",
-    workspaceId: "ws-1",
-    childConversationId: child1,
-  });
-  assert.equal(okThrowing, false);
+  ];
+  const elWithItem = exports.SubagentsPanel({ ...basePanelProps, params: { agentId: "agent-1", childId: child1 } });
+  elWithItem.type(elWithItem.props);
+  assert.deepEqual(titles, ["subagents · Mode A Click-Build Author"]);
+
+  titles.length = 0;
+  mockQueryItems = [];
+  const elEmpty = exports.SubagentsPanel({ ...basePanelProps, params: { agentId: "agent-1" } });
+  elEmpty.type(elEmpty.props);
+  assert.deepEqual(titles, [null]);
 });

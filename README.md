@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [维护指南](docs/maintenance.md) · [更新记录](CHANGELOG.md)
 
-这里是 ms903 维护和发布 Paseo 插件的仓库。通用最低兼容基线为 **Paseo 0.18.1**，当前整套插件已在 **Paseo 0.19.1** 实测运行（AGY 原生提问需 0.18.2 及以上；可选宿主补丁 `scripts/agy-native-subagents.mjs` 仅适用于固定文件哈希的 Paseo **0.18.1 / 0.18.2**，见[安装说明](docs/agy-native-subagents.md)）。通过 Kit 注册表安装即可按各插件的正式 Release 独立更新。[Paseo v0.19.1](https://github.com/getpaseo/paseo/releases/tag/v0.19.1)
+这里是 ms903 维护和发布 Paseo 插件的仓库。当前套件已在 **Paseo 0.21.3** 实测验证；其中 **Antigravity 工作台（`0.11.0`）** 基于 Paseo `0.21` 布局与生命周期 API（要求 `paseo >= 0.21.0`、`app >= 0.20.0`），通过纯插件原生子代理面板提供左右并排分屏对照与完整轨迹检视，不再需要过时的 `0.18` 宿主补丁。其余插件保持各自最低兼容基线。通过 Kit 注册表安装即可按各插件的正式 Release 独立更新。[Paseo v0.21.3](https://github.com/getpaseo/paseo/releases/tag/v0.21.3)
 
 | 插件 | 用途 | 使用条件 |
 | --- | --- | --- |
@@ -13,7 +13,7 @@
 | [host-monitor](plugins/host-monitor) | 在侧边栏查看所选主机的 CPU、内存、磁盘、网络和 GPU 指标 | GPU 指标取决于主机硬件及驱动 |
 | [Colab 状态](plugins/colab-status) | 左下角显示剩余计算单元（CU）和运行中的云端机器，点开查看各账号的余额、消耗速率和机器列表 | Ubuntu daemon 上已安装并授权 colab-ctl |
 | [ccusage-stats](plugins/ccusage-stats) | 按 Agent 查看用量趋势、首 token 延迟、子 Agent 状态和性能对比；查询 Antigravity、Codex、Grok 的请求记录与缓存异常 | daemon 使用 npm 安装锁定的 ccusage 运行时依赖 |
-| [Antigravity 工作台](plugins/antigravity-accounts) | 多账号、实时额度、自动换号、任务、会话产物和附件 | Ubuntu daemon，Paseo 0.18.1 及以上 |
+| [Antigravity 工作台](plugins/antigravity-accounts) | 多账号、实时额度、自动换号、任务、原生子代理并排分屏检视器、会话产物和附件 | Ubuntu daemon，Paseo 0.21.0 及以上（App 0.20.0+）；可运行 `paseo plugin require antigravity-accounts` 启用必选插件保护 |
 
 原 Heartbeat Status 与 Antigravity accounts 分别沿用安装 ID `heartbeat-status` 和 `antigravity-accounts`。升级后可停用独立的 `tab-recovery` 和 `antigravity-artifacts`。[旧面板与设置迁移](docs/plugin-registry.md#两个合并插件的交接)
 
@@ -66,7 +66,7 @@ foreach ($id in $plugins) {
 
 Git 安装跟随记录的来源。若某个插件仍显示其他仓库为来源，请先核对安装记录和设置。需要重现某个版本时，在安装命令后加 `--ref <tag-or-commit>`，或运行 `paseo plugin update <id> --ref <tag-or-commit>`。[Paseo 的 Git 插件安装说明](https://github.com/getpaseo/paseo/blob/v0.18.1/docs/plugins.md#install-a-git-source)
 
-通过 **设置 → 当前主机 → 插件 → Antigravity 工作台 → Antigravity 账号** 管理账号，或用 `/account` 切换当前会话。原生「使用情况」读取各账号的套餐额度，Token Usage 的 **Antigravity** 标签提供会话分析。[原 Console 功能对照](docs/antigravity-parity.md)
+通过 **设置 → 当前主机 → 插件 → Antigravity 工作台 → Antigravity 账号** 管理账号，或用 `/account` 切换当前会话。在 **Paseo 0.21.0+** 上可运行 `paseo plugin require antigravity-accounts`（或在插件设置页开启「Stop daemon if this plugin fails」）启用必选插件保护，防止账号路由钩子未就绪时绕过隔离配置。原生「使用情况」读取各账号的套餐额度，Token Usage 的 **Antigravity** 标签提供会话分析。[原 Console 功能对照](docs/antigravity-parity.md)
 
 ## 在 Paseo 内配置
 
