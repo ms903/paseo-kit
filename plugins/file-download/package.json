@@ -1,7 +1,7 @@
 {
   "name": "file-download",
   "private": true,
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Download the file you are previewing with Cmd+S or Ctrl+S, including files outside the workspace",
   "license": "Apache-2.0",
   "repository": {
@@ -25,13 +25,13 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@getpaseo/plugin": "0.18.1",
+    "@getpaseo/plugin": "0.21.3",
     "@tanstack/react-query": "^5.90.11",
     "@types/node": "^22.0.0",
     "@types/react": "~19.2.0",
     "react": "19.1.0",
     "react-native": "0.81.5",
     "typescript": "^5.9.3",
-    "zod": "^4.4.3"
+    "zod": "4.6.7"
   }
 }

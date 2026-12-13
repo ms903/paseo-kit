@@ -101,3 +101,56 @@ test("a failed inventory leaves a live cross-workspace child visible and complet
     assert.equal(activityStore.hosts.get("fixture")?.rows.size, 0);
   } finally { stop(); }
 });
+
+test("RowContent renders Paseo 0.21 waiting state with localized label and clock icon, promoting to running when subagents are active", async () => {
+  const bundle = await build({
+    entryPoints: ["plugins/heartbeat-status/client/sidebar.tsx"],
+    bundle: true,
+    write: false,
+    format: "cjs",
+    external: ["@getpaseo/plugin/*", "react", "react/*", "react-native", "../shared/layout", "./activity-store", "./running-ring"],
+  });
+  let locale: "en" | "zh-CN" = "zh-CN";
+  const jsx = (type: unknown, props: any) => ({ type, props });
+  const modules: Record<string, unknown> = {
+    "@getpaseo/plugin/client/ui": { FlatList: "FlatList", Icon: "Icon", ProjectIcon: "ProjectIcon", WorkspaceRowBadge: "WorkspaceRowBadge" },
+    "@getpaseo/plugin/client": {
+      defineTranslations: (dictionary: unknown) => dictionary,
+      useTranslation: ({ resources }: { resources: Record<string, Record<string, string>> }) => ({
+        t: (key: string, params?: { count?: number }) => resources[locale][key].replace("{{count}}", String(params?.count ?? "")),
+      }),
+      useSettings: () => ({ status: "ready", values: defaultLayout }),
+    },
+    "./activity-store": { activityStore: { hosts: new Map() } },
+    "./running-ring": { RunningRing: "RunningRing" },
+    "../shared/layout": { defaultLayout, layoutSettings },
+    react: { useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read() },
+    "react-native": { View: "View", Text: "Text", Pressable: "Pressable" },
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+  };
+  const context = { module: { exports: {} as any }, require: (name: string) => modules[name] };
+  runInNewContext(bundle.outputFiles[0].text, context);
+  const theme = {
+    colors: {
+      surface0: "#000", surface1: "#111", surface2: "#222", border: "#333",
+      foreground: "#fff", foregroundMuted: "#aaa", accent: "#3b82f6", accentForeground: "#fff",
+      statusSuccess: "#22c55e", statusWarning: "#f59e0b", statusDanger: "#ef4444",
+    },
+  };
+  const waitingZh = context.module.exports.RowContent({ title: "Job", details: [], indicator: "waiting", theme, layout: defaultLayout });
+  const badgeZh = waitingZh.props.children[0];
+  assert.equal(badgeZh.props.accessibilityLabel, "等待中");
+  assert.equal(badgeZh.props.children.type, "Icon");
+  assert.equal(badgeZh.props.children.props.name, "Clock");
+
+  locale = "en";
+  const waitingEn = context.module.exports.RowContent({ title: "Job", details: [], indicator: "waiting", theme, layout: defaultLayout });
+  assert.equal(waitingEn.props.children[0].props.accessibilityLabel, "Waiting");
+
+  const waitingWithSubagent = context.module.exports.RowContent({
+    title: "Job", details: [], indicator: "waiting",
+    activity: { workspaceId: "w", count: 1, heartbeat: false }, theme, layout: defaultLayout,
+  });
+  assert.equal(waitingWithSubagent.props.children[0].props.accessibilityLabel, "Running");
+  assert.equal(waitingWithSubagent.props.children[0].props.children.type, "RunningRing");
+});

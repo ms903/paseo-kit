@@ -32,8 +32,7 @@ test("host monitor settings register on both sides and control footer polling, l
     "react/jsx-runtime": { jsx: create, jsxs: create },
     "react-native": { Text: "Text", View: "View", Pressable: "Pressable" },
     "@getpaseo/plugin/client": { useSettings: () => settings, useRpc: () => () => {} },
-    "@getpaseo/plugin/client/ui": { SettingsCard: "Card", SettingsSection: "Section", SettingsSwitch: "Switch", SettingsSelect: "Select" },
-    "@getpaseo/plugin/client/react-native": { Icon: "Icon" },
+    "@getpaseo/plugin/client/ui": { Icon: "Icon", SettingsCard: "Card", SettingsSection: "Section", SettingsSwitch: "Switch", SettingsSelect: "Select" },
     "@tanstack/react-query": { useQuery: (options: any) => {
       queries.push(options);
       const stats = { current: { cpuPercent: 42 }, memory: { usedBytes: 10, totalBytes: 20 }, disks: [], network: null };

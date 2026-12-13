@@ -10,7 +10,7 @@ import { MediaPanel } from "./client/media-panel";
 import { contributeMediaPills } from "./client/pill";
 import { disposePlayback } from "./client/playback";
 import { SettingsScreen } from "./client/settings-screen";
-import { openInMediaPanel, setPluginClient } from "./client/state";
+import { mediaPanelParamsSchema, setPluginClient } from "./client/state";
 import { adoptUploads, handOverUploads, uploadFiles } from "./client/transfers";
 import { isWeb, pickFiles } from "./client/web";
 
@@ -27,6 +27,7 @@ export default function contribute(client: PluginClientContext) {
     title: messages.message("panel.title"),
     icon: "Clapperboard",
     locations: ["workspace", "explorer"],
+    params: mediaPanelParamsSchema,
     Component: MediaPanel,
   }));
 
@@ -75,8 +76,8 @@ export default function contribute(client: PluginClientContext) {
     icon: "Clapperboard",
     keywords: ["media", "video", "audio", "image", "preview", "player", "timeline", "footage", "bin", "视频", "音频", "素材"],
     context: "workspace",
-    onSelect({ workspace }) {
-      openInMediaPanel(workspace.id, null);
+    onSelect({ workspaceLayout }) {
+      workspaceLayout.open({ panelId: "media" });
     },
   }));
 
@@ -87,7 +88,7 @@ export default function contribute(client: PluginClientContext) {
       icon: "Upload",
       keywords: ["upload", "footage", "import", "上传", "素材"],
       context: "workspace",
-      async onSelect({ workspace, rpc }) {
+      async onSelect({ workspace, workspaceLayout, rpc }) {
         // The picker opens first, while the selection still counts as a user gesture.
         const picking = pickFiles();
         const stored = await rpc(settingsRpc(settingsDefinition.id).read, {}).catch(() => null);
@@ -95,7 +96,7 @@ export default function contribute(client: PluginClientContext) {
         const folder = parsed?.success ? parsed.data.uploadFolder : "uploads";
         const files = await picking;
         if (files.length === 0) return;
-        openInMediaPanel(workspace.id, null);
+        workspaceLayout.open({ panelId: "media" });
         await uploadFiles(files, joinPath(workspace.directory, folder || "uploads"));
       },
     }));
@@ -106,15 +107,18 @@ export default function contribute(client: PluginClientContext) {
     description: messages.message("commands.slash"),
     argumentHint: messages.message("commands.slashHint"),
     context: "agent",
-    onSubmit({ args, agent }) {
+    onSubmit({ args, agent, workspaceLayout }) {
       const target = args.trim();
       if (!target) {
-        openInMediaPanel(agent.workspaceId, null);
+        workspaceLayout.open({ panelId: "media" });
         return;
       }
       const remote = /^[A-Za-z0-9][A-Za-z0-9._-]*:/.test(target);
       const absolute = target.startsWith("/") || target.startsWith("~") || remote || isWindowsPath(target);
-      openInMediaPanel(agent.workspaceId, absolute ? target : joinPath(agent.cwd, target));
+      workspaceLayout.open({
+        panelId: "media",
+        params: { path: absolute ? target : joinPath(agent.cwd, target) },
+      });
     },
   }));
 

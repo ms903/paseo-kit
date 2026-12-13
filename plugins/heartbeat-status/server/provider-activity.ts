@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { homedir } from "node:os";
+import { homedir, networkInterfaces } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
@@ -25,6 +25,70 @@ type Control = {
   readLocalCredentialForTarget(home: string, target: string): string | null;
 };
 
+function normalizeIp(address: string): string {
+  const stripped = address.trim().replace(/^\[|\]$/g, "").split("%")[0]!.toLowerCase();
+  if (stripped.includes(":")) {
+    try {
+      return new URL(`http://[${stripped}]`).hostname.slice(1, -1).toLowerCase();
+    } catch {
+      return stripped;
+    }
+  }
+  return stripped;
+}
+
+function localInterfaceAddresses(interfaces: ReturnType<typeof networkInterfaces>): Set<string> {
+  const addresses = new Set<string>();
+  for (const entries of Object.values(interfaces)) {
+    if (!entries) continue;
+    for (const entry of entries) {
+      if (entry?.address) addresses.add(normalizeIp(entry.address));
+    }
+  }
+  return addresses;
+}
+
+/**
+ * Resolves a daemon `listen` address to a safe local connection target. Allows loopback,
+ * wildcard binds, unix sockets, and IPv4/IPv6 addresses assigned to a local network interface
+ * (such as a Tailscale IP) while rejecting external hosts.
+ */
+export function resolveLocalListenTarget(
+  listen: string,
+  interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces(),
+): string | undefined {
+  const trimmed = listen.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("unix:///") || trimmed.startsWith("/")) return trimmed;
+  const raw = trimmed.startsWith("tcp://") ? trimmed.slice("tcp://".length) : trimmed;
+  const portOnly = /^(\d{1,5})$/.exec(raw);
+  if (portOnly) {
+    const port = Number(portOnly[1]);
+    return port >= 1 && port <= 65535 ? `127.0.0.1:${port}` : undefined;
+  }
+  const ipv6 = /^\[([^\]]+)\]:(\d{1,5})$/.exec(raw);
+  if (ipv6) {
+    const host = ipv6[1]!;
+    const port = Number(ipv6[2]);
+    if (port < 1 || port > 65535) return undefined;
+    const normalized = normalizeIp(host);
+    if (normalized === "::1" || normalized === "::") return `[::1]:${port}`;
+    if (localInterfaceAddresses(interfaces).has(normalized)) return `[${host}]:${port}`;
+    return undefined;
+  }
+  const ipv4OrHost = /^([^[\]:/]+):(\d{1,5})$/.exec(raw);
+  if (ipv4OrHost) {
+    const host = ipv4OrHost[1]!;
+    const port = Number(ipv4OrHost[2]);
+    if (port < 1 || port > 65535) return undefined;
+    const lower = host.toLowerCase();
+    if (lower === "127.0.0.1" || lower === "localhost" || lower === "0.0.0.0") return `127.0.0.1:${port}`;
+    if (localInterfaceAddresses(interfaces).has(normalizeIp(host))) return `${host}:${port}`;
+    return undefined;
+  }
+  return undefined;
+}
+
 // Paseo 0.18 exposes provider lifecycle events to plugins. Its list operation is on
 // the daemon client used by the CLI. Read that snapshot on cold start and reconnect.
 async function connectLocal(serverId: string): Promise<Client | undefined> {
@@ -43,9 +107,7 @@ async function connectLocal(serverId: string): Promise<Client | undefined> {
   const home = process.env.PASEO_HOME || join(homedir(), ".paseo");
   const listen = (await control.readDaemonInstance(home))?.listen;
   if (!listen) return;
-  const port = /^(?:(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]|\[::\]):)?(\d{1,5})$/.exec(listen);
-  const target = port ? (listen.startsWith("[") ? "[::1]:" : "127.0.0.1:") + port[1]
-    : listen.startsWith("unix:///") || listen.startsWith("/") ? listen : undefined;
+  const target = resolveLocalListenTarget(listen);
   if (!target) return;
   const { createHostClient: create }: { createHostClient: Connect } = await load("@getpaseo/client/node");
   const client = create(target, {

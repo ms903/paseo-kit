@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useAgent, useRpc, useSettings, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { FlatList, Icon, useToast } from "@getpaseo/plugin/client/react-native";
+import { FlatList, Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, TextInput, View } from "react-native";

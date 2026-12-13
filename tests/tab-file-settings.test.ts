@@ -76,7 +76,7 @@ test("the closed panel filters within the selected history limit and restores th
         restores.push(`${workspaceId}/${agentId}`);
       },
     },
-    "@getpaseo/plugin/client/react-native": { useToast: () => ({}), FlatList: "FlatList" },
+    "@getpaseo/plugin/client/ui": { useToast: () => ({}), FlatList: "FlatList", Icon: "Icon" },
     "@tanstack/react-query": { useQuery: () => ({ data: { agents: rows }, refetch: async () => {} }) },
     react: { useState(initial: unknown) {
       const index = nextHook++;
@@ -110,40 +110,39 @@ test("the closed panel filters within the selected history limit and restores th
   assert.deepEqual(render().data, rows.slice(0, 10));
 });
 
-test("the file command remains usable with the shortcut off and an enabled shortcut leaves editor saves alone", async () => {
+test("the file download action uses addAction + addKeybinding + workspaceLayout, respects shortcut settings, and leaves non-file tabs and editors alone", async () => {
   const bundle = await build({
     entryPoints: ["plugins/file-download/index.client.tsx"], bundle: true, write: false, format: "cjs",
     external: ["@getpaseo/plugin", "react-native", "./client/downloads", "./client/settings-screen", "./client/history-panel", "./client/notice-host"],
   });
-  let keydown: ((event: any) => void) | undefined;
   let observer!: { snapshot(): void };
   let enabled = false;
-  let shortcutCalls = 0;
-  const paths: string[] = [];
+  let activeElement: any = null;
+  const actions: Record<string, any> = {};
+  const keybindings: Array<{ action: string; combo: string; active: boolean }> = [];
   const commands: Record<string, any> = {};
+  const notices: any[] = [];
+  const downloaded: Array<{ workspaceId: string; path: string }> = [];
+  const openedPanels: unknown[] = [];
   const modules: Record<string, unknown> = {
     "react-native": { Platform: { OS: "web" } },
     "@getpaseo/plugin/client": {}, // Older hosts use the English titles.
     "@getpaseo/plugin": { defineSettings: (s: unknown) => s, settingsRpc: () => ({ read: { name: "read" } }) },
     "./client/downloads": {
-      createHostCheck: () => () => true, downloadFocusedFile: () => { shortcutCalls++; return true; },
-      downloadFile: (_rpc: unknown, _id: string, path: string) => { paths.push(path); },
+      notify: (notice: unknown) => { notices.push(notice); },
+      downloadFocusedFile: (_rpc: unknown, workspaceId: string, layout: any) => {
+        const state = layout.get();
+        const tab = state.tabs.find((entry: any) => entry.id === state.focusedTabId);
+        if (!tab || tab.panelId !== "paseo/file" || !tab.params?.path) return false;
+        downloaded.push({ workspaceId, path: tab.params.path });
+        return true;
+      },
     },
     "./client/history-panel": { createHistoryPanel: () => () => {} }, "./client/notice-host": {}, "./client/settings-screen": {},
   };
   const context = {
     module: { exports: {} as any }, require: (name: string) => modules[name], navigator: { platform: "Linux" }, Blob,
-    window: {
-      addEventListener: (_: string, handler: typeof keydown) => { keydown = handler; },
-      removeEventListener: () => { keydown = undefined; },
-    },
-    location: { pathname: "/h/daemon/workspace/w" },
-    document: { querySelectorAll: (selector: string) => selector.includes("workspace-file-pane") ? [{
-      getClientRects: () => [1], parentElement: { __reactProps$fixture: { children: { props: {
-        isPaneFocused: true, isWorkspaceFocused: true,
-        content: { paneContextValue: { serverId: "daemon", workspaceId: "w", target: { kind: "file", path: "file.md" } } },
-      } } } },
-    }] : [] },
+    document: { get activeElement() { return activeElement; } },
   };
   runInNewContext(bundle.outputFiles[0].text, context);
   const host = {
@@ -151,47 +150,104 @@ test("the file command remains usable with the shortcut off and an enabled short
     paseo: { observeEvents: () => ({
       subscribe(value: typeof observer) { observer = value; return () => {}; }, release: async () => {},
     }) },
-    addCommandCenterItem: (command: any) => { commands[command.id] = command; },
-    addWorkspacePanel() {}, addSidebarFooterItem() {}, addSettingsScreen() {},
+    addAction: (action: any) => { actions[action.id] = action; return () => { delete actions[action.id]; }; },
+    addKeybinding: (binding: any) => {
+      const entry = { action: binding.action, combo: binding.combo, active: true };
+      keybindings.push(entry);
+      return () => { entry.active = false; };
+    },
+    addCommandCenterItem: (command: any) => { commands[command.id] = command; return () => { delete commands[command.id]; }; },
+    addWorkspacePanel() { return () => {}; }, addSidebarFooterItem() { return () => {}; }, addSettingsScreen() { return () => {}; },
   };
   const dispose = context.module.exports.default(host);
   await flush();
-  assert.equal(typeof keydown, "undefined");
-  commands["download-current-file"].onSelect({ workspace: { id: "w", hostId: "daemon" }, rpc: () => {} });
-  assert.deepEqual(paths, ["file.md"]);
+  assert.equal(keybindings.length, 0);
+  assert.equal(commands["download-current-file"].action, "download-current-file");
+  assert.equal(actions["download-current-file"].context, "workspace");
 
-  enabled = true; observer.snapshot(); await flush();
-  const press = (target: unknown) => {
-    let prevented = false;
-    keydown?.({ key: "s", ctrlKey: true, target, preventDefault() { prevented = true; } });
-    return prevented;
+  const fileLayout = {
+    get: () => ({
+      focusedTabId: "tab-file",
+      tabs: [{ id: "tab-file", panelId: "paseo/file", params: { path: "/outside/file.md" } }],
+      panes: [],
+      explorer: { visible: false },
+    }),
+    open: (target: unknown) => { openedPanels.push(target); },
   };
-  assert.equal(press({ tagName: "textarea" }), false);
-  assert.equal(press({ isContentEditable: true }), false);
-  assert.equal(press({ closest: () => ({ className: "cm-editor" }) }), false);
-  assert.equal(shortcutCalls, 0);
-  assert.equal(press({ tagName: "div" }), true);
-  assert.equal(shortcutCalls, 1);
+  const agentLayout = {
+    get: () => ({
+      focusedTabId: "tab-agent",
+      tabs: [{ id: "tab-agent", panelId: "paseo/agent", params: { agentId: "a1" } }],
+      panes: [],
+      explorer: { visible: false },
+    }),
+    open: (target: unknown) => { openedPanels.push(target); },
+  };
+
+  // Action works via Command Center even when shortcut preference is off
+  activeElement = { tagName: "INPUT", closest: (sel: string) => sel.includes("command-center-input") ? {} : null };
+  assert.equal(actions["download-current-file"].run({ workspace: { id: "w" }, workspaceLayout: fileLayout, rpc: () => {} }), undefined);
+  assert.deepEqual(downloaded, [{ workspaceId: "w", path: "/outside/file.md" }]);
+  // From Command Center on non-file tab, posts an info notice instead of failing silently
+  assert.equal(actions["download-current-file"].run({ workspace: { id: "w" }, workspaceLayout: agentLayout, rpc: () => {} }), undefined);
+  assert.equal(notices.length, 1);
+
+  // Enabling shortcut registers Mod+S keybinding on the action
+  enabled = true; observer.snapshot(); await flush();
+  assert.equal(keybindings.length, 1);
+  assert.deepEqual(keybindings[0], { action: "download-current-file", combo: "Mod+S", active: true });
+
+  // Keybinding declines inside editable controls so editors keep Mod+S
+  for (const editable of [
+    { tagName: "textarea" },
+    { isContentEditable: true },
+    { closest: (sel: string) => sel.includes(".cm-editor") ? { className: "cm-editor" } : null },
+  ]) {
+    activeElement = editable;
+    assert.equal(
+      actions["download-current-file"].run({ workspace: { id: "w" }, workspaceLayout: fileLayout, rpc: () => {} })?.handled,
+      false,
+    );
+  }
+  // Keybinding declines on non-file tabs so Mod+S is not intercepted
+  activeElement = { tagName: "div" };
+  assert.equal(
+    actions["download-current-file"].run({ workspace: { id: "w" }, workspaceLayout: agentLayout, rpc: () => {} })?.handled,
+    false,
+  );
+  // Keybinding downloads on a focused file tab
+  assert.equal(
+    actions["download-current-file"].run({ workspace: { id: "w" }, workspaceLayout: fileLayout, rpc: () => {} }),
+    undefined,
+  );
+  assert.equal(downloaded.length, 2);
+
+  // Open downloads command uses workspaceLayout.open
+  commands["open-downloads"].onSelect({ workspaceLayout: fileLayout });
+  assert.deepEqual(openedPanels.map((entry) => ({ ...(entry as Record<string, unknown>) })), [{ panelId: "downloads" }]);
+
   dispose();
-  assert.equal(typeof keydown, "undefined");
+  assert.equal(keybindings[0].active, false);
 
   for (const os of ["android", "ios"]) {
     modules["react-native"] = { Platform: { OS: os } };
     const native = { module: { exports: {} as any }, require: context.require, Blob };
     runInNewContext(bundle.outputFiles[0].text, native);
-    const commands: string[] = [];
+    const nativeCommands: string[] = [];
     const panels: string[] = [];
     const settings: string[] = [];
     const disposeNative = native.module.exports.default({
       ...host,
       rpc() { assert.fail("Native activation must not read the browser shortcut preference"); },
       paseo: { observeEvents() { assert.fail("Native activation must not watch the browser shortcut"); } },
-      addCommandCenterItem(command: { id: string }) { commands.push(command.id); },
-      addWorkspacePanel(panel: { id: string }) { panels.push(panel.id); },
-      addSettingsScreen(screen: { id: string }) { settings.push(screen.id); },
+      addAction() { assert.fail("Native activation must not register desktop download action"); },
+      addKeybinding() { assert.fail("Native activation must not register desktop keybinding"); },
+      addCommandCenterItem(command: { id: string }) { nativeCommands.push(command.id); return () => {}; },
+      addWorkspacePanel(panel: { id: string }) { panels.push(panel.id); return () => {}; },
+      addSettingsScreen(screen: { id: string }) { settings.push(screen.id); return () => {}; },
     });
     assert.equal(typeof disposeNative, "function", `Paseo requires a cleanup function on ${os}`);
-    assert.deepEqual(commands, ["open-downloads"]);
+    assert.deepEqual(nativeCommands, ["open-downloads"]);
     assert.deepEqual(panels, ["downloads"]);
     assert.deepEqual(settings, ["downloads"]);
     await disposeNative();

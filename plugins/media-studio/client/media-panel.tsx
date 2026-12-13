@@ -12,7 +12,7 @@ import { messages } from "./i18n";
 import { MediaViewer } from "./player";
 import { useEntryPoster } from "./queries";
 import { partitionTransfers } from "./transfer-queue";
-import { clearFinishedTransfers, dismissTransfer, onUploaded, useOpenRequest, useTransfers, type Transfer } from "./state";
+import { clearFinishedTransfers, dismissTransfer, onUploaded, useTransfers, type MediaPanelParams, type Transfer } from "./state";
 import type { WebFile } from "./web";
 import { discardPending, matchesPending, resumePending, uploadFiles } from "./transfers";
 import { Button, Chip, IconButton, Kbd, Message, NO_OUTLINE, ProgressBar, Segmented, kindIcon, timeAgo } from "./ui";
@@ -333,7 +333,7 @@ function PendingUploads({
   );
 }
 
-export function MediaPanel({ theme, layout, workspaceId, tab }: PluginWorkspacePanelProps) {
+export function MediaPanel({ theme, layout, workspaceId, tab, params, revision }: PluginWorkspacePanelProps<MediaPanelParams>) {
   const { t, locale } = useTranslation(messages);
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -369,11 +369,15 @@ export function MediaPanel({ theme, layout, workspaceId, tab }: PluginWorkspaceP
   const listRef = useRef<NativeFlatList<MediaEntry>>(null);
   const { colors } = theme;
 
-  const request = useOpenRequest(workspaceId);
+  const appliedOpen = useRef<{ revision: number; path: string } | null>(null);
   useEffect(() => {
-    if (request) update({ selected: request.path });
-    // Only a new request moves the selection.
-  }, [request?.seq]);
+    const requested = params?.path;
+    if (!requested) return;
+    if (appliedOpen.current?.revision === revision && appliedOpen.current.path === requested) return;
+    appliedOpen.current = { revision, path: requested };
+    update({ selected: requested });
+    // Only a new open/retarget revision moves the selection.
+  }, [params?.path, revision]);
 
   const base = state.location ?? workspaceRoot ?? null;
   const listing = useQuery({

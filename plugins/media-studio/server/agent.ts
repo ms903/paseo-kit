@@ -5,9 +5,18 @@ import { CARD_KIND, CARD_MAX_FILES, CARD_VERSION, PREVIEW_TOOL_NAME, type CardDa
 import { formatBytes, formatDuration, formatFps } from "../shared/media";
 import type { MediaInfo } from "../shared/rpc";
 import { parseProviders, type MediaStudioSettings } from "../shared/settings";
+import { abortError } from "./ffmpeg";
 import { scanMedia } from "./files";
 import { allowedRemoteHosts, locate } from "./hosts";
 import { probe } from "./probe";
+
+export interface AgentFeatureDeps {
+  allowedRemoteHosts: typeof allowedRemoteHosts;
+  locate: typeof locate;
+  probe: typeof probe;
+}
+
+const defaultDeps: AgentFeatureDeps = { allowedRemoteHosts, locate, probe };
 
 type Paseo = Parameters<Parameters<PluginServerContext["handle"]>[1]>[1]["paseo"];
 
@@ -30,7 +39,7 @@ function describe(info: MediaInfo): string {
   return parts.join(", ");
 }
 
-function previewMediaTool(remoteHosts: string[]) {
+function previewMediaTool(remoteHosts: string[], deps: AgentFeatureDeps = defaultDeps) {
   const remote =
     remoteHosts.length > 0
       ? ` Files on an SSH host are written alias:/absolute/path; available aliases: ${remoteHosts.slice(0, 20).join(", ")}. ` +
@@ -54,21 +63,27 @@ function previewMediaTool(remoteHosts: string[]) {
       title: z.string().max(120).optional().describe("Short heading for the preview, such as 'Cut v3, trimmed intro'"),
       note: z.string().max(600).optional().describe("One or two sentences for the user: what changed and what to check"),
     }),
-    async execute({ paths, title, note }, { agent }) {
+    async execute({ paths, title, note }, { agent, signal }) {
+      if (signal?.aborted) throw abortError(signal);
       const lines: string[] = [];
       const items: { path: string; ok: boolean; info?: unknown; error?: string }[] = [];
       let shown = shownThisTurn.get(agent.id);
       if (!shown) shownThisTurn.set(agent.id, (shown = { paths: [], calls: [] }));
       for (const input of paths) {
+        if (signal?.aborted) throw abortError(signal);
         let file = input;
         try {
-          const location = await locate(input, agent.cwd);
+          const location = await deps.locate(input, agent.cwd);
+          if (signal?.aborted) throw abortError(signal);
           file = location.ref;
-          const { location: _location, videoProfile: _profile, videoLevel: _level, pixelFormat: _pixels, ...info } = await probe(location);
+          const { location: _location, videoProfile: _profile, videoLevel: _level, pixelFormat: _pixels, ...info } =
+            await deps.probe(location, { signal });
+          if (signal?.aborted) throw abortError(signal);
           lines.push(`- ${input}: ${describe(info)}`);
           items.push({ path: file, ok: true, info });
           if (!shown.paths.includes(file)) shown.paths.push(file);
         } catch (error) {
+          if (signal?.aborted) throw error;
           const message = error instanceof Error ? error.message : String(error);
           lines.push(`- ${input}: not shown, ${message}`);
           items.push({ path: file, ok: false, error: message });
@@ -98,13 +113,24 @@ interface Snapshot {
  * agent's folder. Paseo folds a finished turn down to its last reply, which also folds the tool's
  * own card; the card after the reply keeps the turn's media in view.
  */
-export function registerAgentFeatures(server: PluginServerContext, settings: () => MediaStudioSettings): void {
+export function registerAgentFeatures(
+  server: PluginServerContext,
+  settings: () => MediaStudioSettings,
+  deps: Partial<AgentFeatureDeps> = {},
+): void {
+  const runtimeDeps: AgentFeatureDeps = { ...defaultDeps, ...deps };
   server.addHook("agent.open.before", async ({ request }) => {
     const current = settings();
     if (!current.agentTool || request.purpose === "history") return;
     if (!parseProviders(current.agentToolProviders).includes(request.provider)) return;
-    const remoteHosts = await allowedRemoteHosts().catch(() => []);
-    return { ...request, tools: [...request.tools, previewMediaTool(remoteHosts)] };
+    const capabilities = (request as { capabilities?: { tools?: boolean; disabledTools?: readonly string[] } }).capabilities;
+    if (capabilities?.tools === false) return;
+    const disabled = new Set(capabilities?.disabledTools ?? []);
+    if (disabled.has(PREVIEW_TOOL_NAME)) return;
+    const remoteHosts = await runtimeDeps.allowedRemoteHosts().catch(() => []);
+    const attached = [previewMediaTool(remoteHosts, runtimeDeps)].filter((tool) => !disabled.has(tool.name));
+    if (attached.length === 0) return;
+    return { ...request, tools: [...request.tools, ...attached] };
   });
 
   const snapshots = new Map<string, Snapshot>();

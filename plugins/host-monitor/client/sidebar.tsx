@@ -1,6 +1,6 @@
 import type { PluginTheme, RpcOutput } from "@getpaseo/plugin";
 import { useSettings, type PluginHostProps, type PluginPopoverProps, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/react-native";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { useCallback, useState, type ReactNode } from "react";
 import {
   Pressable,

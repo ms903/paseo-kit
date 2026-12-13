@@ -1,6 +1,6 @@
 import type { PluginTheme, PluginWorkspaceSnapshot } from "@getpaseo/plugin";
 import { useHosts, useSettings, useTranslation, useWorkspace, useWorkspaces, type PluginSidebarViewProps, type PluginWorkspaceRowBadgeItemProps, type WorkspaceRef } from "@getpaseo/plugin/client";
-import { FlatList, Icon, WorkspaceRowBadge } from "@getpaseo/plugin/client/ui";
+import { FlatList, Icon, ProjectIcon, WorkspaceRowBadge } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { RunningRing } from "./running-ring";
 import { Pressable, Text, View } from "react-native";
@@ -46,11 +46,14 @@ export function RowContent({ title, details, indicator, activity, theme, layout,
   const meta = Math.max(11, size - 3);
   const running = indicator === "running" || !!activity?.count && indicator !== "failed" && indicator !== "needs_input";
   const alert = indicator === "needs_input" || indicator === "failed";
+  const waiting = !running && indicator === "waiting";
+  const statusKey = running ? "busy" : indicator;
   return <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, alignSelf: "stretch" }}>
-    <View accessible accessibilityLabel={t(running ? "busy" : indicator)}
+    <View accessible accessibilityLabel={t(statusKey)}
       style={{ height: line, width: 16, alignItems: "center", justifyContent: "center" }}>
       {running ? <RunningRing /> :
         alert ? <Icon name="CircleAlert" size={14} color={indicator === "failed" ? theme.colors.statusDanger : theme.colors.statusWarning} /> :
+        waiting ? <Icon name="Clock" size={13} color={theme.colors.accent} /> :
         <View style={{ width: 6, height: 6, borderRadius: 3,
           backgroundColor: indicator === "attention" ? theme.colors.statusSuccess : mix(k.c.muted, k.c.raised, 0.45) }} />}
     </View>
@@ -111,7 +114,13 @@ function useBusySignature() {
   return useSyncExternalStore(activityStore.subscribe, read, read);
 }
 
-type Entry = { kind: "project"; key: string; title: string; count: number; busy: number } | { kind: "workspace"; key: string; target: WorkspaceRef };
+type Entry = { kind: "project"; key: string; title: string; count: number; busy: number; sample?: WorkspaceRef } | { kind: "workspace"; key: string; target: WorkspaceRef };
+
+function ProjectHeaderIcon({ sample, title }: { sample: WorkspaceRef; title: string }) {
+  const workspace = useWorkspace(sample);
+  if (!workspace?.project || !ProjectIcon) return null;
+  return <ProjectIcon project={workspace.project} size={14} displayName={workspace.projectDisplayName || title} />;
+}
 
 function ProjectHeader({ theme, item, closed, layout, onToggle }: {
   theme: PluginTheme; item: Extract<Entry, { kind: "project" }>; closed: boolean; layout: Layout; onToggle(): void;
@@ -121,6 +130,7 @@ function ProjectHeader({ theme, item, closed, layout, onToggle }: {
     style={({ hovered }: PressState) => [{ marginTop: layout.groupGap, marginBottom: 2, minHeight: 26, paddingVertical: 4, paddingHorizontal: 6,
       flexDirection: "row", gap: 6, alignItems: "center", borderRadius: radius.sm, backgroundColor: hovered ? k.c.hover : "transparent" }, motion()]}>
     <Icon name={closed ? "ChevronRight" : "ChevronDown"} size={12} color={k.c.faint} />
+    {item.sample ? <ProjectHeaderIcon sample={item.sample} title={item.title} /> : null}
     <Text numberOfLines={1} style={{ flex: 1, color: k.c.muted, fontWeight: "600", letterSpacing: 0.1, fontSize: Math.max(12, layout.fontSize - 2) }}>{item.title}</Text>
     {item.busy > 0 ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: k.c.accent }} /> : null}
     <Text style={[tabular, { color: k.c.faint, fontSize: 11, minWidth: 14, textAlign: "right" }]}>{item.count}</Text>
@@ -149,7 +159,7 @@ export function Sidebar({ theme, active, navigation, settings }: PluginSidebarVi
       const hostId = group.items[0]?.hostId;
       const suffix = multiHost && hostId ? " · " + (hosts.find(host => host.serverId === hostId)?.label || hostId) : "";
       const busy = group.items.filter(target => busySignature.includes("|" + target.hostId + ":" + target.id + "|")).length;
-      rows.push({ kind: "project", key: group.key, title: (group.title || t("project")) + suffix, count: group.items.length, busy });
+      rows.push({ kind: "project", key: group.key, title: (group.title || t("project")) + suffix, count: group.items.length, busy, sample: group.items[0] });
       if (!closed.has(group.key)) for (const target of group.items) rows.push({ kind: "workspace", key: JSON.stringify([target.hostId, target.id, "row"]), target });
     }
     return rows;

@@ -5,7 +5,7 @@ import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { IMAGE_EXTENSIONS, AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, isWindowsPath, mediaKindOf } from "../shared/media";
 import { REMOTE_SCAN } from "./remote-scan";
-import { run, type RunResult } from "./ffmpeg";
+import { abortError, run, type RunResult } from "./ffmpeg";
 import { scanMedia as scanLocal, type ScannedFile } from "./files";
 
 // Media can live on the daemon host or on a machine the daemon reaches over SSH, such as a GPU
@@ -45,7 +45,7 @@ export interface MediaHost {
   tools(): Promise<Tools>;
   /** Starts a process; on an SSH host it waits for the shared connection first. */
   spawn(command: string, args: string[]): Promise<Child>;
-  run(command: string, args: string[], options?: { timeoutMs?: number; maxBytes?: number }): Promise<RunResult>;
+  run(command: string, args: string[], options?: { timeoutMs?: number; maxBytes?: number; signal?: AbortSignal }): Promise<RunResult>;
   stat(file: string): Promise<FileStat | null>;
   readRange(file: string, offset: number, length: number): Promise<Buffer>;
   /** Writes `data` at `offset`. Remote hosts need offsets that are multiples of `data.length` or of 4 MB. */
@@ -420,15 +420,19 @@ class RemoteHost implements MediaHost {
   }
 
   /** Runs `attempt` on the shared connection, reconnecting and retrying once if SSH itself failed. */
-  private async withConnection<T>(attempt: () => Promise<T>): Promise<T> {
+  private async withConnection<T>(attempt: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) throw abortError(signal);
     await this.connect();
+    if (signal?.aborted) throw abortError(signal);
     try {
       return await attempt();
     } catch (error) {
-      if (!(error instanceof SshConnectionError)) throw error;
+      if (signal?.aborted || !(error instanceof SshConnectionError)) throw error;
       this.dropConnection();
       await sleep(300);
+      if (signal?.aborted) throw abortError(signal);
       await this.connect();
+      if (signal?.aborted) throw abortError(signal);
       return attempt();
     }
   }
@@ -444,19 +448,29 @@ class RemoteHost implements MediaHost {
     }) as ChildProcessByStdio<Writable | null, Readable, Readable>;
   }
 
-  private collect(child: ChildProcessByStdio<Writable | null, Readable, Readable>, timeoutMs: number, maxBytes: number): Promise<RunResult> {
+  private collect(child: ChildProcessByStdio<Writable | null, Readable, Readable>, timeoutMs: number, maxBytes: number, signal?: AbortSignal): Promise<RunResult> {
+    if (signal?.aborted) {
+      child.kill("SIGKILL");
+      return Promise.reject(abortError(signal));
+    }
     return new Promise((resolve, reject) => {
       const chunks: Buffer[] = [];
       let size = 0;
       let stderr = "";
       let settled = false;
+      const onAbort = () => {
+        child.kill("SIGKILL");
+        finish(abortError(signal!));
+      };
       const finish = (error: Error | null, result?: RunResult) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         if (error) reject(error);
         else resolve(result!);
       };
+      signal?.addEventListener("abort", onAbort, { once: true });
       const timer = setTimeout(() => {
         child.kill("SIGKILL");
         finish(new Error(`${this.id}: no answer within ${Math.round(timeoutMs / 1000)} s`));
@@ -537,9 +551,10 @@ class RemoteHost implements MediaHost {
     return this.exec([command, ...args].map(shellQuote).join(" ")) as Child;
   }
 
-  run(command: string, args: string[], options: { timeoutMs?: number; maxBytes?: number } = {}): Promise<RunResult> {
+  run(command: string, args: string[], options: { timeoutMs?: number; maxBytes?: number; signal?: AbortSignal } = {}): Promise<RunResult> {
     return this.withConnection(() =>
-      this.collect(this.exec([command, ...args].map(shellQuote).join(" ")), options.timeoutMs ?? 60_000, options.maxBytes ?? 64 * 1024 * 1024),
+      this.collect(this.exec([command, ...args].map(shellQuote).join(" ")), options.timeoutMs ?? 60_000, options.maxBytes ?? 64 * 1024 * 1024, options.signal),
+      options.signal,
     );
   }
 
