@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createPerformanceHistory } from "../plugins/ccusage-stats/server/performance-history";
 import { activityPhase, agyRequestPerformance, dayMs, diagnoseTurn, point, type Row } from "../plugins/ccusage-stats/server/performance";
-import { createAgentRoster, executionMode } from "../plugins/ccusage-stats/server/agent-roster";
+import { createAgentRoster, executionMode, resolveLocalListenAddress } from "../plugins/ccusage-stats/server/agent-roster";
 import { observeTurn } from "../plugins/ccusage-stats/server/turn-observation";
 import type { UsageObservation } from "../plugins/ccusage-stats/server/antigravity-attribution";
 import { recordSessionSpeedRpc } from "../plugins/ccusage-stats/shared/speed";
@@ -189,4 +189,297 @@ test("stopping a roster while agent enumeration is pending prevents new connecti
   assert.equal(connects, 0);
   await roster.read(api, "root", "session");
   assert.equal(connects, 0);
+});
+
+test("resolveLocalListenAddress allows local NIC IPv4/IPv6 (Tailscale) and rejects remote addresses", () => {
+  const ifaces = {
+    lo: [
+      { address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4" as const, mac: "00:00:00:00:00:00", internal: true, cidr: "127.0.0.1/8" },
+      { address: "::1", netmask: "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", family: "IPv6" as const, mac: "00:00:00:00:00:00", internal: true, cidr: "::1/128", scopeid: 0 },
+    ],
+    tailscale0: [
+      { address: "100.100.33.2", netmask: "255.255.255.255", family: "IPv4" as const, mac: "00:00:00:00:00:00", internal: false, cidr: "100.100.33.2/32" },
+      { address: "fd7a:115c:a1e0::2", netmask: "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", family: "IPv6" as const, mac: "00:00:00:00:00:00", internal: false, cidr: "fd7a:115c:a1e0::2/128", scopeid: 0 },
+    ],
+    eth0: [
+      { address: "fe80::1", netmask: "ffff:ffff:ffff:ffff::", family: "IPv6" as const, mac: "aa:bb:cc:dd:ee:ff", internal: false, cidr: "fe80::1/64", scopeid: 2 },
+    ],
+  };
+
+  assert.equal(resolveLocalListenAddress("100.100.33.2:6767", ifaces), "100.100.33.2:6767");
+  assert.equal(resolveLocalListenAddress("[fd7a:115c:a1e0::2]:6767", ifaces), "[fd7a:115c:a1e0::2]:6767");
+  assert.equal(resolveLocalListenAddress("[FD7A:115C:A1E0:0:0:0:0:2]:6767", ifaces), "[FD7A:115C:A1E0:0:0:0:0:2]:6767");
+  assert.equal(resolveLocalListenAddress("[fe80::1%eth0]:6767", ifaces), "[fe80::1%eth0]:6767");
+  assert.equal(resolveLocalListenAddress("[fe80::1%2]:6767", ifaces), "[fe80::1%2]:6767");
+  assert.equal(resolveLocalListenAddress("127.0.0.1:6767", ifaces), "127.0.0.1:6767");
+  assert.equal(resolveLocalListenAddress("127.0.0.2:6767", ifaces), "127.0.0.2:6767");
+  assert.equal(resolveLocalListenAddress("0.0.0.0:6767", ifaces), "127.0.0.1:6767");
+  assert.equal(resolveLocalListenAddress("localhost:6767", ifaces), "127.0.0.1:6767");
+  assert.equal(resolveLocalListenAddress("6767", ifaces), "127.0.0.1:6767");
+  assert.equal(resolveLocalListenAddress("[::1]:6767", ifaces), "[::1]:6767");
+  assert.equal(resolveLocalListenAddress("[::]:6767", ifaces), "[::1]:6767");
+  assert.equal(resolveLocalListenAddress("/tmp/paseo.sock", ifaces), "/tmp/paseo.sock");
+  assert.equal(resolveLocalListenAddress("unix:///tmp/paseo.sock", ifaces), "unix:///tmp/paseo.sock");
+
+  // Remote or malformed addresses must be rejected.
+  assert.equal(resolveLocalListenAddress("100.100.33.99:6767", ifaces), undefined);
+  assert.equal(resolveLocalListenAddress("203.0.113.10:6767", ifaces), undefined);
+  assert.equal(resolveLocalListenAddress("[2001:db8::1]:6767", ifaces), undefined);
+  assert.equal(resolveLocalListenAddress("[fe80::1%wlan0]:6767", ifaces), undefined);
+  assert.equal(resolveLocalListenAddress("evil.example.com:6767", ifaces), undefined);
+  assert.equal(resolveLocalListenAddress("100.100.33.2:0", ifaces), undefined);
+  assert.equal(resolveLocalListenAddress("100.100.33.2:65536", ifaces), undefined);
+  assert.equal(resolveLocalListenAddress("", ifaces), undefined);
+  assert.equal(resolveLocalListenAddress(undefined, ifaces), undefined);
+});
+
+test("SDK provider_subagents events are consumed even when initial daemon snapshot connection is unavailable", async () => {
+  type Roster = ReturnType<typeof createAgentRoster>;
+  let listener: { snapshot?: () => void; update?: (ev: any) => void } | undefined;
+  let released = 0;
+  const base = { provider: "codex", model: "gpt-6.2-sol", options: {}, labels: {}, status: "idle", pendingPermissions: [], persistence: null };
+  const agyUuid = "70707070-1234-4321-beef-708090a0b0c1";
+  const agents = [
+    { ...base, id: "root", title: "Root" },
+    { ...base, id: "elsewhere", title: "Elsewhere" },
+    { ...base, id: "agy-parent", title: "AGY Parent", provider: "antigravity", persistence: { provider: "antigravity", sessionId: "70707070-1234-4321-beef-708090a0b0c0" } },
+  ];
+  const activities = new Map([
+    [agyUuid, { parent: "70707070-1234-4321-beef-708090a0b0c0", phase: "generating" as const, at: Date.now(), model: "gemini-4-neon" }],
+  ]);
+  const api = {
+    agents: {
+      list: async () => ({ entries: agents.map(agent => ({ agent })), pageInfo: {} }),
+      ref: () => ({ address: { serverId: "host" } }),
+    },
+    observeEvents: () => ({
+      subscribe(handlers: typeof listener) {
+        listener = handlers;
+        return () => {};
+      },
+      release: async () => { released++; },
+    }),
+  } as unknown as Parameters<Roster["read"]>[0];
+
+  const roster = createAgentRoster(async () => undefined, undefined, () => ({ activities, requests: new Map() }));
+  try {
+    // First read establishes SDK subscription; daemon wire is unavailable so partial is true.
+    const initial = await roster.read(api, "root", "session");
+    assert.equal(initial.partial, true);
+    assert.deepEqual(initial.members.map(m => m.title), ["Root"]);
+    assert.ok(listener?.update);
+
+    // Emit SDK subagent upsert + timeline events without any daemon snapshot wire.
+    listener.update({
+      type: "agent.provider_subagents.update",
+      payload: {
+        kind: "upsert",
+        subagent: { id: "sub-1", parentAgentId: "root", provider: "codex", title: "Stream Worker", status: "running" },
+      },
+    });
+    listener.update({
+      type: "agent.provider_subagents.update",
+      payload: {
+        kind: "timeline",
+        parentAgentId: "root",
+        subagentId: "sub-1",
+        provider: "codex",
+        item: { type: "tool_call", callId: "c1", name: "shell", status: "running" },
+        timestamp: stamp(250),
+      },
+    });
+    listener.update({
+      type: "agent.provider_subagents.update",
+      payload: {
+        kind: "upsert",
+        subagent: { id: "sub-2", parentAgentId: "elsewhere", provider: "codex", title: "Idle Parent Worker", status: "running" },
+      },
+    });
+
+    const session = await roster.read(api, "root", "session");
+    assert.equal(session.partial, true);
+    assert.deepEqual(session.members.map(m => [m.title, m.phase]), [["Root", "idle"], ["Stream Worker", "tool"]]);
+
+    const active = await roster.read(api, "root", "active");
+    assert.equal(active.partial, true);
+    assert.deepEqual(active.members.map(m => [m.title, m.phase]), [
+      ["AGY · 70707070", "generating"],
+      ["Idle Parent Worker", "working"],
+      ["Stream Worker", "tool"],
+    ]);
+
+    // Terminal AGY event via SDK stream must override stale disk activity even without wire.
+    listener.update({
+      type: "agent.provider_subagents.update",
+      payload: {
+        kind: "upsert",
+        subagent: { id: agyUuid, parentAgentId: "agy-parent", provider: "antigravity", title: "Done AGY", status: "completed" },
+      },
+    });
+    const agySession = await roster.read(api, "agy-parent", "session");
+    assert.deepEqual(agySession.members.map(m => m.title), ["AGY Parent"]);
+    const activeAfterAgyDone = await roster.read(api, "root", "active");
+    assert.deepEqual(activeAfterAgyDone.members.map(m => [m.title, m.phase]), [
+      ["Idle Parent Worker", "working"],
+      ["Stream Worker", "tool"],
+    ]);
+
+    // Removal event clears the stream-cached child.
+    listener.update({
+      type: "agent.provider_subagents.update",
+      payload: { kind: "remove", parentAgentId: "root", subagentId: "sub-1" },
+    });
+    const afterRemove = await roster.read(api, "root", "session");
+    assert.deepEqual(afterRemove.members.map(m => m.title), ["Root"]);
+  } finally {
+    await roster.stop();
+    assert.equal(released, 1);
+  }
+});
+
+test("speed setting toggle on -> off -> on recovers agent-roster and keeps stop() terminal", async () => {
+  type Roster = ReturnType<typeof createAgentRoster>;
+  let connects = 0, closes = 0, subscriptions = 0, releases = 0;
+  const base = { provider: "codex", model: "m", options: {}, labels: {}, status: "running", pendingPermissions: [], persistence: null };
+  const agents = [{ ...base, id: "root", title: "Root" }];
+  const makeWire = () => ({
+    connect: async () => {},
+    close: async () => { closes++; },
+    getLastServerInfoMessage: () => ({ serverId: "host" }),
+    getConnectionState: () => ({ status: "connected" }),
+    listProviderSubagents: async () => ({
+      subagents: [{ id: "worker-1", title: "Worker", status: "running", provider: "codex" }],
+    }),
+    fetchProviderSubagentTimeline: async () => ({ rows: [tool(12, "t", "running")] }),
+  });
+  const roster = createAgentRoster(async () => { connects++; return makeWire() as never; });
+  const api = {
+    agents: {
+      list: async () => ({ entries: agents.map(agent => ({ agent })), pageInfo: {} }),
+      ref: () => ({
+        address: { serverId: "host" },
+        timeline: { refetch: async () => ({ entries: [] }) },
+      }),
+    },
+    observeEvents: () => {
+      subscriptions++;
+      return {
+        subscribe: () => () => {},
+        release: async () => { releases++; },
+      };
+    },
+  } as unknown as Parameters<Roster["read"]>[0];
+
+  try {
+    // 1. ON: initial roster read returns root + subagent.
+    const first = await roster.read(api, "root", "session");
+    assert.deepEqual(first.members.map(m => m.title), ["Root", "Worker"]);
+    assert.equal(connects, 1);
+    assert.equal(subscriptions, 1);
+
+    // 2. OFF (pause): releases connection & subscription; read returns empty.
+    await roster.pause();
+    assert.equal(closes, 1);
+    assert.equal(releases, 1);
+    const paused = await roster.read(api, "root", "session");
+    assert.deepEqual(paused, { members: [], partial: false });
+    assert.equal(connects, 1);
+
+    // 3. ON (resume): reconnects, re-subscribes, and restores full roster.
+    roster.resume();
+    const recovered = await roster.read(api, "root", "session");
+    assert.deepEqual(recovered.members.map(m => m.title), ["Root", "Worker"]);
+    assert.equal(connects, 2);
+    assert.equal(subscriptions, 2);
+
+    // 4. Second OFF -> ON cycle recovers cleanly too.
+    await roster.pause();
+    roster.resume();
+    const secondRecovery = await roster.read(api, "root", "session");
+    assert.deepEqual(secondRecovery.members.map(m => m.title), ["Root", "Worker"]);
+    assert.equal(connects, 3);
+    assert.equal(subscriptions, 3);
+  } finally {
+    await roster.stop();
+  }
+
+  // After terminal stop(), resume() must not resurrect the roster.
+  roster.resume();
+  const afterStop = await roster.read(api, "root", "session");
+  assert.deepEqual(afterStop, { members: [], partial: true });
+  assert.equal(connects, 3);
+});
+
+test("plugin server settings toggle on -> off -> on restores rosterRpc (1 -> 0 -> 1) and registers addHook", async () => {
+  const { default: contribute } = await import("../plugins/ccusage-stats/index.server");
+  const { rosterRpc } = await import("../plugins/ccusage-stats/shared/performance");
+  const { CCUSAGE_SETTINGS } = await import("../plugins/ccusage-stats/shared/settings");
+
+  const handlers = new Map<string, (input: any, ctx: any) => Promise<any>>();
+  const hooks = new Map<string, (event: any, ctx: any) => Promise<any>>();
+  let speedListener: ((state: any) => void) | undefined;
+  let speedValue = true;
+
+  const server = {
+    registerSettings(def: any) {
+      if (def.id === CCUSAGE_SETTINGS.id) {
+        return {
+          read: async () => ({ status: "ready" as const, values: { showSessionSpeed: speedValue, speedPillBasis: "live", speedWindowSeconds: 5 } }),
+          subscribe(fn: (state: any) => void) {
+            speedListener = fn;
+            return async () => {};
+          },
+        };
+      }
+      return {
+        read: async () => ({ status: "ready" as const, values: { overrides: {} } }),
+        subscribe: () => async () => {},
+      };
+    },
+    handle(rpc: any, fn: any) {
+      handlers.set(rpc.name, fn);
+    },
+    addHook(name: string, fn: any) {
+      hooks.set(name, fn);
+      return () => { hooks.delete(name); };
+    },
+  };
+
+  const dispose = contribute(server as any);
+  try {
+    assert.ok(hooks.has("agent.turn.before"), "must register agent.turn.before via addHook");
+    assert.ok(hooks.has("agent.turn.after"), "must register agent.turn.after via addHook");
+    const rosterHandler = handlers.get(rosterRpc.name);
+    assert.ok(rosterHandler, "must register rosterRpc handler");
+
+    const paseo = {
+      agents: {
+        list: async () => ({
+          entries: [{ agent: { id: "a1", title: "Primary", provider: "grok", model: "grok-4.5", status: "idle", labels: {}, options: {}, pendingPermissions: [], persistence: null } }],
+          pageInfo: {},
+        }),
+        ref: () => ({ address: { serverId: "host" }, current: () => undefined }),
+      },
+    };
+
+    // ON -> 1 member
+    const r1 = await rosterHandler({ agentId: "a1", scope: "session" }, { paseo });
+    assert.equal(r1.members.length, 1);
+    assert.equal(r1.members[0].id, "a1");
+
+    // OFF -> 0 members
+    speedValue = false;
+    speedListener?.({ status: "ready", values: { showSessionSpeed: false, speedPillBasis: "live", speedWindowSeconds: 5 } });
+    const r2 = await rosterHandler({ agentId: "a1", scope: "session" }, { paseo });
+    assert.equal(r2.members.length, 0);
+
+    // ON again -> 1 member restored (no permanent stop regression)
+    speedValue = true;
+    speedListener?.({ status: "ready", values: { showSessionSpeed: true, speedPillBasis: "live", speedWindowSeconds: 5 } });
+    const r3 = await rosterHandler({ agentId: "a1", scope: "session" }, { paseo });
+    assert.equal(r3.members.length, 1);
+    assert.equal(r3.members[0].id, "a1");
+  } finally {
+    await dispose();
+  }
 });

@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
+import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import type { ReportResponse, ScanProgress } from "../shared/usage";

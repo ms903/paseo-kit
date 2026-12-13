@@ -1,7 +1,7 @@
 import { RequestRecords } from "./requests";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
+import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, View, type PressableStateCallbackType, type ViewStyle } from "react-native";
@@ -268,7 +268,7 @@ function Body({
                 title={t("byAgent")}
                 detail={period.agents.length === 1 ? t("agentCountOne") : t("agentCountMany", { count: period.agents.length })}
               >
-                <AgentList theme={theme} order={unfilteredReport.agents} period={period} expandable compact={narrow || (split && width < 970)} />
+                <AgentList theme={theme} hostId={hostId} order={unfilteredReport.agents} period={period} expandable compact={narrow || (split && width < 970)} />
               </Panel>
             </View>
             <Panel

@@ -6,6 +6,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { copyText, Icon, useToast } from "@getpaseo/plugin/client/ui";
 import type { RequestRow } from "../shared/requests";
 import { formatCost, formatTokens } from "./format";
+import { ProviderGlyph } from "./provider-icon";
 import { useRequestText, type RequestText } from "./request-messages";
 import { Button, font, kit, mix, mono, motion, tabular } from "./ui-kit";
 
@@ -16,12 +17,15 @@ export const requestTime = (ms: number | null) => ms === null || !Number.isFinit
 const COLUMN_GAP = 6;
 const ROW_PADDING_X = 12;
 const TABLE_BORDER = 1;
-const columns: ViewStyle[] = [{ width: 122 }, { flex: 1, minWidth: 180 }, { width: 68 }, { width: 94 },
+const ROW_RAIL_WIDTH = 2;
+const ACTION_COLUMN_WIDTH = 34;
+const columns: ViewStyle[] = [{ width: 122 }, { flex: 1, minWidth: 204 }, { width: 68 }, { width: 94 },
   { width: 68 }, { width: 80 }, { width: 82 }, { width: 68 }, { width: 78 }];
 export const REQUEST_TABLE_MIN_WIDTH =
-  122 + 180 + 68 + 94 + 68 + 80 + 82 + 68 + 78 +
-  COLUMN_GAP * (columns.length - 1) +
+  122 + 204 + 68 + 94 + 68 + 80 + 82 + 68 + 78 + ACTION_COLUMN_WIDTH +
+  COLUMN_GAP * columns.length +
   ROW_PADDING_X * 2 +
+  ROW_RAIL_WIDTH +
   TABLE_BORDER * 2;
 const providerNames = { antigravity: "Antigravity", codex: "Codex", grok: "Grok" };
 
@@ -36,18 +40,25 @@ function Tag({ theme, label, color }: { theme: PluginTheme; label: string; color
     <Text style={{ color: color ?? k.c.muted, fontSize: 10, lineHeight: 13, fontWeight: "600" }}>{label}</Text>
   </View>;
 }
-function Model({ theme, row, t }: { theme: PluginTheme; row: RequestRow; t: RequestText }) {
-  return <View style={{ flex: 1, gap: 3, minWidth: 0 }}>
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-      <Text numberOfLines={1} style={{ color: kit(theme).c.fg, fontSize: 12, fontWeight: "500", flexShrink: 1 }}>
-        {row.model ?? t("unknown")}{row.effort ? " · " + row.effort : ""}
-      </Text>
-      {row.kind !== "request" && <Tag theme={theme} label={t(row.kind === "turn" ? "turn" : "compaction")} />}
-      {row.subagent && <Tag theme={theme} label={t("subagentTag")} />}
+function Model({ theme, hostId, row, t }: { theme: PluginTheme; hostId: string; row: RequestRow; t: RequestText }) {
+  const k = kit(theme);
+  return <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0 }}>
+    <View style={{ width: 22, height: 22, borderRadius: 6, alignItems: "center", justifyContent: "center", flexShrink: 0,
+      backgroundColor: k.c.well, borderWidth: 1, borderColor: k.c.lineSoft }}>
+      <ProviderGlyph provider={row.provider} hostId={hostId} size={14} color={k.c.fg} />
     </View>
-    <Text numberOfLines={1} style={{ color: kit(theme).c.muted, fontSize: 11, lineHeight: 14 }}>
-      {[providerNames[row.provider], row.accountLabel, row.title].filter(Boolean).join(" · ")}
-    </Text>
+    <View style={{ flex: 1, gap: 2, minWidth: 0 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+        <Text numberOfLines={1} style={{ color: k.c.fg, fontSize: 12, fontWeight: "500", flexShrink: 1 }}>
+          {row.model ?? t("unknown")}{row.effort ? " · " + row.effort : ""}
+        </Text>
+        {row.kind !== "request" && <Tag theme={theme} label={t(row.kind === "turn" ? "turn" : "compaction")} />}
+        {row.subagent && <Tag theme={theme} label={t("subagentTag")} />}
+      </View>
+      <Text numberOfLines={1} style={{ color: k.c.muted, fontSize: 11, lineHeight: 14 }}>
+        {[providerNames[row.provider], row.accountLabel, row.title].filter(Boolean).join(" · ")}
+      </Text>
+    </View>
   </View>;
 }
 function Status({ theme, row, t }: { theme: PluginTheme; row: RequestRow; t: RequestText }) {
@@ -68,7 +79,36 @@ function Cache({ theme, row, t }: { theme: PluginTheme; row: RequestRow; t: Requ
     {row.anomaly && <Tag theme={theme} color={kit(theme).tone("warning").solid} label={t(row.anomaly.kind)} />}
   </View>;
 }
-function Details({ theme, row, locale, t, openAgent }: { theme: PluginTheme; row: RequestRow; locale: string; t: RequestText; openAgent(id: string): void | Promise<unknown> }) {
+function PreviewIconButton({ theme, label, onPress, compact }: {
+  theme: PluginTheme; label: string; onPress(): void; compact?: boolean;
+}) {
+  const k = kit(theme);
+  const size = compact ? 30 : 28;
+  return <Pressable
+    testID="request-preview-chat"
+    accessibilityRole="button"
+    accessibilityLabel={label}
+    hitSlop={4}
+    onPress={onPress}
+    style={({ hovered, pressed }: Hover) => [{
+      width: size,
+      height: size,
+      borderRadius: 7,
+      alignItems: "center",
+      justifyContent: "center",
+      borderWidth: 1,
+      borderColor: hovered || pressed ? k.c.line : k.c.lineSoft,
+      backgroundColor: pressed ? k.c.press : hovered ? k.c.hover : k.c.well,
+    }, motion()]}
+  >
+    <Icon name="Eye" size={14} color={k.c.fg} />
+  </Pressable>;
+}
+function Details({ theme, row, locale, t, openAgent, onPreview }: {
+  theme: PluginTheme; row: RequestRow; locale: string; t: RequestText;
+  openAgent?: (id: string) => void | Promise<unknown>;
+  onPreview?: (row: RequestRow) => void;
+}) {
   const toast = useToast();
   const cells = [
     [t("time"), Number.isFinite(row.at) ? new Date(row.at).toLocaleString(locale) : "—"], [t("session"), row.title ?? row.session],
@@ -99,7 +139,8 @@ function Details({ theme, row, locale, t, openAgent }: { theme: PluginTheme; row
     {row.error && <Text selectable style={[mono(), { color: k.tone("danger").fg, fontSize: 12, lineHeight: 18, padding: 10, borderRadius: 6,
       backgroundColor: k.tone("danger").soft }]}>{row.error}</Text>}
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-      {row.agentId && <Button theme={theme} size="sm" icon="MessagesSquare" label={t("open")} onPress={() => {
+      {row.agentId && onPreview && <Button theme={theme} testID="request-details-preview" size="sm" variant="primary" icon="Eye" label={t("previewConversation")} onPress={() => onPreview(row)} />}
+      {row.agentId && openAgent && <Button theme={theme} testID="request-details-open" size="sm" variant="secondary" icon="ArrowUpRight" label={t("open")} onPress={() => {
         void Promise.resolve()
           .then(() => openAgent(row.agentId!))
           .catch((error) => toast.show(error instanceof Error && error.message ? error.message : t("unknown")));
@@ -110,8 +151,10 @@ function Details({ theme, row, locale, t, openAgent }: { theme: PluginTheme; row
   </View>;
 }
 
-export function RequestTable({ theme, rows, compact, openAgent }: {
-  theme: PluginTheme; rows: RequestRow[]; compact: boolean; openAgent(id: string): void | Promise<unknown>;
+export function RequestTable({ theme, hostId, rows, compact, openAgent, onPreview }: {
+  theme: PluginTheme; hostId: string; rows: RequestRow[]; compact: boolean;
+  openAgent?: (id: string) => void | Promise<unknown>;
+  onPreview?: (row: RequestRow) => void;
 }) {
   const { t, locale } = useRequestText(), [expanded, setExpanded] = useState<string | null>(null);
   const smallTime = (at: number) => Number.isFinite(at)
@@ -121,52 +164,79 @@ export function RequestTable({ theme, rows, compact, openAgent }: {
   const ink = { color: k.c.fg, fontSize: 12, fontVariant: ["tabular-nums"] as "tabular-nums"[] };
   const muted = { color: k.c.muted, fontSize: 11, fontVariant: ["tabular-nums"] as "tabular-nums"[] };
   const headers = ["time", "model", "result", "speedLatency", "input", "cached", "cache", "output", "cost"] as const;
+  const hasPreview = Boolean(onPreview);
   return <View testID={compact ? "request-cards" : "request-table"} style={{ overflow: "hidden", borderRadius: 14,
     borderWidth: TABLE_BORDER, borderColor: k.c.lineSoft, backgroundColor: k.c.raised, minWidth: compact ? 0 : REQUEST_TABLE_MIN_WIDTH }}>
     {!compact && <View style={{ flexDirection: "row", alignItems: "center", columnGap: COLUMN_GAP, paddingHorizontal: ROW_PADDING_X, minHeight: 34,
-      backgroundColor: k.c.well, borderBottomWidth: 1, borderColor: k.c.lineSoft }}>
+      borderLeftWidth: 2, borderLeftColor: "transparent", backgroundColor: k.c.well, borderBottomWidth: 1, borderColor: k.c.lineSoft }}>
       {headers.map((key, index) => <View key={key} style={columns[index]}><Text numberOfLines={1} style={[font.micro, { color: k.c.muted, textAlign: index >= 3 ? "right" : "left" }]}>{t(key)}</Text></View>)}
+      {hasPreview ? <View style={{ width: ACTION_COLUMN_WIDTH }} /> : null}
     </View>}
     {rows.map(row => {
       const open = row.id === expanded;
+      const canPreviewRow = Boolean(row.agentId && onPreview);
       const speed = row.speed === null || !Number.isFinite(row.speed) ? "—" : row.speed.toFixed(1) + " tok/s";
       const cost = row.cost === null || !Number.isFinite(row.cost) ? "—" : formatCost(row.cost);
       const label = [row.model ?? t("unknown"), t(row.status), smallTime(row.at), speed, t("cache"),
         percent(row.cacheHit), t("cost"), cost].join(" · ");
       const cell = (index: number, content: React.ReactNode) => <View key={index} style={[columns[index], index >= 3 ? { alignItems: "flex-end" } : {}]}>{content}</View>;
+      const rowTint = open ? k.c.overlay
+        : row.anomaly ? mix(k.tone("warning").solid, k.c.raised, k.dark ? 0.06 : 0.04) : k.c.raised;
+      const railColor = row.status === "error" ? k.tone("danger").solid : row.anomaly ? k.tone("warning").solid : "transparent";
       return <View key={row.id} style={{ borderBottomWidth: 1, borderColor: k.c.lineSoft }}>
-        <Pressable testID="request-row" accessibilityRole="button" accessibilityLabel={label}
-          accessibilityHint={t(open ? "collapse" : "details")} accessibilityState={{ expanded: open }}
-          onPress={() => setExpanded(open ? null : row.id)} style={({ hovered, pressed }: Hover) => [{
-            paddingHorizontal: ROW_PADDING_X, paddingVertical: compact ? 12 : 8, minHeight: compact ? 78 : 50,
-            // Cache anomalies and errors carry a left rail so they stand out while scanning.
-            borderLeftWidth: 2, borderLeftColor: row.status === "error" ? k.tone("danger").solid : row.anomaly ? k.tone("warning").solid : "transparent",
-            backgroundColor: pressed ? k.c.press : open ? k.c.overlay : hovered ? k.c.hover
-              : row.anomaly ? mix(k.tone("warning").solid, k.c.raised, k.dark ? 0.06 : 0.04) : k.c.raised,
-            ...(compact ? { gap: 8 } : { flexDirection: "row", alignItems: "center", columnGap: COLUMN_GAP }),
-          }, motion()]}>
-          {compact ? <>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <Model theme={theme} row={row} t={t} /><Status theme={theme} row={row} t={t} />
-              <Icon name={open ? "ChevronUp" : "ChevronDown"} size={12} color={k.c.faint} />
+        <View style={{
+          flexDirection: "row",
+          alignItems: compact ? "flex-start" : "center",
+          borderLeftWidth: 2,
+          borderLeftColor: railColor,
+          backgroundColor: rowTint,
+        }}>
+          <Pressable testID="request-row" accessibilityRole="button" accessibilityLabel={label}
+            accessibilityHint={t(open ? "collapse" : "details")} accessibilityState={{ expanded: open }}
+            onPress={() => setExpanded(open ? null : row.id)} style={({ hovered, pressed }: Hover) => [{
+              flex: 1,
+              minWidth: 0,
+              paddingLeft: ROW_PADDING_X,
+              paddingRight: compact && canPreviewRow ? 6 : compact || !hasPreview ? ROW_PADDING_X : 0,
+              paddingVertical: compact ? 12 : 8,
+              minHeight: compact ? 78 : 50,
+              backgroundColor: pressed ? k.c.press : hovered ? k.c.hover : "transparent",
+              ...(compact ? { gap: 8 } : { flexDirection: "row", alignItems: "center", columnGap: COLUMN_GAP }),
+            }, motion()]}>
+            {compact ? <>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <Model theme={theme} hostId={hostId} row={row} t={t} /><Status theme={theme} row={row} t={t} />
+                <Icon name={open ? "ChevronUp" : "ChevronDown"} size={12} color={k.c.faint} />
+              </View>
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 7 }}>
+                <Text style={muted}>{smallTime(row.at)}</Text><Text style={{ ...ink, fontSize: 11 }}>{speed}</Text>
+                <Cache theme={theme} row={row} t={t} /><Text style={ink}>{cost}</Text>
+              </View>
+            </> : <>
+              {cell(0, <Text style={muted}>{smallTime(row.at)}</Text>)}
+              {cell(1, <Model theme={theme} hostId={hostId} row={row} t={t} />)}
+              {cell(2, <Status theme={theme} row={row} t={t} />)}
+              {cell(3, <><Text style={ink}>{speed}</Text><Text style={muted}>{requestTime(row.ttftMs)}</Text></>)}
+              {cell(4, <Text style={ink}>{number(row.input)}</Text>)}
+              {cell(5, <Text style={ink}>{number(row.cached)}</Text>)}
+              {cell(6, <Cache theme={theme} row={row} t={t} />)}
+              {cell(7, <Text style={ink}>{number(row.output)}</Text>)}
+              {cell(8, <Text style={ink}>{cost}</Text>)}
+            </>}
+          </Pressable>
+          {compact ? (
+            canPreviewRow ? (
+              <View style={{ paddingTop: 12, paddingRight: ROW_PADDING_X, alignItems: "center", justifyContent: "center" }}>
+                <PreviewIconButton theme={theme} compact label={t("previewConversation")} onPress={() => onPreview!(row)} />
+              </View>
+            ) : null
+          ) : hasPreview ? (
+            <View style={{ width: COLUMN_GAP + ACTION_COLUMN_WIDTH + ROW_PADDING_X, paddingLeft: COLUMN_GAP, paddingRight: ROW_PADDING_X, alignItems: "center", justifyContent: "center" }}>
+              {canPreviewRow ? <PreviewIconButton theme={theme} label={t("previewConversation")} onPress={() => onPreview!(row)} /> : null}
             </View>
-            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 7 }}>
-              <Text style={muted}>{smallTime(row.at)}</Text><Text style={{ ...ink, fontSize: 11 }}>{speed}</Text>
-              <Cache theme={theme} row={row} t={t} /><Text style={ink}>{cost}</Text>
-            </View>
-          </> : <>
-            {cell(0, <Text style={muted}>{smallTime(row.at)}</Text>)}
-            {cell(1, <Model theme={theme} row={row} t={t} />)}
-            {cell(2, <Status theme={theme} row={row} t={t} />)}
-            {cell(3, <><Text style={ink}>{speed}</Text><Text style={muted}>{requestTime(row.ttftMs)}</Text></>)}
-            {cell(4, <Text style={ink}>{number(row.input)}</Text>)}
-            {cell(5, <Text style={ink}>{number(row.cached)}</Text>)}
-            {cell(6, <Cache theme={theme} row={row} t={t} />)}
-            {cell(7, <Text style={ink}>{number(row.output)}</Text>)}
-            {cell(8, <Text style={ink}>{cost}</Text>)}
-          </>}
-        </Pressable>
-        {open && <Details theme={theme} row={row} t={t} locale={locale} openAgent={openAgent} />}
+          ) : null}
+        </View>
+        {open && <Details theme={theme} row={row} t={t} locale={locale} openAgent={openAgent} onPreview={onPreview} />}
       </View>;
     })}
   </View>;

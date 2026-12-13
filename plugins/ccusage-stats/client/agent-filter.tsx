@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { defineTranslations, useTranslation } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/react-native";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import { SwatchDot } from "./charts";
 import { agentSeriesKey, agentSwatch } from "./data";

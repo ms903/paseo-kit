@@ -1,5 +1,7 @@
 import type { AgentTree } from "./agent-tree";
 import { existsSync, readFileSync } from "node:fs";
+import { isIP } from "node:net";
+import { networkInterfaces } from "node:os";
 import type { ReportCache } from "./report";
 import type { TurnObservation } from "./turn-observation";
 import { createRequire } from "node:module";
@@ -24,6 +26,78 @@ type Wire = {
 type Connect = (address: string, options: { clientId: string; clientType: "cli"; appVersion: string;
   localCredential(): string | undefined; connectTimeoutMs: number; reconnect: { enabled: boolean } }) => Wire;
 
+type SubagentRow = Pick<Row, "item" | "timestamp">;
+
+function parsePort(raw: string): number | undefined {
+  if (!/^\d{1,5}$/.test(raw)) return;
+  const port = Number(raw);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined;
+}
+
+function canonicalIpv6(ip: string): string | undefined {
+  if (isIP(ip) !== 6) return;
+  try {
+    return new URL(`http://[${ip}]/`).hostname.slice(1, -1).toLowerCase();
+  } catch {
+    return;
+  }
+}
+
+export function resolveLocalListenAddress(
+  listen: string | undefined,
+  interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces(),
+): string | undefined {
+  if (typeof listen !== "string") return;
+  const trimmed = listen.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed)) return;
+  if (trimmed.startsWith("/") || trimmed.startsWith("unix:///")) return trimmed;
+
+  const barePort = parsePort(trimmed);
+  if (barePort !== undefined) return `127.0.0.1:${barePort}`;
+
+  const ipv6Match = /^\[([^\]]+)\]:(\d{1,5})$/.exec(trimmed);
+  if (ipv6Match) {
+    const port = parsePort(ipv6Match[2]!);
+    if (port === undefined) return;
+    const rawHost = ipv6Match[1]!.trim();
+    const parts = rawHost.split("%");
+    if (parts.length > 2) return;
+    const [rawIp = "", zone] = parts;
+    const target = canonicalIpv6(rawIp);
+    if (!target) return;
+    if (!zone && (target === "::1" || target === "::")) return `[::1]:${port}`;
+    if (zone && !/^[A-Za-z0-9._-]+$/.test(zone)) return;
+    for (const [ifaceName, addrs] of Object.entries(interfaces)) {
+      for (const addr of addrs ?? []) {
+        if (addr.family !== "IPv6" && (addr.family as unknown) !== 6) continue;
+        const [ifaceIp = "", ifaceZone] = addr.address.split("%");
+        if (canonicalIpv6(ifaceIp) !== target) continue;
+        if (!zone || zone === ifaceName || zone === ifaceZone || (addr.scopeid !== undefined && String(addr.scopeid) === zone)) {
+          return `[${rawHost}]:${port}`;
+        }
+      }
+    }
+    return;
+  }
+
+  const hostPortMatch = /^([^:\s/@?#]+):(\d{1,5})$/.exec(trimmed);
+  if (!hostPortMatch) return;
+  const port = parsePort(hostPortMatch[2]!);
+  if (port === undefined) return;
+  const host = hostPortMatch[1]!.toLowerCase();
+  if (host === "localhost" || host === "127.0.0.1" || host === "0.0.0.0") return `127.0.0.1:${port}`;
+  if (isIP(host) !== 4) return;
+  if (host.startsWith("127.")) return `${host}:${port}`;
+  for (const addrs of Object.values(interfaces)) {
+    for (const addr of addrs ?? []) {
+      if ((addr.family === "IPv4" || (addr.family as unknown) === 4) && addr.address === host) {
+        return `${host}:${port}`;
+      }
+    }
+  }
+  return;
+}
+
 // Provider-private children live on the same local daemon as the managed agent. The
 // public plugin handle currently exposes their events, while the initial list lives on the CLI client.
 async function nativeConnection(serverId: string): Promise<Wire | undefined> {
@@ -41,11 +115,8 @@ async function nativeConnection(serverId: string): Promise<Wire | undefined> {
   const control = await load("@getpaseo/server/daemon-control");
   const home = paseoHome();
   const listen: string | undefined = (await control.readDaemonInstance(home))?.listen;
-  if (!listen) return;
-  const port = /^(?:(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|\[::\]):)?(\d{1,5})$/.exec(listen);
-  const local = port ? (listen.startsWith("[") ? "[::1]:" : "127.0.0.1:") + port[1]
-    : listen.startsWith("/") || listen.startsWith("unix:///") ? listen : undefined;
-  if (!local) return;
+  const local = resolveLocalListenAddress(listen);
+  if (!listen || !local) return;
   const { createHostClient }: { createHostClient: Connect } = await load("@getpaseo/client/node");
   const wire = createHostClient(local, { clientId: "usage-roster-" + process.pid, clientType: "cli", appVersion,
     localCredential: () => control.readLocalCredentialForTarget(home, listen) ?? undefined, connectTimeoutMs: 2000, reconnect: { enabled: false } });
@@ -76,43 +147,92 @@ function key(provider: string, id: string) {
 
 export function createAgentRoster(connect = nativeConnection, live?: (id: string, turn?: string) => TurnObservation | undefined,
   agyRoster?: ReportCache["agyRoster"], agentTree?: AgentTree) {
-  let stopped = false;
+  let disposed = false;
+  let paused = false;
+  let generation = 0;
   let pending: Promise<Wire | undefined> | undefined, retryAt = 0;
   const snapshots = new Map<string, { at: number; children: Child[] }>();
+  const eventTimelines = new Map<string, SubagentRow[]>();
   let unsubscribe: (() => void) | undefined;
-  function watch(paseo: Paseo) {
-    if (stopped || unsubscribe || typeof paseo.observeEvents !== "function") return;
+  const timelineKey = (owner: string, childId: string) => owner + "\0" + childId;
+  function pruneTimelinesForOwner(owner: string, keep?: Set<string>) {
+    const prefix = owner + "\0";
+    for (const k of eventTimelines.keys()) {
+      if (k.startsWith(prefix) && (!keep || !keep.has(k.slice(prefix.length)))) {
+        eventTimelines.delete(k);
+      }
+    }
+  }
+  function watch(paseo: Paseo, epoch: number) {
+    if (disposed || paused || unsubscribe || typeof paseo.observeEvents !== "function") return;
     const feed = paseo.observeEvents(["agent.provider_subagents.update"]);
-    const off = feed.subscribe({ snapshot() { snapshots.clear(); }, update(event) {
-      if (event.type !== "agent.provider_subagents.update" || event.payload.kind === "timeline") return;
-      const update = event.payload;
-      const owner = update.kind === "remove" ? update.parentAgentId : update.subagent.parentAgentId;
-      const row = snapshots.get(owner);
-      const id = update.kind === "remove" ? update.subagentId : update.subagent.id;
-      const children = row?.children.filter(child => child.id !== id) ?? [];
-      if (update.kind === "upsert") children.push(update.subagent);
-      snapshots.set(owner, { at: row?.at ?? 0, children });
-    } });
+    const off = feed.subscribe({
+      snapshot() {
+        if (disposed || paused || epoch !== generation) return;
+        snapshots.clear();
+        eventTimelines.clear();
+      },
+      update(event) {
+        if (disposed || paused || epoch !== generation) return;
+        if (event.type !== "agent.provider_subagents.update") return;
+        const update = event.payload;
+        if (update.kind === "timeline") {
+          const tk = timelineKey(update.parentAgentId, update.subagentId);
+          const list = eventTimelines.get(tk) ?? [];
+          list.push({ item: update.item, timestamp: update.timestamp } as SubagentRow);
+          if (list.length > 32) list.splice(0, list.length - 32);
+          eventTimelines.delete(tk);
+          eventTimelines.set(tk, list);
+          if (eventTimelines.size > 256) eventTimelines.delete(eventTimelines.keys().next().value!);
+          return;
+        }
+        const owner = update.kind === "remove" ? update.parentAgentId : update.subagent.parentAgentId;
+        const row = snapshots.get(owner);
+        const id = update.kind === "remove" ? update.subagentId : update.subagent.id;
+        const children = row?.children.filter(child => child.id !== id) ?? [];
+        if (update.kind === "upsert") {
+          children.push(update.subagent);
+          if (update.subagent.status !== "running") eventTimelines.delete(timelineKey(owner, id));
+        } else {
+          eventTimelines.delete(timelineKey(owner, id));
+        }
+        snapshots.set(owner, { at: row?.at ?? 0, children });
+      },
+    });
     unsubscribe = () => { off(); void feed.release().catch(() => {}); };
   }
-  async function connection(serverId: string) {
-    if (stopped) return;
+  async function connection(serverId: string, epoch: number) {
+    if (disposed || paused || epoch !== generation) return;
     let wire = await pending;
-    if (stopped) return;
+    if (disposed || paused || epoch !== generation) return;
     if (wire?.getConnectionState().status === "connected") return wire;
     if (Date.now() < retryAt) return;
     retryAt = Date.now() + 8000;
     await wire?.close().catch(() => {});
-    if (stopped) return;
-    pending = connect(serverId).then(async wire => {
-      if (stopped) { await wire?.close(); return; }
+    if (disposed || paused || epoch !== generation) return;
+    const attempt = connect(serverId).then(async wire => {
+      if (disposed || paused || epoch !== generation) { await wire?.close().catch(() => {}); return; }
       return wire;
     }).catch(() => undefined);
-    return pending;
+    pending = attempt;
+    return attempt;
+  }
+  async function teardown() {
+    generation++;
+    unsubscribe?.();
+    unsubscribe = undefined;
+    snapshots.clear();
+    eventTimelines.clear();
+    const closing = pending;
+    pending = undefined;
+    retryAt = 0;
+    await (await closing)?.close().catch(() => {});
   }
   async function read(paseo: Paseo, id: string, scope: "session" | "active") {
-    if (stopped) return { members: [], partial: true };
-    watch(paseo);
+    if (disposed) return { members: [], partial: true };
+    if (paused) return { members: [], partial: false };
+    const epoch = generation;
+    watch(paseo, epoch);
     const agents = new Map<string, Agent>();
     const ref = paseo.agents.ref(id);
     const serverId = ref.address.serverId;
@@ -120,12 +240,16 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
     const visited = new Set<string>();
     do {
       const result = await paseo.agents.list({ filter: { includeBackground: true }, page: { limit: 200, cursor } });
+      if (disposed || paused || epoch !== generation) return { members: [], partial: disposed };
       for (const { agent } of result.entries) if (!agent.archivedAt && !agent.internal) agents.set(agent.id, agent);
       cursor = result.pageInfo.nextCursor ?? undefined;
       if (cursor && (visited.has(cursor) || visited.size >= 15)) { partial = true; break; }
       if (cursor) visited.add(cursor);
     } while (cursor);
-    for (const old of snapshots.keys()) if (!agents.has(old)) snapshots.delete(old);
+    for (const old of snapshots.keys()) if (!agents.has(old)) {
+      snapshots.delete(old);
+      pruneTimelinesForOwner(old);
+    }
     const selected = new Set([id]);
     const children = new Map<string, string[]>();
     for (const a of agents.values()) {
@@ -134,6 +258,7 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
       if (scope === "active" && (a.status === "running" || (a.backgroundWork?.runningCount ?? a.backgroundWork?.count ?? 0) > 0)) selected.add(a.id);
     }
     const tree = scope === "session" && agentTree ? await agentTree.sync(paseo) : undefined;
+    if (disposed || paused || epoch !== generation) return { members: [], partial: disposed };
     if (tree) for (const child of tree.descendantsOf(id)) selected.add(child.id);
     if (scope === "session") for (const parent of selected) for (const child of children.get(parent) ?? []) selected.add(child);
     if (scope === "active") {
@@ -147,7 +272,8 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
       for (const a of unknown.slice(0, 16)) selected.add(a.id);
       if (unknown.length > 16) partial = true;
     }
-    const wire = await connection(serverId);
+    const wire = await connection(serverId, epoch);
+    if (disposed || paused || epoch !== generation) return { members: [], partial: disposed };
     const members: Member[] = [];
     const aliases = new Map<string, string | null>();
     const local = [...agents.values()].some(a => a.provider.split("/")[0] === "antigravity") ? agyRoster?.() : undefined;
@@ -160,6 +286,7 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
     const extra: { owner: string; child: Child }[] = [];
     const selectedAgents = [...selected].map(id => agents.get(id)).filter((a): a is Agent => !!a);
     async function inspect(a: Agent) {
+      if (disposed || paused || epoch !== generation) return;
       const parent = parentOf(a, serverId);
       const session = sessionTarget(a).sessionId;
       if (a.provider.split("/")[0] === "antigravity" && session) agyIds.set(session.toLowerCase(), a.id);
@@ -173,6 +300,7 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
       let rows: Row[] = [];
       if (!observed && a.status === "running" && a.activeTurn?.turnId) {
         const live = await paseo.agents.ref(a.id).timeline.refetch({ projection: "canonical", direction: "tail", limit: 32 }).catch(() => null);
+        if (disposed || paused || epoch !== generation) return;
         if (!live) partial = true;
         rows = live?.entries.filter(r => r.turnId === a.activeTurn?.turnId) ?? [];
       }
@@ -180,36 +308,46 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
         phase: a.status === "running" && !a.pendingPermissions?.length && observed?.phase() || activityPhase(a.status, !!a.pendingPermissions?.length, rows), model: a.runtimeInfo?.model || a.model,
         mode: executionMode(a.options, a.runtimeInfo?.extra), effort: a.runtimeInfo?.thinkingOptionId || a.effectiveThinkingOptionId || a.thinkingOptionId || null,
         thinking: observed?.thinking() ?? thinkingSpeed(rows), request: request(a.provider, sessionTarget(a).sessionId) });
+      let cached = snapshots.get(a.id);
       if (wire) {
-        let cached = snapshots.get(a.id);
         if (!cached || Date.now() - cached.at >= (a.status === "running" || cached.children.some(c => c.status === "running") || scope === "session" ? 5000 : 120_000)) {
           const listed = await wire.listProviderSubagents(a.id, { timeout: 2200 }).catch(() => null);
+          if (disposed || paused || epoch !== generation) return;
           if (!listed) partial = true;
-          else if (!stopped && snapshots.get(a.id) === cached) {
+          else if (snapshots.get(a.id) === cached) {
             cached = { at: Date.now(), children: listed.subagents };
             snapshots.set(a.id, cached);
+            pruneTimelinesForOwner(a.id, new Set(listed.subagents.filter(c => c.status === "running").map(c => c.id)));
           } else cached = snapshots.get(a.id);
         }
-        for (const child of cached?.children ?? []) {
-          if (child.status === "running") extra.push({ owner: a.id, child });
-          else if (child.provider.split("/")[0] === "antigravity") terminal.add(key(child.provider, child.id));
-        }
-      } else if (a.provider && /^(antigravity|codex|claude|opencode)(\/|$)/.test(a.provider)) partial = true;
+      } else if (a.provider && /^(antigravity|codex|claude|opencode)(\/|$)/.test(a.provider)) {
+        partial = true;
+      }
+      for (const child of cached?.children ?? []) {
+        if (child.status === "running") extra.push({ owner: a.id, child });
+        else if (child.provider.split("/")[0] === "antigravity") terminal.add(key(child.provider, child.id));
+      }
     }
     for (let i = 0; i < selectedAgents.length; i += 6) await Promise.all(selectedAgents.slice(i,i+6).map(inspect));
+    if (disposed || paused || epoch !== generation) return { members: [], partial: disposed };
     const nativeId = (owner: string, c: Child, childId: string) =>
       aliases.get(JSON.stringify([owner, key(c.provider, childId)])) || JSON.stringify([owner, c.provider, childId]);
     for (let i = 0; i < extra.length; i += 6) await Promise.all(extra.slice(i,i+6).map(async ({ owner, child }) => {
+      if (disposed || paused || epoch !== generation) return;
       const childId = nativeId(owner, child, child.id);
       if (child.provider.split("/")[0] === "antigravity") agyIds.set(key(child.provider, child.id).slice("antigravity/".length), childId);
       if (members.some(m => m.id === childId)) return;
-      const result = await wire?.fetchProviderSubagentTimeline(owner, child.id, { limit: 32, timeout: 2200 }).catch(() => undefined);
+      const result = wire
+        ? await wire.fetchProviderSubagentTimeline(owner, child.id, { limit: 32, timeout: 2200 }).catch(() => undefined)
+        : undefined;
+      if (disposed || paused || epoch !== generation) return;
       if (!result) partial = true;
-      const rows = result?.rows ?? [];
+      const rows = result?.rows ?? eventTimelines.get(timelineKey(owner, child.id)) ?? [];
       members.push({ id: childId, parent: child.parentSubagentId ? nativeId(owner, child, child.parentSubagentId) : owner,
         title: child.title || child.id, phase: activityPhase(child.status, false, rows), provider: child.provider,
         model: null, mode: null, effort: null, thinking: thinkingSpeed(rows), request: request(child.provider, key(child.provider, child.id).slice("antigravity/".length)) });
     }));
+    if (disposed || paused || epoch !== generation) return { members: [], partial: disposed };
     if (local) {
       // A stock AGY provider may not publish internal workers. Anchor each database parent chain to
       // a managed or native agent, keeping provider terminal events authoritative over disk snapshots.
@@ -249,5 +387,19 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
       Number(b.id === id) - Number(a.id === id) || Number(!!a.parent) - Number(!!b.parent) || a.title.localeCompare(b.title));
     return { members: ordered, partial };
   }
-  return { read, async stop() { stopped = true; unsubscribe?.(); unsubscribe = undefined; snapshots.clear(); const closing = pending; pending = undefined; retryAt = 0; await (await closing)?.close(); } };
+  return {
+    read,
+    async pause() {
+      paused = true;
+      await teardown();
+    },
+    resume() {
+      if (!disposed) paused = false;
+    },
+    async stop() {
+      disposed = true;
+      paused = true;
+      await teardown();
+    },
+  };
 }

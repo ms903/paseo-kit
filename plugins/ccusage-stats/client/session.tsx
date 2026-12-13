@@ -4,7 +4,7 @@ import type {
   PluginClientContext,
   PluginText,
 } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/react-native";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
@@ -13,6 +13,7 @@ import type { ReadAgentComposer } from "./composer-focus";
 import { cacheHitRate, useSessionUsage } from "./data";
 import { agentLabel, formatPercent, formatTokens, formatUsageCost, shortSessionId } from "./format";
 import { usageMessages, type UsageMessageKey } from "./messages";
+import { ProviderGlyph } from "./provider-icon";
 import { Composition, ModelRows, usageColumns } from "./summary";
 import { cardSurface } from "./tremor/blocks";
 import { SessionSpeed, speedQueryKey } from "./speed";
@@ -33,8 +34,9 @@ export interface OpenRecordsTarget {
   treeAgentId?: string;
 }
 
-function SubagentBreakdown({ theme, tree, locale, t, dense = false }: {
+function SubagentBreakdown({ theme, hostId, tree, locale, t, dense = false }: {
   theme: PluginButtonContentProps["theme"];
+  hostId: string;
   tree: SessionTreeDetail;
   locale: string;
   t: ReturnType<typeof useSpeedMessages>["t"];
@@ -117,6 +119,7 @@ function SubagentBreakdown({ theme, tree, locale, t, dense = false }: {
                 ) : null}
                 <View style={{ flex: 1, minWidth: 0, gap: dense ? 0 : 2 }}>
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
+                    {providerFamily ? <ProviderGlyph provider={providerFamily} hostId={hostId} size={13} color={k.c.muted} fallback={null} /> : null}
                     <Text numberOfLines={1} style={{ fontSize: dense ? 11.5 : 12, lineHeight: dense ? 15 : 16, fontWeight: "500", color: k.c.fg, flexShrink: 1 }}>
                       {title}
                     </Text>
@@ -275,7 +278,7 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
         <ModelRows theme={theme} models={models} columns={modelCols} style={{ paddingHorizontal: 3 }} />
       )
     ) : null}
-    {showTree && tree ? <SubagentBreakdown key={agentId + ":" + String(tree.children.length <= 5)} theme={theme} tree={tree} locale={locale} t={t} dense={dense} /> : null}
+    {showTree && tree ? <SubagentBreakdown key={agentId + ":" + String(tree.children.length <= 5)} theme={theme} hostId={host.id} tree={tree} locale={locale} t={t} dense={dense} /> : null}
     {!usage && !refresh.isError && !query.isError && (query.isPending
       ? <View accessibilityLabel={t("loadingUsage")} style={{ gap: 6 }}><Skeleton theme={theme} width="40%" height={10} /><Skeleton theme={theme} height={26} /></View>
       : <Notice theme={theme} icon="Inbox" body={t(match?.status === "unknown" ? "noSession" : "emptyUsage")} />)}

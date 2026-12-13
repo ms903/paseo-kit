@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/react-native";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Pressable, Text, TextInput, View, type PressableStateCallbackType } from "react-native";
@@ -9,6 +9,7 @@ import { SwatchDot } from "./charts";
 import { agentSwatch } from "./data";
 import { agentLabel, formatTokens, formatUsageCost, shortSessionId } from "./format";
 import { useUsageMessages } from "./messages";
+import { ProviderGlyph } from "./provider-icon";
 import { SessionSpeed } from "./speed";
 import { Composition, FONT, ModelRows, UsageAmounts, UsageTableHeader, usageColumns } from "./summary";
 import { Badge, EmptyState, font, kit, mix, mono, motion, Notice, Segmented, Skeleton, tabular } from "./ui-kit";
@@ -245,7 +246,13 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
                 >
                   <View style={{ width: 30, height: 30, borderRadius: 9, alignItems: "center", justifyContent: "center", flexShrink: 0,
                     backgroundColor: mix(swatch.color, k.c.raised, k.dark ? 0.22 : 0.14) }}>
-                    <Text style={{ color: swatch.color, fontSize: 13, fontWeight: "700" }}>{name.trim()[0]?.toUpperCase() ?? "·"}</Text>
+                    <ProviderGlyph
+                      provider={session.agent}
+                      hostId={hostId}
+                      size={15}
+                      color={swatch.color}
+                      fallback={<Text style={{ color: swatch.color, fontSize: 13, fontWeight: "700" }}>{name.trim()[0]?.toUpperCase() ?? "·"}</Text>}
+                    />
                   </View>
                   <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                     {narrow ? (

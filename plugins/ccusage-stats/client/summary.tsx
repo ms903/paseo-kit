@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Icon } from "@getpaseo/plugin/client/react-native";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType, type TextStyle, type ViewStyle } from "react-native";
 import { isCostPartial, type ModelUsage, type TodayPreview, type Usage, type UsagePeriod, type UsageView } from "../shared/usage";
@@ -16,6 +16,7 @@ import {
   formatUsageCost,
 } from "./format";
 import { useUsageMessages } from "./messages";
+import { ProviderGlyph } from "./provider-icon";
 import { font, kit, Skeleton, tabular } from "./ui-kit";
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
@@ -279,6 +280,7 @@ export function ModelRows({
 
 export function AgentList({
   theme,
+  hostId,
   order,
   period,
   expandable = false,
@@ -286,6 +288,7 @@ export function AgentList({
   dense = false,
 }: {
   theme: PluginTheme;
+  hostId?: string;
   order: readonly string[];
   period: UsagePeriod | undefined;
   expandable?: boolean;
@@ -327,6 +330,9 @@ export function AgentList({
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: dense ? 30 : 38, paddingVertical: dense ? 4 : 6 }}>
             <View style={{ flex: 1, minWidth: 0, flexDirection: "row", gap: 7, alignItems: "center" }}>
               <SwatchDot swatch={agentSwatch(theme, order, agent.agent)} />
+              {agent.agent !== null ? (
+                <ProviderGlyph provider={agent.agent} hostId={hostId} size={14} color={kit(theme).c.muted} fallback={null} />
+              ) : null}
               <View style={{ flex: 1, minWidth: 0, gap: dense ? 4 : 3, flexDirection: dense ? "row" : "column", alignItems: dense ? "baseline" : undefined, flexWrap: dense ? "wrap" : undefined }}>
                 <Text numberOfLines={1} style={{ fontSize: FONT.body, fontWeight: "500", color: kit(theme).c.fg }}>{name}</Text>
                 {!dense ? <View style={{ height: 3, borderRadius: 2, backgroundColor: kit(theme).c.track, overflow: "hidden", maxWidth: 220 }}>
