@@ -1,7 +1,7 @@
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { RequestFilters, RequestPage, RequestRow } from "../shared/requests";
 import {
-  addUsage, EMPTY_USAGE, mergeModelUsages, SESSION_PAGE_SIZE, type sessionListRpc,
+  addUsage, EMPTY_USAGE, mergeModelUsages, SESSION_PAGE_SIZE, type PeriodKind, type sessionListRpc,
   type ReportResponse, type SessionUsage, type TodayPreview, type Usage, type UsagePeriod,
   type UsageReport, type UsageView,
 } from "../shared/usage";
@@ -13,7 +13,12 @@ export type FleetSessionUsage = SessionUsage & FleetSource;
 export type FleetRequestRow = RequestRow & FleetSource;
 export type FleetUsageReport = Omit<UsageReport, "recentSessions"> & { recentSessions: FleetSessionUsage[] };
 export type FleetReportInput = FleetSource & { report?: ReportResponse; error?: unknown };
-export type FleetPeriod = { view: UsageView; period?: string; agent?: string | null };
+export type FleetPeriod = {
+  view: UsageView;
+  period?: string;
+  agent?: string | null;
+  visiblePeriods?: number | Partial<Record<PeriodKind, number>>;
+};
 export type FleetMergeOptions = { attributeHosts?: boolean };
 
 function group<T>(items: readonly T[], key: (item: T) => string) {
@@ -88,7 +93,16 @@ export function mergeUsageReports(
     selection.view === "total" || !reports.length || seriesByView[selection.view].length > 0
       ? selection.view
       : "daily";
-  const activeSeries = effectiveView === "total" ? [] : seriesByView[effectiveView];
+  const visibleLimit = effectiveView === "total"
+    ? undefined
+    : typeof selection.visiblePeriods === "number"
+      ? selection.visiblePeriods
+      : selection.visiblePeriods?.[effectiveView];
+  const fullSeries = effectiveView === "total" ? [] : seriesByView[effectiveView];
+  const activeSeries =
+    visibleLimit !== undefined && Number.isFinite(visibleLimit)
+      ? (visibleLimit > 0 ? fullSeries.slice(-Math.floor(visibleLimit)) : [])
+      : fullSeries;
   const selectedKey = effectiveView === "total"
     ? undefined
     : (selection.period && activeSeries.some(row => row.period === selection.period)

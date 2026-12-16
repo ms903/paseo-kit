@@ -2,7 +2,7 @@ import { createInitialRequestFilters, RequestRecords } from "./requests";
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, View, type PressableStateCallbackType, type ViewStyle } from "react-native";
 import type { RequestFilters } from "../shared/requests";
 import type { UsagePeriod, UsageView } from "../shared/usage";
@@ -383,8 +383,6 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
   const [requestedKind, setRequestedKind] = useState<UsageView>(initialKind);
   const [pickedKey, setPickedKey] = useState<string | null>(params.period ?? null);
   const [requestFilters, setRequestFilters] = useState<RequestFilters>(() => createInitialRequestFilters(params));
-  const [actionErrors, setActionErrors] = useState<string | null>(null);
-  const [updatingPrices, setUpdatingPrices] = useState(false);
 
   useEffect(() => {
     if (params.host) setScope(params.host);
@@ -395,6 +393,58 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
   useEffect(() => {
     if (scope !== rawScope) setScope(scope);
   }, [rawScope, scope]);
+
+  const mountedRef = useRef(true);
+  const scopeRef = useRef<FleetScope>(scope);
+  const actionSeqRef = useRef(0);
+  const refreshSeqRef = useRef(0);
+  const priceSeqRef = useRef(0);
+  const [actionErrorState, setActionErrorState] = useState<{ scope: FleetScope; seq: number; message: string } | null>(null);
+  const [refreshActionState, setRefreshActionState] = useState<{ scope: FleetScope; seq: number } | null>(null);
+  const [priceUpdateState, setPriceUpdateState] = useState<{ scope: FleetScope; seq: number } | null>(null);
+
+  if (scopeRef.current !== scope) {
+    scopeRef.current = scope;
+    actionSeqRef.current += 1;
+    refreshSeqRef.current += 1;
+    priceSeqRef.current += 1;
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setActionErrorState(prev => (prev && (prev.scope !== scope || prev.seq !== actionSeqRef.current) ? null : prev));
+    setRefreshActionState(prev => (prev && (prev.scope !== scope || prev.seq !== refreshSeqRef.current) ? null : prev));
+    setPriceUpdateState(prev => (prev && (prev.scope !== scope || prev.seq !== priceSeqRef.current) ? null : prev));
+  }, [scope]);
+
+  const actionErrors =
+    actionErrorState && actionErrorState.scope === scope && actionErrorState.seq === actionSeqRef.current
+      ? actionErrorState.message
+      : null;
+  const refreshingAction =
+    refreshActionState !== null && refreshActionState.scope === scope && refreshActionState.seq === refreshSeqRef.current;
+  const updatingPrices =
+    priceUpdateState !== null && priceUpdateState.scope === scope && priceUpdateState.seq === priceSeqRef.current;
+
+  const selectScope = (next: FleetScope) => {
+    const resolvedNext = resolveFleetScope(next, fleetSnapshot.hosts);
+    if (resolvedNext !== scopeRef.current) {
+      scopeRef.current = resolvedNext;
+      actionSeqRef.current += 1;
+      refreshSeqRef.current += 1;
+      priceSeqRef.current += 1;
+      setActionErrorState(null);
+      setRefreshActionState(null);
+      setPriceUpdateState(null);
+    }
+    setScope(resolvedNext);
+  };
 
   const { data, error, isPending, preview, progress, byHost, fleet, failedHostIds, healthyReadyCount, refetch } = useFleetUsageReport(
     host,
@@ -412,44 +462,68 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
   const multiHost = scope === "all" && fleet.totalCount > 1;
 
   const triggerRefresh = () => {
-    setActionErrors(null);
-    void fleetActions.refreshFleetUsage(scope)
+    const targetScope = scope;
+    const actionSeq = ++actionSeqRef.current;
+    const refreshSeq = ++refreshSeqRef.current;
+    const isCurrent = () =>
+      mountedRef.current &&
+      scopeRef.current === targetScope &&
+      actionSeqRef.current === actionSeq;
+    setActionErrorState(null);
+    setRefreshActionState({ scope: targetScope, seq: refreshSeq });
+    void fleetActions.refreshFleetUsage(targetScope)
       .then(({ errors }) => {
+        if (!isCurrent()) return;
         if (errors.length) {
-          setActionErrors(errors.join("\n"));
+          setActionErrorState({ scope: targetScope, seq: actionSeq, message: errors.join("\n") });
           if (!data) toast.error(t("refreshErrorToast"));
         }
       })
       .catch((err) => {
-        setActionErrors(extractFleetError(err));
+        if (!isCurrent()) return;
+        setActionErrorState({ scope: targetScope, seq: actionSeq, message: extractFleetError(err) });
         toast.error(t("refreshErrorToast"));
       })
-      .finally(() => { void refetch(); });
+      .finally(() => {
+        if (!mountedRef.current) return;
+        setRefreshActionState(prev => (prev?.seq === refreshSeq ? null : prev));
+        if (isCurrent()) void refetch();
+      });
   };
 
   const triggerPriceUpdate = () => {
-    setActionErrors(null);
-    setUpdatingPrices(true);
-    void fleetActions.updateFleetPrices(scope)
+    const targetScope = scope;
+    const actionSeq = ++actionSeqRef.current;
+    const priceSeq = ++priceSeqRef.current;
+    const isCurrent = () =>
+      mountedRef.current &&
+      scopeRef.current === targetScope &&
+      actionSeqRef.current === actionSeq;
+    setActionErrorState(null);
+    setPriceUpdateState({ scope: targetScope, seq: priceSeq });
+    void fleetActions.updateFleetPrices(targetScope)
       .then(({ errors }) => {
+        if (!isCurrent()) return;
         if (errors.length) {
-          setActionErrors(errors.join("\n"));
+          setActionErrorState({ scope: targetScope, seq: actionSeq, message: errors.join("\n") });
           if (errors.length >= Math.max(1, effectiveReadyCount)) toast.error(t("updatePricesFailed"));
         }
       })
       .catch((err) => {
-        setActionErrors(extractFleetError(err));
+        if (!isCurrent()) return;
+        setActionErrorState({ scope: targetScope, seq: actionSeq, message: extractFleetError(err) });
         toast.error(t("updatePricesFailed"));
       })
       .finally(() => {
-        setUpdatingPrices(false);
-        void refetch();
+        if (!mountedRef.current) return;
+        setPriceUpdateState(prev => (prev?.seq === priceSeq ? null : prev));
+        if (isCurrent()) void refetch();
       });
   };
 
   const k = kit(theme);
   const priceLabel = updatingPrices ? t("updatingPrices") : t("updatePrices");
-  const refreshBusy = (!updatingPrices && fleetActions.isPending) || (!error && !unavailableHost && (isPending || !!data?.refreshing));
+  const refreshBusy = refreshingAction || (!error && !unavailableHost && (isPending || !!data?.refreshing));
   const actions = (
     <View style={{ alignSelf: layout.compact ? "flex-start" : "center", flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
       <RefreshUsageButton
@@ -533,10 +607,7 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
             totalCount={fleet.totalCount}
             failedHostIds={activeFailedHostIds}
             scope={scope}
-            onChange={(next) => {
-              setScope(next);
-              setActionErrors(null);
-            }}
+            onChange={selectScope}
             compact={layout.compact}
           />
         ) : null}
@@ -559,10 +630,7 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
             scope={scope}
             multiHost={multiHost}
             byHost={byHost}
-            onSelectHost={(hostId) => {
-              setScope(hostId);
-              setActionErrors(null);
-            }}
+            onSelectHost={selectScope}
             navigation={navigation}
             compact={layout.compact}
             report={data}

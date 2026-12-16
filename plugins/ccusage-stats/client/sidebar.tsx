@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginPopoverProps, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Text,
   View,
@@ -13,7 +13,14 @@ import {
   sidebarMeter,
   type UsageReport,
 } from "./data";
-import { useFleetActions, useFleetUsageReport, useSidebarFleetScope } from "./fleet-data";
+import {
+  resolveFleetScope,
+  sidebarScopeStore,
+  useFleetActions,
+  useFleetUsageReport,
+  useSidebarFleetScope,
+  type FleetScope,
+} from "./fleet-data";
 import { formatAgo, formatCost, formatPercent, formatPeriodLong, formatTokens, formatUsageCost } from "./format";
 import { HostBreakdown, HostScopeBar, HostUnavailableNotice } from "./host-scope";
 import { extractFleetError, formatFleetError, useUsageMessages } from "./messages";
@@ -193,10 +200,61 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
   const { data, error, isPending, preview, progress, byHost, fleet, failedHostIds, healthyReadyCount, refetch } = useFleetUsageReport(
     host,
     scope,
-    { view: requestedKind, period: pickedKey ?? undefined },
+    { view: requestedKind, period: pickedKey ?? undefined, visiblePeriods: POPOVER_PERIODS },
   );
   const actions = useFleetActions(host, scope);
-  const [actionErrors, setActionErrors] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const scopeRef = useRef<FleetScope>(scope);
+  const fleetHostsRef = useRef(fleet.hosts);
+  fleetHostsRef.current = fleet.hosts;
+  const actionSeqRef = useRef(0);
+  const refreshSeqRef = useRef(0);
+  const [actionErrorState, setActionErrorState] = useState<{ scope: FleetScope; seq: number; message: string } | null>(null);
+  const [refreshActionState, setRefreshActionState] = useState<{ scope: FleetScope; seq: number } | null>(null);
+
+  if (scopeRef.current !== scope) {
+    scopeRef.current = scope;
+    actionSeqRef.current += 1;
+    refreshSeqRef.current += 1;
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setActionErrorState(prev => (prev && (prev.scope !== scope || prev.seq !== actionSeqRef.current) ? null : prev));
+    setRefreshActionState(prev => (prev && (prev.scope !== scope || prev.seq !== refreshSeqRef.current) ? null : prev));
+  }, [scope]);
+
+  const actionErrors =
+    actionErrorState && actionErrorState.scope === scope && actionErrorState.seq === actionSeqRef.current
+      ? actionErrorState.message
+      : null;
+  const refreshingAction =
+    refreshActionState !== null && refreshActionState.scope === scope && refreshActionState.seq === refreshSeqRef.current;
+
+  const effectiveKind: UsageView = data
+    ? (requestedKind === "total" || data[requestedKind].length > 0 ? requestedKind : "daily")
+    : requestedKind;
+  const visiblePeriods = !data
+    ? []
+    : effectiveKind === "total"
+      ? (data.total ? [data.total] : [])
+      : data[effectiveKind].slice(-POPOVER_PERIODS[effectiveKind]);
+  const activePickedKey =
+    effectiveKind !== "total" && pickedKey && visiblePeriods.some(({ period }) => period === pickedKey)
+      ? pickedKey
+      : null;
+
+  useEffect(() => {
+    if (data && pickedKey !== null && activePickedKey === null) {
+      setPickedKey(null);
+    }
+  }, [data, pickedKey, activePickedKey]);
 
   const periodOptions = useMemo(() => (
     data
@@ -209,23 +267,50 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
   const selectedHost = scope === "all" ? undefined : fleet.hosts.find(h => h.serverId === scope);
   const unavailableHost = selectedHost && selectedHost.status !== "ready" ? selectedHost : undefined;
 
+  const selectScope = (next: FleetScope) => {
+    const resolvedNext = resolveFleetScope(next, fleetHostsRef.current);
+    if (resolvedNext !== scopeRef.current) {
+      scopeRef.current = resolvedNext;
+      actionSeqRef.current += 1;
+      refreshSeqRef.current += 1;
+      setActionErrorState(null);
+      setRefreshActionState(null);
+    }
+    setScope(resolvedNext);
+  };
+
   const triggerRefresh = () => {
-    setActionErrors(null);
-    void actions.refreshFleetUsage(scope)
+    const targetScope = scope;
+    const actionSeq = ++actionSeqRef.current;
+    const refreshSeq = ++refreshSeqRef.current;
+    const isCurrent = () =>
+      mountedRef.current &&
+      scopeRef.current === targetScope &&
+      actionSeqRef.current === actionSeq &&
+      resolveFleetScope(sidebarScopeStore.getSnapshot(), fleetHostsRef.current) === targetScope;
+    setActionErrorState(null);
+    setRefreshActionState({ scope: targetScope, seq: refreshSeq });
+    void actions.refreshFleetUsage(targetScope)
       .then(({ errors }) => {
+        if (!isCurrent()) return;
         if (errors.length) {
-          setActionErrors(errors.join("\n"));
+          setActionErrorState({ scope: targetScope, seq: actionSeq, message: errors.join("\n") });
           if (!data) toast.error(t("refreshErrorToast"));
         }
       })
       .catch((err) => {
-        setActionErrors(extractFleetError(err));
+        if (!isCurrent()) return;
+        setActionErrorState({ scope: targetScope, seq: actionSeq, message: extractFleetError(err) });
         toast.error(t("refreshErrorToast"));
       })
-      .finally(() => { void refetch(); });
+      .finally(() => {
+        if (!mountedRef.current) return;
+        setRefreshActionState(prev => (prev?.seq === refreshSeq ? null : prev));
+        if (isCurrent()) void refetch();
+      });
   };
 
-  const busy = actions.isPending || (!error && !unavailableHost && (isPending || !!data?.refreshing));
+  const busy = refreshingAction || (!error && !unavailableHost && (isPending || !!data?.refreshing));
   const refresh = (
     <RefreshUsageButton
       theme={theme}
@@ -245,22 +330,19 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
       totalCount={fleet.totalCount}
       failedHostIds={failedHostIds}
       scope={scope}
-      onChange={(next) => {
-        setScope(next);
-        setActionErrors(null);
-      }}
+      onChange={selectScope}
       compact={layout.compact}
       dense
     />
   ) : null;
 
-  const openDetails = (targetKind: UsageView = requestedKind) => {
+  const openDetails = (targetKind: UsageView = effectiveKind) => {
     close();
     openScreen({
       screenId: "usage",
       params: {
         kind: targetKind,
-        ...(pickedKey ? { period: pickedKey } : {}),
+        ...(activePickedKey ? { period: activePickedKey } : {}),
         ...(fleet.totalCount > 1 ? { host: scope } : {}),
       },
     });
@@ -304,10 +386,10 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
     );
   }
 
-  const kind = requestedKind === "total" || data[requestedKind].length > 0 ? requestedKind : "daily";
-  const periods = kind === "total" ? (data.total ? [data.total] : []) : data[kind].slice(-POPOVER_PERIODS[kind]);
+  const kind = effectiveKind;
+  const periods = visiblePeriods;
   const typical = sidebarMeter(data).typical;
-  const picked = periods.findIndex(({ period }) => period === pickedKey);
+  const picked = periods.findIndex(({ period }) => period === activePickedKey);
   const selected = picked < 0 ? periods.length - 1 : picked;
   const changeKind = (next: UsageView) => {
     setKind(next);
@@ -353,7 +435,7 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
           <Text style={{ fontSize: 10, letterSpacing: 0.6, textTransform: "uppercase", fontWeight: "600", color: k.c.muted }}>
             {t("byHost")}
           </Text>
-          <HostBreakdown theme={theme} entries={byHost} dense onSelectHost={setScope} />
+          <HostBreakdown theme={theme} entries={byHost} dense onSelectHost={selectScope} />
         </View>
       ) : null}
       <View style={{ gap: 4, paddingTop: 10, borderTopWidth: 1, borderTopColor: k.c.lineSoft }}>

@@ -2379,3 +2379,552 @@ test("Card variant='inset' remains borderless even with semantic tone and QuotaP
   assert.equal(insetCards[0]!.backgroundColor, mix(k.c.accent, k.c.inset, 0.1));
   assert.equal(insetCards[1]!.backgroundColor, k.c.inset);
 });
+
+test("state transitions: scope switches clear/isolate actionErrors and in-flight actions, and UsagePopover visible-window slide-out stays aligned", async () => {
+  const { QueryClient, QueryObserver, QueriesObserver, MutationObserver } = pluginRequire("@tanstack/react-query");
+
+  const result = await build({
+    stdin: {
+      contents: [
+        'export { UsagePopover } from "./sidebar";',
+        'export { UsageScreen } from "./screen";',
+        'export { sidebarScopeStore } from "./fleet-data";',
+      ].join("\n"),
+      resolveDir: join(pluginRoot, "client"),
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "cjs",
+    platform: "neutral",
+    mainFields: ["module", "main"],
+    jsx: "automatic",
+    external: [
+      "react",
+      "react/jsx-runtime",
+      "react-native",
+      "@tanstack/react-query",
+      "@getpaseo/plugin",
+      "@getpaseo/plugin/client",
+      "@getpaseo/plugin/client/ui",
+    ],
+  });
+
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, gcTime: 0 },
+      mutations: { retry: false },
+    },
+  });
+  const observerCleanups: Array<() => void> = [];
+  const hookStores = new Map<string, any[]>();
+  let activePath = "";
+  let hookIndex = 0;
+
+  const reactMock = {
+    useState(initial: any) {
+      const store = hookStores.get(activePath) ?? [];
+      hookStores.set(activePath, store);
+      const idx = hookIndex++;
+      if (!(idx in store)) store[idx] = typeof initial === "function" ? initial() : initial;
+      const setState = (next: any) => {
+        store[idx] = typeof next === "function" ? next(store[idx]) : next;
+      };
+      return [store[idx], setState];
+    },
+    useRef(initial: any) {
+      const store = hookStores.get(activePath) ?? [];
+      hookStores.set(activePath, store);
+      const idx = hookIndex++;
+      if (!(idx in store)) store[idx] = { current: initial };
+      return store[idx];
+    },
+    useEffect(fn: () => any, deps?: any[]) {
+      const store = hookStores.get(activePath) ?? [];
+      hookStores.set(activePath, store);
+      const idx = hookIndex++;
+      const prev = store[idx] as { deps?: any[]; cleanup?: () => void } | undefined;
+      if (!prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((d, i) => !Object.is(d, prev.deps![i]))) {
+        prev?.cleanup?.();
+        const cleanup = fn();
+        store[idx] = { deps, cleanup: typeof cleanup === "function" ? cleanup : undefined };
+      }
+    },
+    useMemo(fn: () => any) { return fn(); },
+    useCallback(fn: any) { return fn; },
+    useSyncExternalStore(_sub: any, getSnapshot: () => any) { return getSnapshot(); },
+    memo(comp: any) { return comp; },
+    Fragment: Symbol.for("react.fragment"),
+  };
+
+  const jsx = (type: any, props: any, key?: any) => ({ $$el: true, type, props: props ?? {}, key });
+  const jsxRuntimeMock = { jsx, jsxs: jsx, Fragment: reactMock.Fragment };
+  const hostComponent = (name: string) => {
+    const comp = (props: any) => jsx(name, props);
+    Object.defineProperty(comp, "name", { value: name });
+    return comp;
+  };
+
+  let configuredHosts = [
+    { serverId: "host-a", label: "Alpha", status: "online" as const },
+    { serverId: "host-b", label: "Beta", status: "online" as const },
+  ];
+  let shift = 0;
+  const dayKey = (offset: number) => new Date(Date.UTC(2026, 11, 16 + offset)).toISOString().slice(0, 10);
+  const weekKey = (offset: number) => new Date(Date.UTC(2026, 11, 14 + offset * 7)).toISOString().slice(0, 10);
+  const monthKey = (offset: number) => new Date(Date.UTC(2026, 11 + offset, 1)).toISOString().slice(0, 7);
+  const makeUsage = (tokens: number) => ({
+    inputTokens: tokens,
+    outputTokens: 0,
+    cacheCreationTokens: 0,
+    cacheReadTokens: 0,
+    totalTokens: tokens,
+    cost: tokens / 100,
+  });
+  const makeSeriesReport = (hostId: string, curShift: number) => {
+    const base = hostId === "host-a" ? 100 : 200;
+    const makeEntry = (key: string, idx: number, offsetBase: number) => {
+      const u = makeUsage(base + offsetBase + idx);
+      return { period: key, usage: u, agents: [{ agent: "codex", usage: u, models: [{ model: "m", usage: u }] }] };
+    };
+    const daily = Array.from({ length: 30 }, (_, j) => {
+      const idx = j + curShift - 29;
+      return makeEntry(dayKey(idx), idx, 50);
+    });
+    const weekly = Array.from({ length: 12 }, (_, j) => {
+      const idx = j + curShift - 11;
+      return makeEntry(weekKey(idx), idx, 100);
+    });
+    const monthly = Array.from({ length: 12 }, (_, j) => {
+      const idx = j + curShift - 11;
+      return makeEntry(monthKey(idx), idx, 200);
+    });
+    const totalUsage = makeUsage(base + 500);
+    return {
+      today: dayKey(curShift),
+      timezone: "UTC",
+      generatedAt: Date.parse(`${dayKey(curShift)}T12:00:00Z`),
+      usageRefreshedAt: Date.parse(`${dayKey(curShift)}T12:00:00Z`),
+      agents: ["codex"],
+      daily,
+      weekly,
+      monthly,
+      total: { period: "total", usage: totalUsage, agents: [{ agent: "codex", usage: totalUsage, models: [{ model: "m", usage: totalUsage }] }] },
+      recentSessions: [],
+      refreshError: null,
+      refreshing: false,
+    };
+  };
+  const emptySessions = { sessions: [], agents: ["codex"], total: 0, offset: 0, complete: true };
+
+  type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (err: unknown) => void };
+  const defer = <T = void>(): Deferred<T> => {
+    let resolve!: (value: T) => void;
+    let reject!: (err: unknown) => void;
+    const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+
+  let rpcOverride: ((hostId: string, method: string, input?: any) => Promise<any> | undefined) | null = null;
+  const invokeRpc = async (hostId: string, method: string, input?: any) => {
+    const custom = rpcOverride?.(hostId, method, input);
+    if (custom !== undefined) return custom;
+    if (method === "usage.report" || method === "usage.prices.update") return makeSeriesReport(hostId, shift);
+    if (method === "usage.sessions.list") return emptySessions;
+    return {};
+  };
+
+  const toasts: string[] = [];
+  const openedScreens: any[] = [];
+  const interpolate = (template: string, options?: Record<string, unknown>) =>
+    options ? template.replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(options[k] ?? "")) : template;
+
+  const localGlobal = Object.create(globalThis);
+  const module = { exports: {} as any };
+
+  runInNewContext(result.outputFiles[0]!.text, {
+    globalThis: localGlobal,
+    module,
+    exports: module.exports,
+    setTimeout,
+    clearTimeout,
+    console,
+    Intl,
+    Date,
+    Math,
+    JSON,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Promise,
+    Set,
+    Map,
+    WeakMap,
+    Symbol,
+    Error,
+    RegExp,
+    require(id: string) {
+      if (id === "react") return reactMock;
+      if (id === "react/jsx-runtime") return jsxRuntimeMock;
+      if (id === "react-native") {
+        return {
+          ActivityIndicator: hostComponent("ActivityIndicator"),
+          Platform: { OS: "web" },
+          Pressable: hostComponent("Pressable"),
+          ScrollView: hostComponent("NativeScrollView"),
+          Text: hostComponent("Text"),
+          TextInput: hostComponent("TextInput"),
+          View: hostComponent("View"),
+        };
+      }
+      if (id === "@tanstack/react-query") {
+        return {
+          useQueryClient: () => queryClient,
+          useIsMutating: () => queryClient.isMutating(),
+          useQuery(options: any) {
+            const normalized = { ...options, refetchInterval: false };
+            const store = hookStores.get(activePath) ?? [];
+            hookStores.set(activePath, store);
+            const idx = hookIndex++;
+            let obs = store[idx] as InstanceType<typeof QueryObserver> | undefined;
+            if (!obs) {
+              obs = new QueryObserver(queryClient, normalized);
+              store[idx] = obs;
+              observerCleanups.push(obs.subscribe(() => {}));
+            } else {
+              obs.setOptions(normalized);
+            }
+            return obs.getCurrentResult();
+          },
+          useQueries({ queries }: { queries: any[] }) {
+            const normalized = queries.map((q) => ({ ...q, refetchInterval: false }));
+            const store = hookStores.get(activePath) ?? [];
+            hookStores.set(activePath, store);
+            const idx = hookIndex++;
+            let obs = store[idx] as InstanceType<typeof QueriesObserver> | undefined;
+            if (!obs) {
+              obs = new QueriesObserver(queryClient, normalized);
+              store[idx] = obs;
+              observerCleanups.push(obs.subscribe(() => {}));
+            } else {
+              obs.setQueries(normalized);
+            }
+            return obs.getCurrentResult();
+          },
+          useMutation(options: any) {
+            const store = hookStores.get(activePath) ?? [];
+            hookStores.set(activePath, store);
+            const idx = hookIndex++;
+            let obs = store[idx] as InstanceType<typeof MutationObserver> | undefined;
+            if (!obs) {
+              obs = new MutationObserver(queryClient, options);
+              store[idx] = obs;
+              observerCleanups.push(obs.subscribe(() => {}));
+            } else {
+              obs.setOptions(options);
+            }
+            const current = obs.getCurrentResult();
+            return {
+              ...current,
+              mutate: (vars: any, mutateOpts?: any) => { void obs!.mutate(vars, mutateOpts).catch(() => {}); },
+              mutateAsync: (vars: any, mutateOpts?: any) => obs!.mutate(vars, mutateOpts),
+            };
+          },
+        };
+      }
+      if (id === "@getpaseo/plugin") return pluginRequire("@getpaseo/plugin");
+      if (id === "@getpaseo/plugin/client") {
+        return {
+          useHosts: () => configuredHosts,
+          useAgent: () => null,
+          useSettings: () => ({ status: "ready", values: { showSessionSpeed: true, speedWindowSeconds: 5 } }),
+          useRpc: (contract: { name: string }) => (input?: any) => invokeRpc("host-a", contract.name, input),
+          defineTranslations: ({ resources }: any) => ({
+            resources,
+            message: (k: string) => resources["zh-CN"]?.[k] ?? resources.en?.[k] ?? k,
+          }),
+          useTranslation: (bundle: any) => ({
+            locale: "zh-CN",
+            t: (k: string, opts?: Record<string, unknown>) => interpolate(bundle.resources["zh-CN"][k] ?? k, opts),
+          }),
+        };
+      }
+      if (id === "@getpaseo/plugin/client/ui") {
+        const ModalComp: any = hostComponent("Modal");
+        ModalComp.Content = hostComponent("ModalContent");
+        return {
+          AgentChat: hostComponent("AgentChat"),
+          copyText: async () => {},
+          Icon: hostComponent("Icon"),
+          Modal: ModalComp,
+          ProviderIcon: hostComponent("ProviderIcon"),
+          ScrollView: hostComponent("HostScrollView"),
+          Select: hostComponent("Select"),
+          useToast: () => ({
+            show: (message: string) => toasts.push(message),
+            error: (message: string) => toasts.push(message),
+          }),
+        };
+      }
+      return pluginRequire(id);
+    },
+  });
+
+  const peerStore = localGlobal[Symbol.for("ms903.ccusage-stats.host-peers.v1")];
+  const stopAlpha = peerStore.register({
+    rpc: (contract: { name: string }, input?: any) => invokeRpc("host-a", contract.name, input),
+    paseo: { hosts: { list: async () => ({ self: { serverId: "host-a", label: "Alpha" } }) } },
+  });
+  const stopBeta = peerStore.register({
+    rpc: (contract: { name: string }, input?: any) => invokeRpc("host-b", contract.name, input),
+    paseo: { hosts: { list: async () => ({ self: { serverId: "host-b", label: "Beta" } }) } },
+  });
+
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+  await settle();
+
+  function expand(el: any, path: string): RenderedNode[] {
+    if (el === null || el === undefined || typeof el === "boolean") return [];
+    if (typeof el === "string" || typeof el === "number") {
+      return [{ type: "#text", props: {}, children: [], text: String(el) }];
+    }
+    if (Array.isArray(el)) return el.flatMap((item, i) => expand(item, `${path}[${i}]`));
+    if (!el.$$el) return [];
+    if (el.type === reactMock.Fragment) return expand(el.props.children, `${path}.F`);
+    if (typeof el.type === "function") {
+      const key = el.key != null ? String(el.key) : "";
+      const fnPath = `${path}/${el.type.name || "fn"}#${key}`;
+      const prevPath = activePath;
+      const prevIdx = hookIndex;
+      activePath = fnPath;
+      hookIndex = 0;
+      const rendered = el.type(el.props);
+      activePath = prevPath;
+      hookIndex = prevIdx;
+      return expand(rendered, fnPath);
+    }
+    const childrenProp = typeof el.props.children === "function" ? el.props.children({}) : el.props.children;
+    return [{ type: el.type, props: el.props, children: expand(childrenProp, `${path}.${String(el.type)}`) }];
+  }
+
+  const { UsagePopover, UsageScreen, sidebarScopeStore } = module.exports;
+  const alphaHost = { id: "host-a", label: "Alpha" };
+
+  try {
+    // 1. UsagePopover: HostBreakdown row click clears Beta's stale actionErrors, and returning to "all" does not resurrect it.
+    rpcOverride = (hostId, method, input) => {
+      if (hostId === "host-b" && method === "usage.report" && input?.refresh) {
+        return Promise.reject(new Error("Daemon client closed"));
+      }
+      return undefined;
+    };
+    const renderPopover = (mountKey: string) => expand(jsx(UsagePopover, {
+      theme: DARK_THEME,
+      host: alphaHost,
+      layout: { compact: false, platform: "web" },
+      close: () => {},
+      openScreen: (req: any) => openedScreens.push(req),
+    }), mountKey)[0]!;
+
+    renderPopover("pop-row");
+    await settle();
+    let popTree = renderPopover("pop-row");
+    findAll(popTree, n => n.props.testID === "ccusage-refresh-button")[0]!.props.onPress();
+    await settle();
+    popTree = renderPopover("pop-row");
+    assert.match(textContent(popTree), /刷新用量失败：Beta：主机连接已断开，请稍后重试/);
+
+    findAll(popTree, n => n.props.testID === "ccusage-by-host-row-host-a")[0]!.props.onPress();
+    await settle();
+    popTree = renderPopover("pop-row");
+    assert.equal(sidebarScopeStore.getSnapshot(), "host-a");
+    assert.doesNotMatch(textContent(popTree), /主机连接已断开/);
+
+    // Returning to "all" must not resurrect the cleared error from before the scope switch.
+    findAll(popTree, n => n.props.testID === "ccusage-host-scope-all")[0]!.props.onPress();
+    await settle();
+    popTree = renderPopover("pop-row");
+    assert.doesNotMatch(textContent(popTree), /主机连接已断开/);
+
+    // 2. UsagePopover: external sidebarScopeStore update & selected-host removal fallback both clear actionErrors.
+    findAll(popTree, n => n.props.testID === "ccusage-refresh-button")[0]!.props.onPress();
+    await settle();
+    popTree = renderPopover("pop-row");
+    assert.match(textContent(popTree), /Beta：主机连接已断开/);
+
+    sidebarScopeStore.setScope("host-a");
+    popTree = renderPopover("pop-row");
+    assert.doesNotMatch(textContent(popTree), /主机连接已断开/);
+
+    sidebarScopeStore.setScope("host-b");
+    popTree = renderPopover("pop-row");
+    await settle();
+    popTree = renderPopover("pop-row");
+    findAll(popTree, n => n.props.testID === "ccusage-refresh-button")[0]!.props.onPress();
+    await settle();
+    popTree = renderPopover("pop-row");
+    assert.match(textContent(popTree), /刷新用量失败：主机连接已断开，请稍后重试/);
+
+    configuredHosts = [{ serverId: "host-a", label: "Alpha", status: "online" as const }];
+    popTree = renderPopover("pop-row");
+    assert.doesNotMatch(textContent(popTree), /主机连接已断开/);
+    configuredHosts = [
+      { serverId: "host-a", label: "Alpha", status: "online" as const },
+      { serverId: "host-b", label: "Beta", status: "online" as const },
+    ];
+    sidebarScopeStore.setScope("all");
+
+    // 3. In-flight refresh race on UsagePopover: switching scope before Beta rejects discards stale error & toast.
+    const popGate = defer<void>();
+    rpcOverride = (hostId, method, input) => {
+      if (hostId === "host-b" && method === "usage.report" && input?.refresh) {
+        return popGate.promise.then(() => { throw new Error("Daemon client closed"); });
+      }
+      return undefined;
+    };
+    toasts.length = 0;
+    renderPopover("pop-inflight");
+    await settle();
+    popTree = renderPopover("pop-inflight");
+    findAll(popTree, n => n.props.testID === "ccusage-refresh-button")[0]!.props.onPress();
+    await settle();
+    findAll(renderPopover("pop-inflight"), n => n.props.testID === "ccusage-host-scope-host-a")[0]!.props.onPress();
+    await settle();
+    popGate.resolve();
+    await settle();
+    popTree = renderPopover("pop-inflight");
+    assert.doesNotMatch(textContent(popTree), /刷新用量失败|Beta：|主机连接已断开/);
+    assert.deepEqual(toasts, []);
+    sidebarScopeStore.setScope("all");
+
+    // 4. In-flight refresh & price update race on UsageScreen, including generation-safe updatingPrices state.
+    const renderScreen = (mountKey: string) => expand(jsx(UsageScreen, {
+      theme: DARK_THEME,
+      host: alphaHost,
+      layout: { compact: false, platform: "web" },
+      params: { kind: "daily" },
+    }), mountKey)[0]!;
+
+    const screenRefreshGate = defer<void>();
+    rpcOverride = (hostId, method, input) => {
+      if (hostId === "host-b" && method === "usage.report" && input?.refresh) {
+        return screenRefreshGate.promise.then(() => { throw new Error("Daemon client closed"); });
+      }
+      return undefined;
+    };
+    toasts.length = 0;
+    renderScreen("screen-refresh-race");
+    await settle();
+    let screenTree = renderScreen("screen-refresh-race");
+    findAll(screenTree, n => n.props.testID === "ccusage-refresh-button")[0]!.props.onPress();
+    await settle();
+    findAll(renderScreen("screen-refresh-race"), n => n.props.testID === "ccusage-host-scope-host-a")[0]!.props.onPress();
+    await settle();
+    screenRefreshGate.resolve();
+    await settle();
+    screenTree = renderScreen("screen-refresh-race");
+    assert.equal(findAll(screenTree, n => n.props.testID === "usage-refresh-error-notice").length, 0);
+    assert.deepEqual(toasts, []);
+
+    const stalePriceGate = defer<void>();
+    const activePriceGate = defer<void>();
+    let alphaPriceCalls = 0;
+    rpcOverride = (hostId, method) => {
+      if (method === "usage.prices.update") {
+        if (hostId === "host-b") {
+          return stalePriceGate.promise.then(() => { throw new Error("Daemon client closed"); });
+        }
+        alphaPriceCalls += 1;
+        if (alphaPriceCalls === 2) {
+          return activePriceGate.promise.then(() => makeSeriesReport("host-a", shift));
+        }
+      }
+      return undefined;
+    };
+    toasts.length = 0;
+    renderScreen("screen-price-race");
+    await settle();
+    screenTree = renderScreen("screen-price-race");
+    findAll(screenTree, n => n.props.testID === "ccusage-update-prices-button")[0]!.props.onPress();
+    await settle();
+    screenTree = renderScreen("screen-price-race");
+    assert.equal(findAll(screenTree, n => n.props.testID === "ccusage-update-prices-button")[0]!.props.disabled, true);
+
+    // Switch to Alpha while "all" price update is still in-flight: button becomes interactive on Alpha.
+    findAll(screenTree, n => n.props.testID === "ccusage-host-scope-host-a")[0]!.props.onPress();
+    await settle();
+    screenTree = renderScreen("screen-price-race");
+    const alphaPriceBtn = findAll(screenTree, n => n.props.testID === "ccusage-update-prices-button")[0]!;
+    assert.equal(alphaPriceBtn.props.disabled, false);
+
+    // Trigger a newer price update on Alpha, then let the stale "all" price update reject.
+    alphaPriceBtn.props.onPress();
+    await settle();
+    screenTree = renderScreen("screen-price-race");
+    assert.equal(findAll(screenTree, n => n.props.testID === "ccusage-update-prices-button")[0]!.props.disabled, true);
+
+    stalePriceGate.resolve();
+    await settle();
+    screenTree = renderScreen("screen-price-race");
+    assert.equal(findAll(screenTree, n => n.props.testID === "usage-refresh-error-notice").length, 0);
+    assert.deepEqual(toasts, []);
+    // Newer Alpha price update must still show busy/disabled until its own promise resolves.
+    assert.equal(findAll(screenTree, n => n.props.testID === "ccusage-update-prices-button")[0]!.props.disabled, true);
+
+    activePriceGate.resolve();
+    await settle();
+    screenTree = renderScreen("screen-price-race");
+    assert.equal(findAll(screenTree, n => n.props.testID === "ccusage-update-prices-button")[0]!.props.disabled, false);
+
+    // 5. UsagePopover visible-window slide-out keeps Headline & HostBreakdown aligned and omits stale period in openScreen.
+    rpcOverride = null;
+    shift = 0;
+    queryClient.clear();
+    sidebarScopeStore.setScope("all");
+    openedScreens.length = 0;
+    renderPopover("pop-slide");
+    await settle();
+    popTree = renderPopover("pop-slide");
+
+    const barButtons = findAll(
+      popTree,
+      n => n.type === "Pressable" && n.props.accessibilityRole === "button" && typeof n.props.accessibilityLabel === "string" && n.props.accessibilityLabel.includes("2026年12月3日"),
+    );
+    assert.equal(barButtons.length, 1);
+    barButtons[0]!.props.onPress();
+    await settle();
+    popTree = renderPopover("pop-slide");
+    // Before shift: earliest visible day 2026-12-03 -> Alpha = 137, Beta = 237, total = 374.
+    assert.match(textContent(popTree), /374/);
+    assert.match(textContent(findAll(popTree, n => n.props.testID === "ccusage-by-host-row-host-a")[0]!), /137/);
+    assert.match(textContent(findAll(popTree, n => n.props.testID === "ccusage-by-host-row-host-b")[0]!), /237/);
+
+    findAll(popTree, n => n.props.accessibilityLabel === "打开用量详情")[0]!.props.onPress();
+    assert.equal(openedScreens.at(-1).params.period, "2026-12-03");
+
+    // Advance by 1 day: 2026-12-03 slides out of the 14-day popover window (2026-12-04..2026-12-17) while still in the 30-day report.
+    shift = 1;
+    findAll(popTree, n => n.props.testID === "ccusage-refresh-button")[0]!.props.onPress();
+    await settle();
+    popTree = renderPopover("pop-slide");
+    await settle();
+    popTree = renderPopover("pop-slide");
+
+    // Both Headline and HostBreakdown fall back to 2026-12-17: Alpha = 151, Beta = 251, total = 402.
+    assert.match(textContent(popTree), /2026年12月17日/);
+    assert.match(textContent(popTree), /402/);
+    assert.match(textContent(findAll(popTree, n => n.props.testID === "ccusage-by-host-row-host-a")[0]!), /151/);
+    assert.match(textContent(findAll(popTree, n => n.props.testID === "ccusage-by-host-row-host-b")[0]!), /251/);
+
+    findAll(popTree, n => n.props.accessibilityLabel === "打开用量详情")[0]!.props.onPress();
+    assert.equal(openedScreens.at(-1).params.period, undefined);
+  } finally {
+    for (const unsub of observerCleanups) unsub();
+    queryClient.clear();
+    sidebarScopeStore.setScope("all");
+    stopAlpha();
+    stopBeta();
+  }
+});

@@ -799,3 +799,116 @@ test("mergeUsageReports falls back to the latest merged period when selection.pe
   assert.equal(merged.byHost[1]!.selected?.totalTokens, 80);
   assert.equal(hostSelectedSum, latestMergedCodex);
 });
+
+test("mergeUsageReports respects visiblePeriods window slice per effective view without truncating full report series", () => {
+  const dayKey = (offset: number) => new Date(Date.UTC(2026, 11, 16 + offset)).toISOString().slice(0, 10);
+  const weekKey = (offset: number) => new Date(Date.UTC(2026, 11, 14 + offset * 7)).toISOString().slice(0, 10);
+  const monthKey = (offset: number) => new Date(Date.UTC(2026, 11 + offset, 1)).toISOString().slice(0, 7);
+
+  const buildReport = (base: number, shift: number): UsageReport => {
+    const daily = Array.from({ length: 30 }, (_, i) => {
+      const idx = i + shift - 29;
+      return period(dayKey(idx), usage(base + idx + 100, (base + idx + 100) / 100));
+    });
+    const weekly = Array.from({ length: 12 }, (_, i) => {
+      const idx = i + shift - 11;
+      return period(weekKey(idx), usage(base + idx + 200, (base + idx + 200) / 100));
+    });
+    const monthly = Array.from({ length: 12 }, (_, i) => {
+      const idx = i + shift - 11;
+      return period(monthKey(idx), usage(base + idx + 300, (base + idx + 300) / 100));
+    });
+    return {
+      ...report(usage(base + 100)),
+      today: dayKey(shift),
+      daily,
+      weekly,
+      monthly,
+    };
+  };
+
+  const popoverLimits = { daily: 14, weekly: 8, monthly: 6 } as const;
+  const shiftedInputs = [
+    { ...a, report: buildReport(100, 1) },
+    { ...b, report: buildReport(200, 1) },
+  ];
+
+  // 2026-12-03 was the earliest visible day before shift=1; after shift=1 it is still in the 30-day report
+  // but slid out of the 14-day visible popover window (2026-12-04..2026-12-17).
+  const slidOutDay = dayKey(-13);
+  assert.ok(shiftedInputs[0]!.report.daily.some(row => row.period === slidOutDay));
+
+  const popoverDaily = mergeUsageReports(shiftedInputs, {
+    view: "daily",
+    period: slidOutDay,
+    visiblePeriods: popoverLimits,
+  });
+  assert.equal(popoverDaily.report!.daily.length, 30, "full merged daily history must not be truncated");
+  const latestDailyTotal = popoverDaily.report!.daily.at(-1)!.usage.totalTokens;
+  assert.deepEqual(popoverDaily.byHost.map(h => h.selected?.totalTokens), [201, 301]);
+  assert.equal(popoverDaily.byHost.reduce((acc, h) => acc + (h.selected?.totalTokens ?? 0), 0), latestDailyTotal);
+
+  // Without visiblePeriods (UsageScreen), the full 30-day series still resolves the older period.
+  const fullDaily = mergeUsageReports(shiftedInputs, { view: "daily", period: slidOutDay });
+  assert.deepEqual(fullDaily.byHost.map(h => h.selected?.totalTokens), [187, 287]);
+
+  // Inside the 14-day visible window, selection.period is still honored.
+  const earliestVisibleDay = dayKey(-12);
+  const inWindowDaily = mergeUsageReports(shiftedInputs, {
+    view: "daily",
+    period: earliestVisibleDay,
+    visiblePeriods: popoverLimits,
+  });
+  assert.deepEqual(inWindowDaily.byHost.map(h => h.selected?.totalTokens), [188, 288]);
+
+  // Weekly (8-week visible window) and monthly (6-month visible window) also fall back on slide-out.
+  const slidOutWeek = weekKey(-7);
+  const popoverWeekly = mergeUsageReports(shiftedInputs, {
+    view: "weekly",
+    period: slidOutWeek,
+    visiblePeriods: popoverLimits,
+  });
+  assert.equal(
+    popoverWeekly.byHost.reduce((acc, h) => acc + (h.selected?.totalTokens ?? 0), 0),
+    popoverWeekly.report!.weekly.at(-1)!.usage.totalTokens,
+  );
+
+  const slidOutMonth = monthKey(-5);
+  const popoverMonthly = mergeUsageReports(shiftedInputs, {
+    view: "monthly",
+    period: slidOutMonth,
+    visiblePeriods: popoverLimits,
+  });
+  assert.equal(
+    popoverMonthly.byHost.reduce((acc, h) => acc + (h.selected?.totalTokens ?? 0), 0),
+    popoverMonthly.report!.monthly.at(-1)!.usage.totalTokens,
+  );
+
+  // When requested view ("weekly") has no data and falls back to "daily", visiblePeriods must resolve "daily" (14), not "weekly" (8).
+  const noWeeklyInputs = shiftedInputs.map(item => ({
+    ...item,
+    report: { ...item.report, weekly: [] },
+  }));
+  const dayInsideDailyOutsideWeekly = dayKey(-9); // 11th from end: inside 14-day window, outside 8-item window
+  const fallbackInWindow = mergeUsageReports(noWeeklyInputs, {
+    view: "weekly",
+    period: dayInsideDailyOutsideWeekly,
+    visiblePeriods: popoverLimits,
+  });
+  assert.deepEqual(fallbackInWindow.byHost.map(h => h.selected?.totalTokens), [191, 291]);
+
+  const fallbackSlidOut = mergeUsageReports(noWeeklyInputs, {
+    view: "weekly",
+    period: slidOutDay,
+    visiblePeriods: popoverLimits,
+  });
+  assert.deepEqual(fallbackSlidOut.byHost.map(h => h.selected?.totalTokens), [201, 301]);
+
+  // Numeric visiblePeriods applies directly as the slice count.
+  const numericWindow = mergeUsageReports(shiftedInputs, {
+    view: "daily",
+    period: slidOutDay,
+    visiblePeriods: 14,
+  });
+  assert.deepEqual(numericWindow.byHost.map(h => h.selected?.totalTokens), [201, 301]);
+});
