@@ -15,13 +15,12 @@ import { agentLabel, formatPercent, formatTokens, formatUsageCost, shortSessionI
 import { usageMessages, type UsageMessageKey } from "./messages";
 import { ProviderGlyph } from "./provider-icon";
 import { Composition, ModelRows, usageColumns } from "./summary";
-import { cardSurface } from "./tremor/blocks";
 import { SessionSpeed, speedQueryKey } from "./speed";
 import { useSpeedMessages } from "./speed-messages";
 import { UsagePillIcon, type SpeedPillLabel } from "./speed-pill";
 import { createTurnSpeedRuntime, type TurnSpeedRuntime } from "./turn-speed";
 import { useRequestText } from "./request-messages";
-import { Badge, Button, font, IconButton, IconTile, kit, Meter, motion, Notice, Segmented, Skeleton, tabular, type PressState } from "./ui-kit";
+import { alpha, Badge, Button, font, IconButton, IconTile, kit, Meter, motion, Notice, PopoverShell, Segmented, Skeleton, tabular, type PressState } from "./ui-kit";
 
 const PILL_ID = "session-usage";
 const PILL_REFRESH_MS = 60_000;
@@ -55,9 +54,7 @@ function SubagentBreakdown({ theme, hostId, tree, locale, t, dense = false }: {
       testID="session-subagent-breakdown"
       style={{
         borderRadius: 10,
-        borderWidth: 1,
-        borderColor: k.c.lineSoft,
-        backgroundColor: k.c.well,
+        backgroundColor: k.c.inset,
         overflow: "hidden",
       }}
     >
@@ -70,8 +67,8 @@ function SubagentBreakdown({ theme, hostId, tree, locale, t, dense = false }: {
           flexDirection: "row",
           alignItems: "center",
           gap: 6,
-          paddingHorizontal: 10,
-          paddingVertical: dense ? 2.5 : 7,
+          paddingHorizontal: 11,
+          paddingVertical: dense ? 6 : 8,
           backgroundColor: pressed ? k.c.press : hovered ? k.c.hover : "transparent",
         }, motion()]}
       >
@@ -81,7 +78,7 @@ function SubagentBreakdown({ theme, hostId, tree, locale, t, dense = false }: {
         <Icon name={expanded ? "ChevronUp" : "ChevronDown"} size={14} color={k.c.faint} />
       </Pressable>
       {expanded && (
-        <View style={{ borderTopWidth: 1, borderTopColor: k.c.lineSoft }}>
+        <View style={{ borderTopWidth: 1, borderTopColor: alpha(k.c.lineSoft, 0.7) }}>
           {tree.children.map((child, index) => {
             const indent = Math.min(Math.max(child.depth - 1, 0), 4);
             const title = child.title?.trim() || shortSessionId(child.sessionId ?? child.agentId);
@@ -97,11 +94,11 @@ function SubagentBreakdown({ theme, hostId, tree, locale, t, dense = false }: {
                   flexDirection: "row",
                   alignItems: "center",
                   gap: dense ? 6 : 8,
-                  paddingVertical: dense ? 2 : 7,
-                  paddingRight: 10,
-                  paddingLeft: 10 + indent * 12,
+                  paddingVertical: dense ? 5 : 7,
+                  paddingRight: 11,
+                  paddingLeft: 11 + indent * 12,
                   borderTopWidth: index > 0 ? 1 : 0,
-                  borderTopColor: k.c.lineSoft,
+                  borderTopColor: alpha(k.c.lineSoft, 0.65),
                 }}
               >
                 {indent > 0 ? (
@@ -224,7 +221,7 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
   const hasContext = used !== undefined || limit !== undefined;
   const summary = <>
     {scopeSwitcher}
-    {usage && <View style={dense ? { paddingHorizontal: 3 } : [cardSurface(theme), { padding: 16, gap: 14 }]}>
+    {usage && <View style={dense ? { paddingHorizontal: 2 } : { borderRadius: 12, backgroundColor: k.c.inset, padding: 14, gap: 12 }}>
       <View style={{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
         <View style={[{ gap: 4 }, inlineMetric]}>
           <Text style={eyebrow}>{t(!showTree && session?.recorded ? "recorded" : "totalUsage")}</Text>
@@ -291,14 +288,21 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
   const canOpenTreeRecords = Boolean(showTree && agentId);
   const canOpenSelfRecords = Boolean(recordProvider && recordSession && ["antigravity", "codex", "grok"].includes(recordProvider));
   return (
-    <View style={{ gap: dense ? 3 : 8, padding: layout.compact ? 4 : 0, minWidth: dense || layout.compact ? 0 : 260,
-      width: dense ? 390 : undefined, maxWidth: dense ? "100%" : undefined }}>
+    <PopoverShell
+      theme={theme}
+      compact={layout.compact}
+      width={392}
+      minWidth={288}
+      maxWidth={412}
+      padding={dense ? 14 : 16}
+      gap={dense ? 8 : 12}
+    >
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
         {!dense ? <IconTile theme={theme} icon="Gauge" tone="accent" size={30} /> : null}
         <Text accessibilityRole="header" style={[font.title, { flex: 1, flexShrink: 1, fontSize: dense ? 15 : 17, color: k.c.fg }]}>
           {t(!showTree && !session && usage ? "latestRequest" : "sessionUsage")}
         </Text>
-        <IconButton theme={theme} icon="RefreshCw" label={t("sessionRefresh")} busy={busy} disabled={!agentId} size={dense ? 26 : 40}
+        <IconButton theme={theme} icon="RefreshCw" label={t("sessionRefresh")} busy={busy} disabled={!agentId} size={dense ? 28 : 36}
           onPress={() => {
             void queryClient.invalidateQueries({ queryKey: speedQueryKey(host.id, { agentId }) });
             void queryClient.invalidateQueries({ queryKey: ["usage-diagnostics", host.id, "agent", agentId] });
@@ -307,7 +311,7 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
             refresh.mutate();
           }} />
       </View>
-      {agentId ? <SessionSpeed key={host.id + ":" + agentId} theme={theme} hostId={host.id}
+      {agentId ? <SessionSpeed key={host.id + ":" + agentId} theme={theme} hostId={host.id} currentHost={host} surface="inset"
         target={{ agentId }} readAgentComposer={readAgentComposer} runtime={turnSpeed} dense={dense} usageSummary={summary} tokenBreakdown={dense ? breakdown : undefined}>
         {additional}
       </SessionSpeed> : <>{summary}{dense && breakdown}{additional}</>}
@@ -320,9 +324,9 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
               accessibilityLabel={canOpenTreeRecords ? t("treeRequests") : requestText.t("requests")}
               onPress={() => onOpenRecords(canOpenTreeRecords ? { treeAgentId: agentId } : { provider: recordProvider, session: recordSession })}
               style={({ hovered, pressed }: PressState) => [{
-                minHeight: 22,
+                minHeight: 24,
                 paddingHorizontal: 6,
-                marginLeft: -3,
+                marginLeft: -4,
                 borderRadius: 6,
                 flexDirection: "row",
                 alignItems: "center",
@@ -349,7 +353,7 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
             />
           )}
         </View>}
-    </View>
+    </PopoverShell>
   );
 }
 
@@ -536,6 +540,7 @@ export function contributeSessionPills(client: PluginClientContext): () => void 
                 screenId: "usage",
                 params: {
                   view: "requests",
+                  host: props.host.id,
                   ...(target.treeAgentId ? { treeAgentId: target.treeAgentId } : {}),
                   ...(target.provider ? { provider: target.provider } : {}),
                   ...(target.session ? { session: target.session } : {}),

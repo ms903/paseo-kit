@@ -534,7 +534,7 @@ export function MediaPanel({ theme, layout, workspaceId, tab, params, revision }
 
   const listColumn = (
     <View style={{ width: narrow ? "100%" : 330, flexShrink: 0, borderRightWidth: narrow ? 0 : 1, borderRightColor: kit(theme).c.lineSoft, flex: narrow ? 1 : undefined }}>
-      <View style={{ paddingHorizontal: 12, paddingTop: 12, paddingBottom: 8, gap: 10 }}>
+      <View style={{ paddingHorizontal: 14, paddingTop: 14, paddingBottom: 10, gap: 10 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <View style={{ width: 28, height: 28, borderRadius: 8, alignItems: "center", justifyContent: "center",
             backgroundColor: kit(theme).tone("accent").soft, borderWidth: 1, borderColor: kit(theme).tone("accent").line }}>
@@ -593,7 +593,7 @@ export function MediaPanel({ theme, layout, workspaceId, tab, params, revision }
             <Kbd theme={theme}>/</Kbd>
           ) : null}
         </View>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 0, marginHorizontal: -4 }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           {filterOptions.map((option) => (
             <Chip
               key={option.value}
@@ -646,7 +646,7 @@ export function MediaPanel({ theme, layout, workspaceId, tab, params, revision }
           ref={listRef}
           data={entries}
           keyExtractor={(entry) => entry.path}
-          contentContainerStyle={{ padding: 6, gap: 1 }}
+          contentContainerStyle={{ padding: 8, gap: 2 }}
           onScrollToIndexFailed={() => undefined}
           renderItem={({ item }) => (
             <EntryRow
@@ -666,10 +666,10 @@ export function MediaPanel({ theme, layout, workspaceId, tab, params, revision }
       )}
 
       {queueSize > 0 && (
-        <View style={{ maxHeight: "42%", borderTopWidth: 1, borderTopColor: kit(theme).c.lineSoft, paddingHorizontal: 12 }}>
+        <View style={{ maxHeight: "42%", borderTopWidth: 1, borderTopColor: kit(theme).c.lineSoft, paddingHorizontal: 14 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <Pressable accessibilityRole="button" accessibilityState={{ expanded: queueExpanded }} onPress={() => setQueueExpanded(!queueExpanded)}
-              style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minHeight: narrow ? 44 : 36 }}>
+              style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minHeight: narrow ? 44 : 38 }}>
               <Icon name={queueExpanded ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} />
               <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>{t("transfers.title")} · {queueSize}</Text>
               {queue.active.length > 0 && <View style={{ paddingHorizontal: 7, height: 18, borderRadius: 9, justifyContent: "center", backgroundColor: kit(theme).tone("accent").soft }}>
@@ -677,11 +677,11 @@ export function MediaPanel({ theme, layout, workspaceId, tab, params, revision }
               </View>}
             </Pressable>
             {queue.finished.length > 0 && <Pressable onPress={clearFinishedTransfers} accessibilityRole="button"
-              style={{ minHeight: narrow ? 44 : 36, justifyContent: "center" }}>
+              style={{ minHeight: narrow ? 44 : 38, justifyContent: "center" }}>
               <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "600" }}>{t("transfers.clear")}</Text>
             </Pressable>}
           </View>
-          {queueExpanded && <ScrollView nestedScrollEnabled style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 8, gap: 6 }}>
+          {queueExpanded && <ScrollView nestedScrollEnabled style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 12, gap: 8 }}>
             {[...queue.active, ...queue.attention].map((transfer) => (
               <TransferRow key={transfer.id} theme={theme} transfer={transfer} onShow={(path) => update({ selected: path })} />
             ))}

@@ -1,20 +1,20 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useRpc } from "@getpaseo/plugin/client";
+import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Pressable, Text, TextInput, View, type PressableStateCallbackType } from "react-native";
-import { SESSION_PAGE_SIZE, sessionListRpc, type SessionUsage, type UsageReport } from "../shared/usage";
-import { SwatchDot } from "./charts";
+import { SESSION_PAGE_SIZE, type SessionUsage } from "../shared/usage";
 import { agentSwatch } from "./data";
+import { useFleetSessionList, type CurrentHost, type FleetScope, type FleetSessionUsage, type FleetUsageReport } from "./fleet-data";
 import { agentLabel, formatTokens, formatUsageCost, shortSessionId } from "./format";
 import { useUsageMessages } from "./messages";
-import { ProviderGlyph } from "./provider-icon";
+import { canNavigateToAgent, ProviderGlyph } from "./provider-icon";
 import { SessionSpeed } from "./speed";
 import { Composition, FONT, ModelRows, UsageAmounts, UsageTableHeader, usageColumns } from "./summary";
-import { Badge, EmptyState, font, kit, mix, mono, motion, Notice, Segmented, Skeleton, tabular } from "./ui-kit";
+import { Badge, Button, EmptyState, font, HostBadge, IconButton, kit, mix, mono, motion, Notice, Segmented, Skeleton, tabular } from "./ui-kit";
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
+type SourcedSession = SessionUsage & { hostId?: string; hostLabel?: string };
 
 function SessionControl({ theme, icon, label, onPress, active, expanded, disabled, testID }: {
   theme: PluginTheme;
@@ -50,10 +50,26 @@ function SessionControl({ theme, icon, label, onPress, active, expanded, disable
   );
 }
 
-export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, narrow, period, lifetime }: {
+export function SessionList({
+  theme,
+  host,
+  scope = "all",
+  multiHost = false,
+  navigation,
+  report,
+  agent,
+  swatchOrder,
+  clock,
+  narrow,
+  period,
+  lifetime,
+}: {
   theme: PluginTheme;
-  hostId: string;
-  report: UsageReport;
+  host: CurrentHost;
+  scope?: FleetScope;
+  multiHost?: boolean;
+  navigation?: PluginScreenProps["navigation"];
+  report: FleetUsageReport;
   agent: string | null;
   swatchOrder: readonly string[];
   clock: Intl.DateTimeFormat;
@@ -74,9 +90,8 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
   const dateRange = withinPeriod ? period : undefined;
   const sort = lifetime && ranked ? "tokens" : undefined;
   const hierarchy = foldTree ? "tree" : "all";
-  const filter = JSON.stringify([agent, text.trim(), dateRange?.since, dateRange?.until, sort, hierarchy]);
+  const filter = JSON.stringify([scope, agent, text.trim(), dateRange?.since, dateRange?.until, sort, hierarchy]);
   const offset = page.filter === filter ? page.offset : 0;
-  const list = useRpc(sessionListRpc);
   const ready = text.trim() === search;
   useEffect(() => {
     const timer = setTimeout(() => setSearch(text.trim()), 220);
@@ -86,24 +101,29 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
     setPage({ filter: "", offset: 0 });
     setExpanded(null);
     setDrawerScope("tree");
-  }, [agent]);
-  const query = useQuery({
-    queryKey: ["usage-session-list", hostId, report.revision, filter, offset],
-    queryFn: () => list({
-      agent: agent ?? undefined, search: search || undefined,
-      since: dateRange?.since, until: dateRange?.until, sort, hierarchy, offset,
-    }),
-    enabled: ready,
-    placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[1] === hostId && previousQuery.queryKey[3] === filter ? previous : undefined,
-    retry: false,
-    refetchInterval: ({ state }) => state.data?.complete === false && !report.sessionRefreshError && !report.refreshError
-      ? 10_000 : false,
-    staleTime: Infinity,
-    gcTime: 60_000,
-  });
+  }, [agent, scope]);
+
+  const query = useFleetSessionList(
+    host,
+    scope,
+    {
+      agent: agent ?? undefined,
+      search: search || undefined,
+      since: dateRange?.since,
+      until: dateRange?.until,
+      sort,
+      hierarchy,
+      offset,
+    },
+    ready,
+  );
+
   const result = ready ? query.data : undefined;
-  const rows = result?.sessions ?? (!foldTree && agent === null && !text.trim() && !dateRange && !sort && offset === 0 ? report.recentSessions : []);
+  const rows: SourcedSession[] = result?.sessions ?? (
+    !foldTree && agent === null && !text.trim() && !dateRange && !sort && offset === 0
+      ? (report.recentSessions as FleetSessionUsage[])
+      : []
+  );
   const first = result?.offset ?? 0;
   const total = result?.total ?? rows.length;
   const rowUsageOf = (session: SessionUsage) => (foldTree ? session.treeUsage ?? session.usage : session.usage);
@@ -111,6 +131,9 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
   const k = kit(theme);
   const muted = { fontSize: FONT.body, color: k.c.muted };
   const peakTokens = Math.max(1, ...rows.map((session) => rowUsageOf(session).totalTokens));
+  const canJump = canNavigateToAgent(navigation);
+  const showHostBadges = multiHost || rows.some(row => row.hostId && row.hostId !== host.id);
+  const partialNotice = query.partialError && query.partialError !== report.sessionRefreshError ? query.partialError : null;
   const pageTo = (next: number) => {
     setPage({ filter, offset: next });
     setExpanded(null);
@@ -180,11 +203,16 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
       {report.sessionRefreshError ? (
         <Notice theme={theme} tone="warning" body={t("sessionRefreshFailedBanner", { error: report.sessionRefreshError })} />
       ) : null}
+      {partialNotice ? (
+        <Notice theme={theme} testID="session-partial-error" tone="warning" body={t("sessionRefreshFailedBanner", { error: partialNotice })} />
+      ) : null}
       {rows.length ? (
         <View style={{ gap: 6 }}>
           {!narrow ? <UsageTableHeader theme={theme} label={t("sessionHeader")} columns={columns} trailing={14} /> : null}
           {rows.map((session) => {
-            const key = JSON.stringify([session.agent, session.id]);
+            const rowHostId = session.hostId ?? host.id;
+            const rowHostLabel = session.hostLabel ?? host.label;
+            const key = JSON.stringify([rowHostId, session.agent, session.id]);
             const open = expanded === key;
             const name = agentLabel(session.agent, locale);
             const cleanTitle = session.title?.trim() || null;
@@ -217,8 +245,20 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
             const drawerUsage = showDrawerTree ? (session.treeUsage ?? session.usage) : session.usage;
             const drawerModels = showDrawerTree ? (session.treeModels ?? session.models) : session.models;
             const drawerColumns = narrow ? undefined : usageColumns([drawerUsage, ...drawerModels.map(m => m.usage)], columns);
+            const canOpenSession = Boolean(session.paseoAgentId && canJump);
+            const jumpToSession = () => {
+              if (!session.paseoAgentId || !canJump) return;
+              navigation!.openAgent({ agentId: session.paseoAgentId, serverId: rowHostId });
+            };
             const badges = (
               <>
+                {showHostBadges ? (
+                  <HostBadge
+                    theme={theme}
+                    label={rowHostLabel}
+                    testID={`session-host-badge-${rowHostId}`}
+                  />
+                ) : null}
                 {subagentCountLabel ? (
                   <Badge theme={theme} size="xs" tone="accent" icon="GitBranch" label={subagentCountLabel} />
                 ) : null}
@@ -230,85 +270,95 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
             return (
               <View key={key} style={{ borderRadius: 12, borderWidth: 1, overflow: "hidden",
                 borderColor: open ? mix(swatch.color, k.c.raised, 0.45) : k.c.lineSoft, backgroundColor: k.c.raised }}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`${cleanTitle ?? name} ${t("sessionHeader")} ${id}, ${t("tokensUnit", { value: formatTokens(rowUsage.totalTokens) })}, ${formatUsageCost(rowUsage)}`}
-                  accessibilityState={{ expanded: open }}
-                  aria-expanded={open}
-                  onPress={() => {
-                    setExpanded(open ? null : key);
-                    setDrawerScope("tree");
-                  }}
-                  style={({ hovered, pressed }: HoverState) => [{
-                    flexDirection: "row", alignItems: "center", gap: narrow ? 10 : 12, minHeight: narrow ? 62 : 56, paddingVertical: 9, paddingHorizontal: 12,
-                    backgroundColor: pressed ? k.c.press : open ? k.c.overlay : hovered ? k.c.hover : undefined,
-                  }, motion()]}
-                >
-                  <View style={{ width: 30, height: 30, borderRadius: 9, alignItems: "center", justifyContent: "center", flexShrink: 0,
-                    backgroundColor: mix(swatch.color, k.c.raised, k.dark ? 0.22 : 0.14) }}>
-                    <ProviderGlyph
-                      provider={session.agent}
-                      hostId={hostId}
-                      size={15}
-                      color={swatch.color}
-                      fallback={<Text style={{ color: swatch.color, fontSize: 13, fontWeight: "700" }}>{name.trim()[0]?.toUpperCase() ?? "·"}</Text>}
-                    />
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                    {narrow ? (
-                      <>
-                        <Text numberOfLines={1} style={{ fontSize: FONT.body, fontWeight: "600", color: k.c.fg }}>
-                          {cleanTitle ?? name}
-                        </Text>
-                        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 5 }}>
-                          {badges}
-                          {cleanTitle ? <Text numberOfLines={1} style={{ fontSize: FONT.caption, color: k.c.muted }}>{name}</Text> : null}
-                          <Text numberOfLines={1} style={[mono(), { fontSize: 10, color: k.c.faint }]}>{id}</Text>
-                        </View>
-                      </>
-                    ) : (
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 7, minWidth: 0 }}>
-                        <Text numberOfLines={1} style={{ fontSize: FONT.body, fontWeight: "600", color: k.c.fg, flexShrink: 1 }}>
-                          {cleanTitle ?? name}
-                        </Text>
-                        {cleanTitle ? (
-                          <Text numberOfLines={1} style={{ fontSize: FONT.caption, color: k.c.muted, flexShrink: 0 }}>{name}</Text>
-                        ) : null}
-                        <Text numberOfLines={1} style={[mono(), { fontSize: 11, color: k.c.faint, flexShrink: 0 }]}>{id}</Text>
-                        {badges}
-                      </View>
-                    )}
-                    <Text numberOfLines={1} style={[tabular, { fontSize: FONT.caption, color: k.c.muted }]}>
-                      {[model, date, flatTreeHint].filter(Boolean).join("  ·  ")}
-                    </Text>
-                    <View style={{ height: 3, borderRadius: 2, backgroundColor: k.c.track, overflow: "hidden", maxWidth: 260 }}>
-                      <View style={{ height: 3, borderRadius: 2, width: `${Math.max(2, share * 100)}%`, backgroundColor: swatch.color }} />
+                <View style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  backgroundColor: open ? k.c.overlay : undefined,
+                }}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`${cleanTitle ?? name}${showHostBadges ? ` · ${rowHostLabel}` : ""} ${t("sessionHeader")} ${id}, ${t("tokensUnit", { value: formatTokens(rowUsage.totalTokens) })}, ${formatUsageCost(rowUsage)}`}
+                    accessibilityState={{ expanded: open }}
+                    aria-expanded={open}
+                    onPress={() => {
+                      setExpanded(open ? null : key);
+                      setDrawerScope("tree");
+                    }}
+                    style={({ hovered, pressed }: HoverState) => [{
+                      flex: 1,
+                      minWidth: 0,
+                      flexDirection: "row", alignItems: "center", gap: narrow ? 10 : 12, minHeight: narrow ? 62 : 56,
+                      paddingVertical: 9, paddingLeft: 12, paddingRight: canOpenSession ? 6 : 12,
+                      backgroundColor: pressed ? k.c.press : hovered ? k.c.hover : "transparent",
+                    }, motion()]}
+                  >
+                    <View style={{ width: 30, height: 30, borderRadius: 9, alignItems: "center", justifyContent: "center", flexShrink: 0,
+                      backgroundColor: mix(swatch.color, k.c.raised, k.dark ? 0.22 : 0.14) }}>
+                      <ProviderGlyph
+                        provider={session.agent}
+                        hostId={rowHostId}
+                        size={15}
+                        color={swatch.color}
+                        fallback={<Text style={{ color: swatch.color, fontSize: 13, fontWeight: "700" }}>{name.trim()[0]?.toUpperCase() ?? "·"}</Text>}
+                      />
                     </View>
-                  </View>
-                  <UsageAmounts theme={theme} usage={rowUsage} columns={columns} />
-                  <Icon name={open ? "ChevronUp" : "ChevronDown"} size={14} color={k.c.faint} />
-                </Pressable>
+                    <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                      {narrow ? (
+                        <>
+                          <Text numberOfLines={1} style={{ fontSize: FONT.body, fontWeight: "600", color: k.c.fg }}>
+                            {cleanTitle ?? name}
+                          </Text>
+                          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 5 }}>
+                            {badges}
+                            {cleanTitle ? <Text numberOfLines={1} style={{ fontSize: FONT.caption, color: k.c.muted }}>{name}</Text> : null}
+                            <Text numberOfLines={1} style={[mono(), { fontSize: 10, color: k.c.faint }]}>{id}</Text>
+                          </View>
+                        </>
+                      ) : (
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 7, minWidth: 0 }}>
+                          <Text numberOfLines={1} style={{ fontSize: FONT.body, fontWeight: "600", color: k.c.fg, flexShrink: 1 }}>
+                            {cleanTitle ?? name}
+                          </Text>
+                          {cleanTitle ? (
+                            <Text numberOfLines={1} style={{ fontSize: FONT.caption, color: k.c.muted, flexShrink: 0 }}>{name}</Text>
+                          ) : null}
+                          <Text numberOfLines={1} style={[mono(), { fontSize: 11, color: k.c.faint, flexShrink: 0 }]}>{id}</Text>
+                          {badges}
+                        </View>
+                      )}
+                      <Text numberOfLines={1} style={[tabular, { fontSize: FONT.caption, color: k.c.muted }]}>
+                        {[model, date, flatTreeHint].filter(Boolean).join("  ·  ")}
+                      </Text>
+                      <View style={{ height: 3, borderRadius: 2, backgroundColor: k.c.track, overflow: "hidden", maxWidth: 260 }}>
+                        <View style={{ height: 3, borderRadius: 2, width: `${Math.max(2, share * 100)}%`, backgroundColor: swatch.color }} />
+                      </View>
+                    </View>
+                    <UsageAmounts theme={theme} usage={rowUsage} columns={columns} />
+                    <Icon name={open ? "ChevronUp" : "ChevronDown"} size={14} color={k.c.faint} />
+                  </Pressable>
+                  {canOpenSession ? (
+                    <View style={{ paddingRight: 10 }}>
+                      <IconButton
+                        theme={theme}
+                        testID={`session-row-open-${session.paseoAgentId}`}
+                        icon="ArrowUpRight"
+                        label={`${t("openSession")} · ${cleanTitle ?? name}`}
+                        variant="outline"
+                        size={narrow ? 34 : 30}
+                        onPress={jumpToSession}
+                      />
+                    </View>
+                  ) : null}
+                </View>
                 {open ? (
                   <View style={{ gap: 14, padding: narrow ? 12 : 16, borderTopWidth: 1, borderTopColor: k.c.lineSoft, backgroundColor: k.c.well }}>
-                    {hasSubagentTree ? (
-                      narrow ? (
-                        <Segmented<"tree" | "self">
-                          theme={theme}
-                          size="sm"
-                          stretch
-                          value={drawerScope}
-                          onChange={setDrawerScope}
-                          accessibilityLabel={t("sessionScopeLabel")}
-                          options={[
-                            { value: "tree", icon: "GitBranch", label: t("wholeTreeScope"), count: subagentCount },
-                            { value: "self", icon: "MessageSquare", label: t("selfSessionScope") },
-                          ]}
-                        />
-                      ) : (
-                        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                    {hasSubagentTree || canOpenSession ? (
+                      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                        {hasSubagentTree ? (
                           <Segmented<"tree" | "self">
                             theme={theme}
                             size="sm"
+                            stretch={narrow}
                             value={drawerScope}
                             onChange={setDrawerScope}
                             accessibilityLabel={t("sessionScopeLabel")}
@@ -317,13 +367,36 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
                               { value: "self", icon: "MessageSquare", label: t("selfSessionScope") },
                             ]}
                           />
-                          <Text style={[font.caption, tabular, { color: k.c.muted }]}>
-                            {formatTokens(drawerUsage.totalTokens)} · {formatUsageCost(drawerUsage)}
-                          </Text>
+                        ) : showHostBadges ? (
+                          <HostBadge theme={theme} size="sm" label={rowHostLabel} />
+                        ) : <View />}
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                          {hasSubagentTree && !narrow ? (
+                            <Text style={[font.caption, tabular, { color: k.c.muted }]}>
+                              {formatTokens(drawerUsage.totalTokens)} · {formatUsageCost(drawerUsage)}
+                            </Text>
+                          ) : null}
+                          {canOpenSession ? (
+                            <Button
+                              theme={theme}
+                              testID={`session-open-agent-${session.paseoAgentId}`}
+                              size="sm"
+                              variant="secondary"
+                              trailingIcon="ArrowUpRight"
+                              label={t("openSession")}
+                              onPress={jumpToSession}
+                            />
+                          ) : null}
                         </View>
-                      )
+                      </View>
                     ) : null}
-                    <SessionSpeed theme={theme} hostId={hostId} target={{ sessionId: session.id, provider: session.agent }} clock={clock} />
+                    <SessionSpeed
+                      theme={theme}
+                      currentHost={host}
+                      hostId={rowHostId}
+                      target={{ sessionId: session.id, provider: session.agent }}
+                      clock={clock}
+                    />
                     <View style={{ gap: 8 }}>
                       <Text accessibilityRole="header" style={[font.micro, { color: k.c.muted }]}>{t("tokenBreakdown")}</Text>
                       <Composition theme={theme} usage={drawerUsage} />
@@ -341,11 +414,11 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
           })}
         </View>
       ) : null}
-      {query.isError && ready ? (
+      {query.error && ready ? (
         <Notice theme={theme} tone="danger" body={t("loadSessionsFailed")}
           action={<SessionControl theme={theme} icon="RefreshCw" label={t("tryAgain")} onPress={() => void query.refetch()} />} />
       ) : !result || !result.complete ? (
-        report.sessionRefreshError || report.refreshError ? null : (
+        report.sessionRefreshError || report.refreshError || query.partialError ? null : (
           <View accessibilityLabel={t("readingSessionHistory")} style={{ gap: 6 }}>
             {rows.length ? null : [0, 1, 2].map((i) => <Skeleton key={i} theme={theme} height={54} />)}
             <Text style={[muted, { fontSize: FONT.caption }]}>{t("readingSessionHistory")}</Text>
@@ -361,11 +434,11 @@ export function SessionList({ theme, hostId, report, agent, swatchOrder, clock, 
             {t("pageRange", { start: first + 1, end: first + rows.length, total })}
           </Text>
           {first > 0 ? (
-            <SessionControl theme={theme} label={t("previous")} disabled={query.isPlaceholderData}
+            <SessionControl theme={theme} label={t("previous")} disabled={query.isFetching && !result}
               onPress={() => pageTo(first - SESSION_PAGE_SIZE)} />
           ) : null}
           {first + rows.length < total ? (
-            <SessionControl theme={theme} label={t("next")} disabled={query.isPlaceholderData}
+            <SessionControl theme={theme} label={t("next")} disabled={query.isFetching && !result}
               onPress={() => pageTo(first + SESSION_PAGE_SIZE)} />
           ) : null}
         </View>

@@ -8,17 +8,19 @@ import { formatScanProgress } from "./format";
 import { useUsageMessages } from "./messages";
 import { font, kit, motion } from "./ui-kit";
 
-export function UsageRefreshStatus({ theme, progress }: {
+export function UsageRefreshStatus({ theme, progress, surface = "raised" }: {
   theme: PluginTheme;
   progress?: ScanProgress;
+  surface?: "raised" | "inset";
 }) {
   const { t, locale } = useUsageMessages();
   const k = kit(theme);
+  const inset = surface === "inset";
   return (
     <View style={{
       alignSelf: "flex-start", maxWidth: "100%", flexDirection: "row", alignItems: "center", gap: 6,
-      paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8, borderWidth: 1,
-      borderColor: k.c.lineSoft, backgroundColor: k.c.raised,
+      paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: inset ? 0 : 1,
+      borderColor: inset ? "transparent" : k.c.lineSoft, backgroundColor: inset ? k.c.inset : k.c.raised,
     }}>
       <Icon name="Hourglass" size={12} color={k.c.muted} />
       <Text style={[font.caption, { flexShrink: 1, color: k.c.fg }]}>
@@ -28,13 +30,13 @@ export function UsageRefreshStatus({ theme, progress }: {
   );
 }
 
-
-export function RefreshUsageButton({ theme, hostId, refreshing, compact = false, iconOnly = false }: {
+export function RefreshUsageButton({ theme, hostId, refreshing, compact = false, iconOnly = false, onRefresh }: {
   theme: PluginTheme;
   hostId: string;
   refreshing: boolean;
   compact?: boolean;
   iconOnly?: boolean;
+  onRefresh?: () => void;
 }) {
   const { t } = useUsageMessages();
   const read = useReadUsage(hostId);
@@ -60,11 +62,12 @@ export function RefreshUsageButton({ theme, hostId, refreshing, compact = false,
   const busy = refreshing || requesting;
   return (
     <Pressable
+      testID="ccusage-refresh-button"
       accessibilityRole="button"
       accessibilityLabel={t("refreshUsage")}
       accessibilityState={{ busy, disabled: busy }}
       disabled={busy}
-      onPress={() => request.mutate({ hostId, read })}
+      onPress={() => (onRefresh ? onRefresh() : request.mutate({ hostId, read }))}
       style={({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => [{
         flexDirection: "row",
         alignItems: "center",

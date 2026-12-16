@@ -80,8 +80,8 @@ export function quotaColor(theme: Theme, fraction: number | null) {
   return theme.colors.statusSuccess;
 }
 
-export function AccountHeader({ entry, theme, current, children }: {
-  entry: Entry; theme: Theme; current?: boolean; children?: React.ReactNode;
+export function AccountHeader({ entry, theme, current, surface = "raised", children }: {
+  entry: Entry; theme: Theme; current?: boolean; surface?: "raised" | "inset"; children?: React.ReactNode;
 }) {
   const { t } = useTranslation(messages);
   const k = kit(theme);
@@ -89,12 +89,14 @@ export function AccountHeader({ entry, theme, current, children }: {
   const status = entry.quotaIssue === "sign-in" ? t("sign-in") :
     entry.id === SYSTEM ? t("system") : t(entry.availability);
   const initial = entry.id === SYSTEM ? null : (entry.label.trim()[0] ?? "?").toUpperCase();
+  const cutout = surface === "inset" ? k.c.inset : k.c.raised;
   return <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
     <View style={{ width: 40, height: 40, borderRadius: 12, alignItems: "center", justifyContent: "center",
-      backgroundColor: current ? k.tone("accent").soft : k.c.well, borderWidth: 1, borderColor: current ? k.tone("accent").line : k.c.lineSoft }}>
+      backgroundColor: current ? k.tone("accent").soft : surface === "inset" ? k.c.well : k.c.inset,
+      borderWidth: current ? 1 : 0, borderColor: current ? k.tone("accent").line : "transparent" }}>
       {initial ? <Text style={{ color: current ? k.tone("accent").fg : k.c.fg, fontSize: 16, fontWeight: "700" }}>{initial}</Text>
         : <Icon name="Monitor" size={18} color={current ? k.tone("accent").fg : k.c.muted} />}
-      <View style={{ position: "absolute", right: -2, bottom: -2, width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: k.c.raised,
+      <View style={{ position: "absolute", right: -2, bottom: -2, width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: cutout,
         backgroundColor: signedIn ? theme.colors.statusSuccess : entry.quotaIssue === "sign-in" ? theme.colors.statusWarning : k.c.faint }} />
     </View>
     <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
@@ -112,8 +114,8 @@ export function AccountHeader({ entry, theme, current, children }: {
   </View>;
 }
 
-export function Quotas({ entry, theme, checking = false, model }: {
-  entry?: Entry; theme: Theme; checking?: boolean; model?: string | null;
+export function Quotas({ entry, theme, checking = false, model, surface = "raised" }: {
+  entry?: Entry; theme: Theme; checking?: boolean; model?: string | null; surface?: "raised" | "inset";
 }) {
   const { t, locale } = useTranslation(messages);
   const k = kit(theme);
@@ -129,8 +131,8 @@ export function Quotas({ entry, theme, checking = false, model }: {
   const observed = dateTime.format(new Date(value.observedAt));
   return <View style={{ gap: 10 }}>
     {groups.length === 0 && <Text style={muted}>{t("noModelQuota")}</Text>}
-    {groups.map(({ pool, label: name, buckets }) => <View key={pool} style={{ gap: 8, padding: 12, borderRadius: 10, backgroundColor: k.c.well,
-      borderWidth: 1, borderColor: k.c.lineSoft }}>
+    {groups.map(({ pool, label: name, buckets }) => <View key={pool} style={{ gap: 8, padding: 12, borderRadius: 10,
+      backgroundColor: surface === "inset" ? k.c.well : k.c.inset }}>
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
         <Text accessibilityRole="header" style={[font.label, { flexShrink: 1, color: k.c.fg }]}>{name}</Text>
         <Text style={[font.micro, { color: k.c.muted }]}>{t("remainingLabel")}</Text>

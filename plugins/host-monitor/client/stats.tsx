@@ -167,19 +167,21 @@ export function Sparkline({ values, color, height }: SparklineProps) {
   );
 }
 
-export function MonitorCard({ theme, icon, title, style, children, trailing }: {
+export function MonitorCard({ theme, icon, title, style, children, trailing, variant = "raised" }: {
   theme: PluginTheme;
   icon: string;
   title: string;
   style?: ViewStyle;
   children: ReactNode;
   trailing?: ReactNode;
+  variant?: "raised" | "inset";
 }) {
   const k = kit(theme);
+  const inset = variant === "inset";
   return (
     <View style={[{
-      minWidth: 0, padding: 14, gap: 10, borderWidth: 1, borderRadius: 12,
-      borderColor: k.c.lineSoft, backgroundColor: k.c.raised,
+      minWidth: 0, padding: 14, gap: 10, borderWidth: inset ? 0 : 1, borderRadius: 12,
+      borderColor: inset ? "transparent" : k.c.lineSoft, backgroundColor: inset ? k.c.inset : k.c.raised,
     }, style]}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
         <Icon name={icon} size={13} color={k.c.muted} />

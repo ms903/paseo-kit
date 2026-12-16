@@ -33,11 +33,12 @@ import { Pressable as Pressable2, Text as Text2, View as View2 } from "react-nat
 var scales = ["100", "110", "125", "150"];
 
 // client/ui-kit.tsx
-import { Icon } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView as HostScrollView } from "@getpaseo/plugin/client/ui";
 import {
   ActivityIndicator,
   Platform,
   Pressable,
+  ScrollView as NativeScrollView,
   Text,
   View
 } from "react-native";
@@ -118,7 +119,9 @@ function build(theme) {
   const raised = colors.surface1 ?? bg;
   const fg = colors.foreground ?? "rgb(128, 128, 128)";
   const muted = colors.foregroundMuted ?? fg;
-  const dark = luminance(bg) < 0.4;
+  const bgLum = luminance(bg);
+  const raisedLum = luminance(raised);
+  const dark = bgLum < 0.4;
   const accent = colors.accent ?? fg;
   const toneBase = {
     neutral: muted,
@@ -141,13 +144,16 @@ function build(theme) {
   const accentHsl = parseColor(accent);
   const [hue, sat] = accentHsl ? toHsl(accentHsl) : [215, 0.6];
   const seriesCache = [];
+  const well = dark && raisedLum > bgLum + 2e-3 ? mix(bg, raised, 0.55) : mix(fg, bg, dark ? 0.038 : 0.03);
+  const inset = mix(fg, raised, dark ? 0.052 : 0.036);
   const kit2 = {
     dark,
     c: {
       bg,
       raised,
       overlay: colors.surface2 ?? raised,
-      well: mix(fg, bg, dark ? 0.035 : 0.025),
+      well,
+      inset,
       fg,
       muted,
       faint: mix(muted, raised, 0.62),
@@ -183,6 +189,9 @@ function kit(theme) {
   cache.set(key, made);
   return made;
 }
+function motion() {
+  return Platform?.OS === "web" ? { transitionProperty: "background-color, border-color, opacity, transform", transitionDuration: "140ms" } : {};
+}
 
 // client/preferences-screen.tsx
 import { jsx as jsx2, jsxs as jsxs2 } from "react/jsx-runtime";
@@ -202,71 +211,72 @@ function FormulaSettings({ companion, theme }) {
     if (cell.current) companion.preview(cell.current, "table");
   }, [companion, values.scale, values.tables]);
   return /* @__PURE__ */ jsx2(SettingsSection, { title: t("title"), children: /* @__PURE__ */ jsxs2(SettingsCard, { children: [
-    /* @__PURE__ */ jsxs2(View2, { style: { padding: 14, gap: 12 }, children: [
+    /* @__PURE__ */ jsxs2(View2, { style: { padding: 16, gap: 14 }, children: [
       /* @__PURE__ */ jsx2(Text2, { style: { color: k.c.muted, fontSize: 10, lineHeight: 14, fontWeight: "600", letterSpacing: 0.6, textTransform: "uppercase" }, children: t("preview") }),
       /* @__PURE__ */ jsxs2(View2, { accessibilityLabel: t("preview"), style: {
         justifyContent: "center",
-        backgroundColor: k.c.well,
+        backgroundColor: k.c.inset,
         borderRadius: 12,
-        paddingHorizontal: 14,
-        paddingVertical: 6,
-        borderWidth: 1,
-        borderColor: k.c.lineSoft
+        paddingHorizontal: 16,
+        paddingVertical: 10,
+        gap: 4
       }, children: [
-        /* @__PURE__ */ jsx2(View2, { ref: sample, style: { color: colors.foreground, minHeight: 72, justifyContent: "center" } }),
+        /* @__PURE__ */ jsx2(View2, { ref: sample, style: { color: colors.foreground, minHeight: 74, justifyContent: "center" } }),
         /* @__PURE__ */ jsx2("table", { "aria-label": t("tablePreview"), style: {
           width: "100%",
           borderCollapse: "collapse",
           color: colors.foreground,
           borderTop: "1px solid " + k.c.lineSoft
         }, children: /* @__PURE__ */ jsx2("tbody", { children: /* @__PURE__ */ jsxs2("tr", { children: [
-          /* @__PURE__ */ jsx2("th", { scope: "row", style: { color: colors.foregroundMuted, textAlign: "left", fontSize: 12, fontWeight: 500, paddingBlock: 6 }, children: t("tableCell") }),
-          /* @__PURE__ */ jsx2("td", { ref: cell, style: { textAlign: "right", paddingBlock: 6, overflowWrap: "anywhere" } })
+          /* @__PURE__ */ jsx2("th", { scope: "row", style: { color: colors.foregroundMuted, textAlign: "left", fontSize: 12, fontWeight: 500, paddingBlock: 8 }, children: t("tableCell") }),
+          /* @__PURE__ */ jsx2("td", { ref: cell, style: { textAlign: "right", paddingBlock: 8, overflowWrap: "anywhere" } })
         ] }) }) })
       ] }),
-      /* @__PURE__ */ jsx2(Text2, { style: { color: colors.foreground, fontSize: 13, lineHeight: 18, fontWeight: "600" }, children: size }),
-      /* @__PURE__ */ jsx2(View2, { accessibilityRole: "radiogroup", accessibilityLabel: size, style: {
-        flexDirection: "row",
-        flexWrap: "wrap",
-        gap: 2,
-        padding: 2,
-        borderRadius: 10,
-        backgroundColor: k.c.well,
-        borderWidth: 1,
-        borderColor: k.c.lineSoft
-      }, children: scales.map((scale) => {
-        const selected = values.scale === scale;
-        return /* @__PURE__ */ jsx2(
-          Pressable2,
-          {
-            accessibilityRole: "radio",
-            accessibilityLabel: scale + "%",
-            "aria-checked": selected,
-            onPress: () => companion.update({ scale }),
-            style: ({ pressed }) => ({
-              flex: 1,
-              minWidth: 50,
-              minHeight: 40,
-              alignItems: "center",
-              justifyContent: "center",
-              borderRadius: 8,
-              borderWidth: 1,
-              borderColor: selected ? k.c.lineSoft : "transparent",
-              backgroundColor: selected ? k.c.raised : pressed ? k.c.press : "transparent"
-            }),
-            children: /* @__PURE__ */ jsxs2(Text2, { style: {
-              color: selected ? k.c.fg : k.c.muted,
-              fontSize: 13,
-              fontVariant: ["tabular-nums"],
-              fontWeight: selected ? "600" : "500"
-            }, children: [
-              scale,
-              "%"
-            ] })
-          },
-          scale
-        );
-      }) })
+      /* @__PURE__ */ jsxs2(View2, { style: { gap: 8 }, children: [
+        /* @__PURE__ */ jsx2(Text2, { style: { color: colors.foreground, fontSize: 13, lineHeight: 18, fontWeight: "600" }, children: size }),
+        /* @__PURE__ */ jsx2(View2, { accessibilityRole: "radiogroup", accessibilityLabel: size, style: {
+          flexDirection: "row",
+          flexWrap: "wrap",
+          gap: 4,
+          padding: 3,
+          borderRadius: 10,
+          backgroundColor: k.c.well,
+          borderWidth: 1,
+          borderColor: k.c.lineSoft
+        }, children: scales.map((scale) => {
+          const selected = values.scale === scale;
+          return /* @__PURE__ */ jsx2(
+            Pressable2,
+            {
+              accessibilityRole: "radio",
+              accessibilityLabel: scale + "%",
+              "aria-checked": selected,
+              onPress: () => companion.update({ scale }),
+              style: ({ hovered, pressed }) => [{
+                flex: 1,
+                minWidth: 52,
+                minHeight: 38,
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: selected ? k.c.lineSoft : "transparent",
+                backgroundColor: selected ? k.c.raised : pressed ? k.c.press : hovered ? k.c.hover : "transparent"
+              }, motion()],
+              children: /* @__PURE__ */ jsxs2(Text2, { style: {
+                color: selected ? k.c.fg : k.c.muted,
+                fontSize: 13,
+                fontVariant: ["tabular-nums"],
+                fontWeight: selected ? "600" : "500"
+              }, children: [
+                scale,
+                "%"
+              ] })
+            },
+            scale
+          );
+        }) })
+      ] })
     ] }),
     /* @__PURE__ */ jsx2(
       SettingsSwitch,

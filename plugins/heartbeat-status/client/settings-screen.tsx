@@ -21,22 +21,22 @@ export function LayoutScreen({ theme }: PluginSurfaceProps) {
   const preset = layoutPreset(prefs);
   const save = (patch: Partial<Layout>) => { void settings.save({ ...prefs, ...patch }, settings.revision); };
   const k = kit(theme);
-  return <View style={{ padding: 12, gap: 16 }}>
+  return <View style={{ paddingVertical: 8, gap: 18 }}>
     <SettingsSection title={t("preview")}><SettingsCard>
-      <View style={{ margin: 12, padding: 8, paddingTop: 4, borderRadius: 12, backgroundColor: k.c.well, borderWidth: 1, borderColor: k.c.lineSoft }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: prefs.groupGap, marginBottom: 4, paddingHorizontal: 6 }}>
+      <View style={{ margin: 12, padding: 10, paddingTop: 6, borderRadius: 12, backgroundColor: k.c.well, borderWidth: 1, borderColor: k.c.lineSoft }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: prefs.groupGap, marginBottom: 4, paddingHorizontal: 8 }}>
           <Icon name="ChevronDown" size={12} color={k.c.faint} />
           <Text style={{ flex: 1, color: k.c.muted, fontWeight: "600", fontSize: Math.max(12, prefs.fontSize - 2) }}>{t("sampleGroup")}</Text>
           <Text style={[tabular, { color: k.c.faint, fontSize: 11 }]}>2</Text>
         </View>
-        <View style={{ paddingVertical: 6, paddingLeft: 8, paddingRight: 9, borderRadius: 8, backgroundColor: k.c.overlay }}>
-          <View pointerEvents="none" style={{ position: "absolute", left: 0, top: 8, bottom: 8, width: 2, borderRadius: 1, backgroundColor: k.c.accent }} />
+        <View style={{ paddingVertical: 7, paddingLeft: 10, paddingRight: 10, borderRadius: 8, backgroundColor: k.c.overlay }}>
+          <View pointerEvents="none" style={{ position: "absolute", left: 2, top: 7, bottom: 7, width: 2.5, borderRadius: 1.5, backgroundColor: k.c.accent }} />
           <RowContent theme={theme} layout={prefs} title={t("sample")} indicator="running" time="10:24"
             details={[prefs.showBranch && "main", prefs.showPath && "~/research", prefs.showLabels && "QA"].filter((s): s is string => !!s)}
             changes={prefs.showChanges ? { additions: 12, deletions: 3 } : null}
             activity={{ workspaceId: "preview", count: 2, heartbeat: true }} />
         </View>
-        <View style={{ marginTop: prefs.rowGap, paddingVertical: 6, paddingLeft: 8, paddingRight: 9 }}>
+        <View style={{ marginTop: prefs.rowGap, paddingVertical: 7, paddingLeft: 10, paddingRight: 10 }}>
           <RowContent theme={theme} layout={prefs} title={t("sampleTwo")} indicator="done" time="09:12" details={[]} />
         </View>
       </View>

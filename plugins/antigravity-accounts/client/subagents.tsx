@@ -38,6 +38,7 @@ import {
   motion,
   Notice,
   PanelHeader,
+  PopoverShell,
   radius,
   SectionTitle,
   Skeleton,
@@ -303,78 +304,80 @@ function SubagentPopoverBody({
 
   const canOpenPanel = !!(client && workspaceId);
 
-  return (
-    <View
-      style={{
-        padding: space.lg,
-        gap: space.md,
-        width: layout.compact ? "100%" : undefined,
-        minWidth: layout.compact ? 260 : 376,
-        maxWidth: layout.compact ? "100%" : 450,
-      }}
-    >
-      <View style={{ gap: space.sm, minWidth: 0 }}>
-        <PanelHeader
-          theme={theme}
-          icon="GitFork"
-          tone={running > 0 ? "accent" : "neutral"}
-          title={t("subagents")}
-          subtitle={items.length > 0 ? t("subagentSummaryLine", { total: items.length, running, completed }) : null}
-          trailing={
-            <IconButton
-              theme={theme}
-              icon="RefreshCw"
-              label={t("refresh")}
-              busy={query.isFetching}
-              onPress={() => void query.refetch()}
-              size={28}
-            />
-          }
-        />
+  const header = (
+    <View style={{ gap: space.sm, minWidth: 0 }}>
+      <PanelHeader
+        theme={theme}
+        icon="GitFork"
+        tone={running > 0 ? "accent" : "neutral"}
+        title={t("subagents")}
+        subtitle={items.length > 0 ? t("subagentSummaryLine", { total: items.length, running, completed }) : null}
+        trailing={
+          <IconButton
+            theme={theme}
+            icon="RefreshCw"
+            label={t("refresh")}
+            busy={query.isFetching}
+            onPress={() => void query.refetch()}
+            size={30}
+          />
+        }
+      />
 
-        {data?.status !== "unsupported" ? (
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs, minWidth: 0 }}>
-            {canOpenPanel ? (
-              <>
-                <Button
-                  theme={theme}
-                  size="sm"
-                  variant="primary"
-                  icon="Columns2"
-                  label={t("subagentOpenBeside")}
-                  onPress={() => inspect(null, { type: "beside" })}
-                />
-                <Button
-                  theme={theme}
-                  size="sm"
-                  variant="secondary"
-                  icon="AppWindow"
-                  label={t("subagentOpenTab")}
-                  onPress={() => inspect(null, { type: "focused" })}
-                />
-                <Button
-                  theme={theme}
-                  size="sm"
-                  variant="secondary"
-                  icon="PanelRightOpen"
-                  label={t("subagentOpenDrawer")}
-                  onPress={() => inspect(null, { type: "explorer" })}
-                />
-              </>
-            ) : (
+      {data?.status !== "unsupported" ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2, minWidth: 0 }}>
+          {canOpenPanel ? (
+            <>
+              <Button
+                theme={theme}
+                size="sm"
+                variant="primary"
+                icon="Columns2"
+                label={t("subagentOpenBeside")}
+                onPress={() => inspect(null, { type: "beside" })}
+              />
               <Button
                 theme={theme}
                 size="sm"
                 variant="secondary"
-                icon="Maximize2"
-                label={t("subagentOpenPanel")}
-                onPress={() => inspect(null)}
+                icon="AppWindow"
+                label={t("subagentOpenTab")}
+                onPress={() => inspect(null, { type: "focused" })}
               />
-            )}
-          </View>
-        ) : null}
-      </View>
+              <Button
+                theme={theme}
+                size="sm"
+                variant="secondary"
+                icon="PanelRightOpen"
+                label={t("subagentOpenDrawer")}
+                onPress={() => inspect(null, { type: "explorer" })}
+              />
+            </>
+          ) : (
+            <Button
+              theme={theme}
+              size="sm"
+              variant="secondary"
+              icon="Maximize2"
+              label={t("subagentOpenPanel")}
+              onPress={() => inspect(null)}
+            />
+          )}
+        </View>
+      ) : null}
+    </View>
+  );
 
+  return (
+    <PopoverShell
+      theme={theme}
+      compact={layout.compact}
+      width={392}
+      minWidth={320}
+      maxWidth={412}
+      gap={8}
+      header={header}
+    >
       {query.error ? <Notice theme={theme} tone="danger" body={query.error.message} /> : null}
 
       {query.isPending ? (
@@ -389,9 +392,10 @@ function SubagentPopoverBody({
       ) : items.length === 0 ? (
         <EmptyState theme={theme} compact icon="GitFork" title={t("subagentNoItems")} />
       ) : (
-        <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={{ gap: 6 }}>
+        <View style={{ gap: 7 }}>
           {items.map((item) => {
             const tone = subagentTone(item.status);
+            const isRunning = item.status === "running";
             const metaParts = [
               shortModelName(item.model),
               item.kind === "swarm" ? "swarm" : item.typeName,
@@ -407,19 +411,19 @@ function SubagentPopoverBody({
                 onPress={() => inspect(item.conversationId, { type: "beside" })}
                 style={({ hovered, pressed }: PressState) => [
                   {
-                    marginLeft: Math.min(24, (item.depth - 1) * 10),
-                    paddingHorizontal: 10,
-                    paddingVertical: 9,
+                    marginLeft: Math.min(20, (item.depth - 1) * 10),
+                    paddingHorizontal: 12,
+                    paddingVertical: 10,
                     borderRadius: radius.md,
-                    borderWidth: 1,
-                    borderColor: item.status === "running" ? k.tone("accent").line : k.c.lineSoft,
+                    borderWidth: isRunning ? 1 : 0,
+                    borderColor: isRunning ? k.tone("accent").line : "transparent",
                     backgroundColor: pressed
                       ? k.c.press
                       : hovered
                         ? k.c.hover
-                        : item.status === "running"
+                        : isRunning
                           ? k.tone("accent").soft
-                          : k.c.raised,
+                          : k.c.inset,
                     gap: 4,
                     minWidth: 0,
                   },
@@ -427,7 +431,7 @@ function SubagentPopoverBody({
                 ]}
               >
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 7, minWidth: 0 }}>
-                  <Dot theme={theme} tone={tone} size={7} ring={item.status === "running"} />
+                  <Dot theme={theme} tone={tone} size={7} ring={isRunning} />
                   <Text numberOfLines={1} style={[font.label, { flex: 1, minWidth: 0, flexShrink: 1, color: k.c.fg }]}>
                     {item.role}
                   </Text>
@@ -445,7 +449,7 @@ function SubagentPopoverBody({
               </Pressable>
             );
           })}
-        </ScrollView>
+        </View>
       )}
 
       {localModalChild !== undefined ? (
@@ -474,7 +478,7 @@ function SubagentPopoverBody({
           initialChildId={localModalChild}
         />
       ) : null}
-    </View>
+    </PopoverShell>
   );
 }
 

@@ -1,6 +1,7 @@
 import type { PluginRpcContract } from "@getpaseo/plugin";
 import * as sdk from "@getpaseo/plugin/client";
 import { useMutation, useQueries, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import * as React from "react";
 import { useCallback, useSyncExternalStore } from "react";
 import type { ZodType } from "zod";
 import { requestsRpc, type RequestFilters } from "../shared/requests";
@@ -101,17 +102,33 @@ export function useFleetRequests(currentHost: CurrentHost, scope: FleetScope, fi
   const targets = fleetTargets(fleet, scope);
   const multi = targets.length > 1;
   const local = sdk.useRpc(requestsRpc);
+  const forceRef = typeof React.useRef === "function"
+    ? React.useRef<Set<string> | null>(null)
+    : { current: null as Set<string> | null };
+  forceRef.current ??= new Set();
   const queries = useQueries({ queries: targets.map(host => ({
     queryKey: [...fleetKey("usage-requests", host), multi, filters],
-    queryFn: ({ signal }: { signal: AbortSignal }) =>
-      readRequestWindow(bindRpc(host, requestsRpc, local), filters, multi, signal),
+    queryFn: ({ signal }: { signal: AbortSignal }) => {
+      const force = forceRef.current?.delete(host.serverId) ?? false;
+      return readRequestWindow(bindRpc(host, requestsRpc, local), force ? { ...filters, refresh: true } : filters, multi, signal);
+    },
     enabled, retry: false, gcTime: 0, staleTime: 20_000,
     refetchInterval: ({ state }: { state: { data?: { indexing: boolean } } }) => state.data?.indexing ? 2_000 : 30_000,
   })) });
   const data = mergeRequestPages(targets.map((host, i) => ({
     ...source(host), page: queries[i].data, error: queries[i].error,
   })), filters);
-  return { ...queryStatus(queries), fleet, partialError: data.partialError, data: queries.some(q => q.data) ? data : undefined };
+  const status = queryStatus(queries);
+  return {
+    ...status,
+    fleet,
+    partialError: data.partialError,
+    data: queries.some(q => q.data) ? data : undefined,
+    refresh: () => {
+      for (const host of targets) forceRef.current?.add(host.serverId);
+      return status.refetch();
+    },
+  };
 }
 
 export function useFleetActions(currentHost: CurrentHost, scope: FleetScope = "all") {

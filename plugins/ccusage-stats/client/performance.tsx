@@ -1,5 +1,4 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useRpc } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
@@ -7,6 +6,7 @@ import { Text, View } from "react-native";
 import { agyPerformanceRpc, diagnosticsRpc, metricIds, rosterRpc,
   type AgentPhase, type Measures, type MetricId, type PerformanceTarget, type Point, type TurnPerformance } from "../shared/performance";
 import type { SessionSpeedSample } from "../shared/speed";
+import { usePeerRpc, type CurrentHost } from "./fleet-data";
 import { agentLabel } from "./format";
 import { formatDuration, outputRate, type ObservedTurn } from "./live-speed-display";
 import { ProviderGlyph } from "./provider-icon";
@@ -28,8 +28,8 @@ function reading(id: MetricId, p: Point, copy: Copy) {
   return outputRate(p.value, p.approximate === true || p.basis === "estimated" || p.basis === "clientEstimate", copy);
 }
 
-function Metrics({ values, baseline, theme, copy, requests, dense }: {
-  values: Measures; baseline: Measures; theme: PluginTheme; copy: Copy; requests: boolean; dense: boolean;
+function Metrics({ values, baseline, theme, copy, requests, dense, surface = "raised" }: {
+  values: Measures; baseline: Measures; theme: PluginTheme; copy: Copy; requests: boolean; dense: boolean; surface?: "raised" | "inset";
 }) {
   const { t } = copy;
   const format = new Intl.NumberFormat(copy.locale, { maximumFractionDigits: 1 });
@@ -53,13 +53,15 @@ function Metrics({ values, baseline, theme, copy, requests, dense }: {
       const footer = past ? [t("sinceBaseline", { value: reading(id, past, copy) }),
         t("samples", { value: String(past.samples) })].join(" · ") : undefined;
       return <KpiCard key={id} theme={theme} label={t(labels[id])} value={current ? reading(id, current, copy) : "—"}
-        badge={badge} footer={footer} dense={dense} />;
+        badge={badge} footer={footer} dense={dense} surface={surface} />;
     })}
   </View>;
 }
 
-function Roster({ hostId, agentId, theme, copy, dense }: { hostId: string; agentId: string; theme: PluginTheme; copy: Copy; dense: boolean }) {
-  const read = useRpc(rosterRpc);
+function Roster({ hostId, currentHost, agentId, theme, copy, dense, surface = "raised" }: {
+  hostId: string; currentHost: CurrentHost; agentId: string; theme: PluginTheme; copy: Copy; dense: boolean; surface?: "raised" | "inset";
+}) {
+  const read = usePeerRpc(currentHost, hostId, rosterRpc);
   const [scope, setScope] = useState<"session" | "active">("session");
   const { t, locale } = copy;
   const query = useQuery({ queryKey: ["usage-roster", hostId, agentId, scope], queryFn: () => read({ agentId, scope }), refetchInterval: 5000, retry: false });
@@ -118,9 +120,9 @@ function Roster({ hostId, agentId, theme, copy, dense }: { hostId: string; agent
         {depth > 0 ? <View style={{ width: 8, alignItems: "flex-start" }}>
           <View style={{ width: 1, flex: 1, backgroundColor: k.c.line, marginLeft: 3 }} />
         </View> : null}
-        <View style={[cardSurface(theme), {
-          flex: 1, minWidth: 0, paddingVertical: dense ? 5 : 12, paddingHorizontal: dense ? 9 : 13, gap: dense ? 1 : 6, overflow: "hidden",
-          backgroundColor: isArchived ? k.c.well : k.c.raised,
+        <View style={[surface === "inset" ? { borderRadius: 11, borderWidth: 0 } : cardSurface(theme), {
+          flex: 1, minWidth: 0, paddingVertical: dense ? 7 : 12, paddingHorizontal: dense ? 10 : 13, gap: dense ? 2 : 6, overflow: "hidden",
+          backgroundColor: surface === "inset" ? (isArchived ? k.c.well : k.c.inset) : (isArchived ? k.c.well : k.c.raised),
           borderLeftWidth: 3, borderLeftColor: isArchived ? k.c.line : toneColors(theme, phaseTones[m.phase])[0],
         }]}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
@@ -158,17 +160,19 @@ function Roster({ hostId, agentId, theme, copy, dense }: { hostId: string; agent
 }
 
 type Section = "overview" | "agents" | "diagnostics";
-export function PerformancePanel({ theme, hostId, target, active, observed, saved, provider, basic, speed, speedNote, children, dense = false }: {
-  theme: PluginTheme; hostId: string; target: PerformanceTarget; active: boolean; observed?: ObservedTurn | null;
+export function PerformancePanel({ theme, hostId, currentHost, target, active, observed, saved, provider, basic, speed, speedNote, children, dense = false, surface = "raised" }: {
+  theme: PluginTheme; hostId: string; currentHost?: CurrentHost; target: PerformanceTarget; active: boolean; observed?: ObservedTurn | null;
   saved?: SessionSpeedSample; provider?: string | null; speed?: string; speedNote?: string; children?: ReactNode; dense?: boolean;
+  surface?: "raised" | "inset";
   basic?: { turn: TurnPerformance | null; baseline: Measures; liveFirst?: { id: string; ms: number } };
 }) {
   const copy = useSpeedMessages();
   const { t } = copy;
+  const peerOrigin = currentHost ?? { id: hostId, label: hostId };
   const [section, setSection] = useState<Section>("overview");
   const [source, setSource] = useState<"turn" | "requests" | null>(null);
   const details = section === "diagnostics";
-  const read = useRpc(diagnosticsRpc), readAgy = useRpc(agyPerformanceRpc);
+  const read = usePeerRpc(peerOrigin, hostId, diagnosticsRpc), readAgy = usePeerRpc(peerOrigin, hostId, agyPerformanceRpc);
   const key = "agentId" in target ? ["agent", target.agentId] : [target.provider, target.sessionId];
   const q = useQuery({ queryKey: ["usage-diagnostics", hostId, ...key, details], queryFn: () => read({ target, backfill: details }), staleTime: 15_000, retry: false, enabled: details,
     refetchInterval: ({ state }) => state.data?.backfilling ? 2500 : false });
@@ -196,24 +200,25 @@ export function PerformancePanel({ theme, hostId, target, active, observed, save
   const sample = requests ? native.data : turn;
   const baseline = (requests ? native.data?.baseline : latest?.baseline) ?? {};
   const hasComparison = metricIds.some(id => baseline[id] && baseline[id]?.basis === sample?.values[id]?.basis);
-  return <View style={{ gap: dense ? 3.5 : 14 }}>
+  return <View style={{ gap: dense ? 7 : 14 }}>
     <Tabs<Section> theme={theme} label={t("sessionUsage")} items={tabs} selected={section} onSelect={setSection} dense={dense} />
     {section === "overview" && <>
       <View style={cardGrid}>
-        <KpiCard theme={theme} testID="usage-first-token" icon="Timer" tone="blue" label={t("firstLatency")} dense={dense}
+        <KpiCard theme={theme} testID="usage-first-token" icon="Timer" tone="blue" label={t("firstLatency")} dense={dense} surface={surface}
           value={first != null ? formatDuration(first, copy) : waiting ? t("awaitingFirst") : "—"} note={streamFirst ? t("withReasoning") : undefined} />
-        <KpiCard theme={theme} valueID="usage-session-speed-rate" icon="Zap" tone="violet" label={t("speed")} dense={dense}
+        <KpiCard theme={theme} valueID="usage-session-speed-rate" icon="Zap" tone="violet" label={t("speed")} dense={dense} surface={surface}
           value={speed || "—"} note={speedNote} />
       </View>
       {children}
     </>}
-    {section === "agents" && "agentId" in target && <Roster agentId={target.agentId} hostId={hostId} theme={theme} copy={copy} dense={dense} />}
-    {details && <View style={{ gap: dense ? 7 : 12 }}>
+    {section === "agents" && "agentId" in target && <Roster agentId={target.agentId} hostId={hostId} currentHost={peerOrigin} theme={theme} copy={copy} dense={dense} surface={surface} />}
+    {details && <View style={{ gap: dense ? 8 : 12 }}>
       <Text accessibilityRole="header" style={[font.title, { color: k.c.fg }]}>{t("performance")}</Text>
       {native.data && turn && <Tabs<"turn" | "requests"> theme={theme} label={t("measure")} solid dense={dense} selected={requests ? "requests" : "turn"} onSelect={setSource}
         items={[{ key: "turn", text: t("turnTab") }, { key: "requests", text: t("requestsTab") }]} />}
-      {sample && <View style={{ flexDirection: "row", alignItems: "center", gap: 10, padding: 10, borderRadius: 10, backgroundColor: k.c.well,
-        borderWidth: 1, borderColor: k.c.lineSoft }}>
+      {sample && <View style={{ flexDirection: "row", alignItems: "center", gap: 10, padding: 10, borderRadius: 10,
+        backgroundColor: surface === "inset" ? k.c.inset : k.c.well,
+        borderWidth: surface === "inset" ? 0 : 1, borderColor: surface === "inset" ? "transparent" : k.c.lineSoft }}>
         <Icon name={requests ? "List" : "Activity"} size={15} color={k.c.muted} />
         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
           <Text numberOfLines={1} style={[mono(), { color: k.c.fg, fontSize: 12, fontWeight: "600" }]}>{sample.model || t(requests ? "requestsTab" : "turnTab")}</Text>
@@ -221,7 +226,7 @@ export function PerformancePanel({ theme, hostId, target, active, observed, save
             requests && native.data && t("requestCount", { value: String(native.data.requests) })].filter(Boolean).join(" · ")}</Text>
         </View>
       </View>}
-      {sample ? <Metrics values={sample.values} baseline={baseline} theme={theme} copy={copy} requests={requests} dense={dense} />
+      {sample ? <Metrics values={sample.values} baseline={baseline} theme={theme} copy={copy} requests={requests} dense={dense} surface={surface} />
         : q.isPending || native.isFetching ? <View style={{ flexDirection: "row", gap: 8 }}>{[0, 1].map(i => <View key={i} style={{ flex: 1 }}><Skeleton theme={theme} height={dense ? 56 : 92} /></View>)}</View>
         : q.isError ? <Notice theme={theme} tone="danger" body={t("diagnosticsError")} />
         : <EmptyState theme={theme} compact icon="Gauge" title={t("noTurn")} />}

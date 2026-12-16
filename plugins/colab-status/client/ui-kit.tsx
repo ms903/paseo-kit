@@ -3,10 +3,10 @@
 // Colors are always derived from the host PluginTheme; no fixed palette is assumed.
 // Keep in sync with `.paseo-runs/20261206-opus-ui-redesign/design-system.md`.
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Icon } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView as HostScrollView } from "@getpaseo/plugin/client/ui";
 import type { ReactNode } from "react";
 import {
-  ActivityIndicator, Platform, Pressable, Text, View,
+  ActivityIndicator, Platform, Pressable, ScrollView as NativeScrollView, Text, View,
   type LayoutChangeEvent, type PressableStateCallbackType, type StyleProp, type TextStyle, type ViewStyle,
 } from "react-native";
 
@@ -114,6 +114,9 @@ export const tabular: TextStyle = { fontVariant: ["tabular-nums"] };
 /** Unified footer status-item geometry shared by every plugin in the sidebar footer. */
 export const FOOTER = { height: 30, padX: 8, padY: 4, radius: 8, icon: 14, iconSlot: 16, gap: 8, font: 12, meter: 4 } as const;
 
+/** Unified outer breathing geometry for Paseo 0.21+ raw bounded popovers and bottom sheets. */
+export const POPOVER = { pad: 16, compactPad: 16, width: 368, minWidth: 300, maxWidth: 408, gap: 12 } as const;
+
 export type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
 
 export interface ToneColors { fg: string; soft: string; line: string; solid: string; on: string }
@@ -121,7 +124,7 @@ export interface ToneColors { fg: string; soft: string; line: string; solid: str
 export interface Kit {
   dark: boolean;
   c: {
-    bg: string; raised: string; overlay: string; well: string;
+    bg: string; raised: string; overlay: string; well: string; inset: string;
     fg: string; muted: string; faint: string;
     line: string; lineSoft: string; hover: string; press: string; track: string;
     accent: string; onAccent: string; focus: string;
@@ -139,7 +142,9 @@ function build(theme: PluginTheme): Kit {
   const raised = colors.surface1 ?? bg;
   const fg = colors.foreground ?? "rgb(128, 128, 128)";
   const muted = colors.foregroundMuted ?? fg;
-  const dark = luminance(bg) < 0.4;
+  const bgLum = luminance(bg);
+  const raisedLum = luminance(raised);
+  const dark = bgLum < 0.4;
   const accent = colors.accent ?? fg;
   const toneBase: Record<Tone, string> = {
     neutral: muted,
@@ -162,11 +167,15 @@ function build(theme: PluginTheme): Kit {
   const accentHsl = parseColor(accent);
   const [hue, sat] = accentHsl ? toHsl(accentHsl) : [215, 0.6];
   const seriesCache: string[] = [];
+  const well = dark && raisedLum > bgLum + 0.002
+    ? mix(bg, raised, 0.55)
+    : mix(fg, bg, dark ? 0.038 : 0.03);
+  const inset = mix(fg, raised, dark ? 0.052 : 0.036);
   const kit: Kit = {
     dark,
     c: {
       bg, raised, overlay: colors.surface2 ?? raised,
-      well: mix(fg, bg, dark ? 0.035 : 0.025),
+      well, inset,
       fg, muted, faint: mix(muted, raised, 0.62),
       line: colors.border ?? mix(fg, raised, 0.14),
       lineSoft: mix(colors.border ?? fg, raised, colors.border ? 0.6 : 0.08),
@@ -219,15 +228,99 @@ export type PressState = PressableStateCallbackType & { hovered?: boolean };
 
 export function Card({ theme, children, style, tone, variant = "raised", padding = space.lg, testID }: {
   theme: PluginTheme; children?: ReactNode; style?: StyleProp<ViewStyle>; tone?: Tone;
-  variant?: "raised" | "well" | "outline"; padding?: number; testID?: string;
+  variant?: "raised" | "well" | "inset" | "outline"; padding?: number; testID?: string;
 }) {
   const k = kit(theme);
   const toned = tone ? k.tone(tone) : null;
+  const borderless = !toned && (variant === "well" || variant === "inset");
   return <View testID={testID} style={[{
-    borderRadius: radius.lg, padding, gap: space.md, borderWidth: 1,
-    borderColor: toned ? toned.line : variant === "well" ? "transparent" : k.c.lineSoft,
-    backgroundColor: toned ? toned.soft : variant === "well" ? k.c.well : variant === "outline" ? "transparent" : k.c.raised,
+    borderRadius: radius.lg, padding, gap: space.md, borderWidth: borderless ? 0 : 1,
+    borderColor: toned ? toned.line : borderless ? "transparent" : k.c.lineSoft,
+    backgroundColor: toned ? toned.soft : variant === "inset" ? k.c.inset : variant === "well" ? k.c.well : variant === "outline" ? "transparent" : k.c.raised,
   }, style]}>{children}</View>;
+}
+
+/**
+ * Shared frame for Paseo 0.21+ popovers and mobile bottom sheets.
+ * Supplies generous outer inset, safe width bounds inside Paseo's 280–420px canvas,
+ * sheet-aware ScrollView wrapping, and transparent root background so host chrome stays intact.
+ */
+export function PopoverShell({
+  theme, compact = false, width = POPOVER.width, minWidth = POPOVER.minWidth, maxWidth = POPOVER.maxWidth,
+  padding, gap = POPOVER.gap, header, footer, scrollable = true, style, contentStyle, testID, children,
+}: {
+  theme: PluginTheme; compact?: boolean; width?: number; minWidth?: number; maxWidth?: number;
+  padding?: number; gap?: number; header?: ReactNode; footer?: ReactNode; scrollable?: boolean;
+  style?: StyleProp<ViewStyle>; contentStyle?: StyleProp<ViewStyle>; testID?: string; children?: ReactNode;
+}) {
+  const k = kit(theme);
+  const pad = padding ?? (compact ? POPOVER.compactPad : POPOVER.pad);
+  const Scroll = HostScrollView ?? NativeScrollView;
+  const boxStyle: ViewStyle = {
+    width: compact ? "100%" : width,
+    minWidth: compact ? 260 : minWidth,
+    maxWidth: compact ? "100%" : maxWidth,
+    flexShrink: 1,
+    minHeight: 0,
+  };
+  if (!header && !footer) {
+    if (!scrollable || !Scroll) {
+      return <View testID={testID} style={[boxStyle, { padding: pad, gap }, style, contentStyle]}>{children}</View>;
+    }
+    return <Scroll testID={testID} keyboardShouldPersistTaps="handled"
+      style={[boxStyle, { flexGrow: 0 }, style]}
+      contentContainerStyle={[{ padding: pad, gap }, contentStyle]}>
+      {children}
+    </Scroll>;
+  }
+  return <View testID={testID} style={[boxStyle, style]}>
+    {header ? <View style={{ paddingHorizontal: pad, paddingTop: pad, paddingBottom: space.md }}>{header}</View> : null}
+    {scrollable && Scroll ? (
+      <Scroll keyboardShouldPersistTaps="handled" style={{ flexGrow: 0, flexShrink: 1, minHeight: 0 }}
+        contentContainerStyle={[{
+          paddingHorizontal: pad,
+          paddingTop: header ? space.xxs : pad,
+          paddingBottom: footer ? space.md : pad,
+          gap,
+        }, contentStyle]}>
+        {children}
+      </Scroll>
+    ) : (
+      <View style={[{
+        paddingHorizontal: pad,
+        paddingTop: header ? space.xxs : pad,
+        paddingBottom: footer ? space.md : pad,
+        gap,
+      }, contentStyle]}>
+        {children}
+      </View>
+    )}
+    {footer ? <View style={{ paddingHorizontal: pad, paddingTop: space.sm, paddingBottom: pad, borderTopWidth: 1, borderTopColor: k.c.lineSoft }}>{footer}</View> : null}
+  </View>;
+}
+
+/** Subtle rectangular host provenance tag for multi-host aggregated rows and headers. */
+export function HostBadge({ theme, label, status = "ready", icon = "Server", size = "xs", testID, accessibilityLabel }: {
+  theme: PluginTheme; label: string; status?: "ready" | "offline" | "unready";
+  icon?: string | null; size?: "xs" | "sm"; testID?: string; accessibilityLabel?: string;
+}) {
+  const k = kit(theme);
+  const warn = status === "unready";
+  const muted = status === "offline";
+  const t = k.tone(warn ? "warning" : "neutral");
+  const fg = warn ? t.fg : muted ? k.c.faint : k.c.muted;
+  const h = size === "xs" ? 18 : 21;
+  return <View testID={testID} accessibilityLabel={accessibilityLabel ?? label} style={{
+    flexDirection: "row", alignItems: "center", flexShrink: 1, gap: 4, minHeight: h,
+    paddingHorizontal: size === "xs" ? 6 : 8, borderRadius: radius.sm,
+    borderWidth: warn ? 1 : 0, borderColor: warn ? t.line : "transparent",
+    backgroundColor: warn ? t.soft : k.c.inset,
+  }}>
+    {icon ? <Icon name={icon} size={size === "xs" ? 10 : 11} color={fg} /> : null}
+    <Text numberOfLines={1} style={[font.caption, { fontSize: size === "xs" ? 10.5 : 11, lineHeight: size === "xs" ? 14 : 15, fontWeight: "600", color: fg, flexShrink: 1 }]}>
+      {label}
+    </Text>
+  </View>;
 }
 
 export function Eyebrow({ theme, children, style }: { theme: PluginTheme; children: ReactNode; style?: StyleProp<TextStyle> }) {
@@ -336,7 +429,7 @@ export function IconButton({ theme, icon, label, onPress, disabled, busy, tone, 
       width: size, height: size, borderRadius: radius.md, alignItems: "center", justifyContent: "center",
       opacity: disabled ? 0.4 : 1, borderWidth: 1,
       borderColor: variant === "outline" ? k.c.lineSoft : "transparent",
-      backgroundColor: pressed ? k.c.press : hovered ? k.c.hover : selected ? k.tone("accent").soft : variant === "soft" ? k.c.well : "transparent",
+      backgroundColor: pressed ? k.c.press : hovered ? k.c.hover : selected ? k.tone("accent").soft : variant === "soft" ? k.c.inset : "transparent",
     }, motion()]}>
     {busy ? <ActivityIndicator size="small" color={k.c.muted} /> : <Icon name={icon} size={Math.round(size * 0.5)} color={color} />}
   </Pressable>;
@@ -396,7 +489,7 @@ export function EmptyState({ theme, icon = "Inbox", title, body, action, compact
   const k = kit(theme);
   return <View style={{ alignItems: "center", justifyContent: "center", gap: space.sm, paddingVertical: compact ? space.xl : space.x4, paddingHorizontal: space.xl }}>
     <View style={{ width: compact ? 32 : 40, height: compact ? 32 : 40, borderRadius: radius.lg, alignItems: "center", justifyContent: "center",
-      backgroundColor: k.c.well, borderWidth: 1, borderColor: k.c.lineSoft }}>
+      backgroundColor: k.c.inset, borderWidth: 1, borderColor: k.c.lineSoft }}>
       <Icon name={icon} size={compact ? 16 : 18} color={k.c.muted} />
     </View>
     <Text style={[font.label, { color: k.c.fg, textAlign: "center" }]}>{title}</Text>
@@ -456,7 +549,7 @@ export function IconTile({ theme, icon, tone = "neutral", size = 32 }: { theme: 
   const k = kit(theme);
   const t = k.tone(tone);
   return <View style={{ width: size, height: size, borderRadius: Math.round(size * 0.3), alignItems: "center", justifyContent: "center",
-    backgroundColor: tone === "neutral" ? k.c.well : t.soft, borderWidth: 1, borderColor: tone === "neutral" ? k.c.lineSoft : t.line }}>
+    backgroundColor: tone === "neutral" ? k.c.inset : t.soft, borderWidth: 1, borderColor: tone === "neutral" ? k.c.lineSoft : t.line }}>
     <Icon name={icon} size={Math.round(size * 0.5)} color={tone === "neutral" ? k.c.muted : t.fg} />
   </View>;
 }

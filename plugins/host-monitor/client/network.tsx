@@ -10,10 +10,11 @@ import { font, kit, tabular } from "./ui-kit";
 
 // Mirrored receive/send history as in btop's network panel, with one scale for both directions.
 // https://github.com/aristocratos/btop/blob/dff655f59e11bd0a571df43ca9128a96466c35bf/src/btop_draw.cpp#L1509-L1536
-export function NetworkSection({ theme, current, history }: {
+export function NetworkSection({ theme, current, history, variant = "raised" }: {
   theme: PluginTheme;
   current: HostSample;
   history: readonly HostSample[];
+  variant?: "raised" | "inset";
 }) {
   const { t } = useLabels();
   const chart = trafficHistory(history);
@@ -24,11 +25,11 @@ export function NetworkSection({ theme, current, history }: {
   ] as const;
 
   return (
-    <MonitorCard theme={theme} icon="ArrowDownUp" title={t("network")}>
-      <View style={{ gap: 3 }}>
+    <MonitorCard theme={theme} icon="ArrowDownUp" title={t("network")} variant={variant}>
+      <View style={{ gap: 8 }}>
         {lanes.map(({ key, label, icon, value, color }) => (
           <View key={key} style={{ flexDirection: "row", alignItems: "center", columnGap: 12 }}>
-            <View style={{ flexGrow: 0, flexShrink: 1, flexBasis: 108, minWidth: 0 }}>
+            <View style={{ flexGrow: 0, flexShrink: 1, flexBasis: 108, minWidth: 0, gap: 1 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
                 <Icon name={icon} size={12} color={color} />
                 <Text style={[font.caption, { color: k.c.muted }]}>{label}</Text>
@@ -38,14 +39,15 @@ export function NetworkSection({ theme, current, history }: {
               </Text>
             </View>
             {chart && <View testID={`host-network-${key}-history`} aria-hidden style={{
-              flex: 1, height: 26, alignSelf: key === "rx" ? "flex-end" : "flex-start", flexDirection: "row",
-              alignItems: key === "rx" ? "flex-end" : "flex-start", gap: 1, borderColor: k.c.lineSoft,
-              borderBottomWidth: key === "rx" ? 1 : 0, borderTopWidth: key === "tx" ? 1 : 0,
+              flex: 1, height: 28, flexDirection: "row",
+              alignItems: key === "rx" ? "flex-end" : "flex-start", gap: 1.5,
+              borderRadius: 6, paddingHorizontal: 4, paddingVertical: 3,
+              backgroundColor: variant === "inset" ? k.c.well : k.c.inset,
             }}>
               {chart.columns.map((bucket, i) => (
                 <View key={i} style={{
-                  flex: 1, height: chart.peak > 0 ? bucket[key] / chart.peak * 24 : 0, backgroundColor: color, opacity: 0.85,
-                  borderRadius: 1,
+                  flex: 1, height: chart.peak > 0 ? Math.max(bucket[key] > 0 ? 1.5 : 0, bucket[key] / chart.peak * 22) : 0,
+                  backgroundColor: color, opacity: 0.85, borderRadius: 1,
                 }} />
               ))}
             </View>}

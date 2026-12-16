@@ -95,10 +95,10 @@ function WorkspaceRow({ target, theme, layout, active, open }: {
   const changes = layout.showChanges && w.diffStat && (w.diffStat.additions || w.diffStat.deletions) ? w.diffStat : null;
   return <Pressable accessibilityRole="button" accessibilityState={{ selected: active }} onPress={() => open(target)}
     testID={"sessions-workspace-" + target.hostId + ":" + target.id}
-    style={({ hovered, pressed }: PressState) => [{ marginBottom: layout.rowGap, paddingVertical: 6, paddingLeft: 8, paddingRight: 9, borderRadius: radius.md,
+    style={({ hovered, pressed }: PressState) => [{ marginBottom: layout.rowGap, paddingVertical: 7, paddingLeft: 10, paddingRight: 10, borderRadius: radius.md,
       backgroundColor: active ? k.c.overlay : pressed ? k.c.press : hovered ? k.c.hover : "transparent" }, motion()]}>
-    {active && <View pointerEvents="none" style={{ position: "absolute", left: 0, top: 8, bottom: 8, width: 2,
-      borderRadius: 1, backgroundColor: k.c.accent }} />}
+    {active && <View pointerEvents="none" style={{ position: "absolute", left: 2, top: 7, bottom: 7, width: 2.5,
+      borderRadius: 1.5, backgroundColor: k.c.accent }} />}
     <RowContent theme={theme} layout={layout} indicator={w.indicator} title={w.title || w.name}
       time={formatRowTime(w.lastPromptAt ?? w.createdAt)} details={details} changes={changes} activity={activity} />
   </Pressable>;
@@ -127,7 +127,7 @@ function ProjectHeader({ theme, item, closed, layout, onToggle }: {
 }) {
   const k = kit(theme);
   return <Pressable accessibilityRole="button" accessibilityState={{ expanded: !closed }} onPress={onToggle}
-    style={({ hovered }: PressState) => [{ marginTop: layout.groupGap, marginBottom: 2, minHeight: 26, paddingVertical: 4, paddingHorizontal: 6,
+    style={({ hovered }: PressState) => [{ marginTop: layout.groupGap, marginBottom: 3, minHeight: 28, paddingVertical: 5, paddingHorizontal: 8,
       flexDirection: "row", gap: 6, alignItems: "center", borderRadius: radius.sm, backgroundColor: hovered ? k.c.hover : "transparent" }, motion()]}>
     <Icon name={closed ? "ChevronRight" : "ChevronDown"} size={12} color={k.c.faint} />
     {item.sample ? <ProjectHeaderIcon sample={item.sample} title={item.title} /> : null}
@@ -167,7 +167,7 @@ export function Sidebar({ theme, active, navigation, settings }: PluginSidebarVi
   const total = groups.reduce((sum, group) => sum + group.items.length, 0);
   const toggle = (key: string) => setClosed(previous => { const next = new Set(previous); if (next.has(key)) next.delete(key); else next.add(key); return next; });
   return <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 8 }}>
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 6, minHeight: 34 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 8, paddingRight: 2, paddingTop: 2, minHeight: 36 }}>
       <Text numberOfLines={1} style={{ color: k.c.muted, fontSize: 12, fontWeight: "600", letterSpacing: 0.2 }}>{t("title")}</Text>
       {total > 0 ? <Text style={[tabular, { color: k.c.faint, fontSize: 11 }]}>{total}</Text> : null}
       <View style={{ flex: 1 }} />

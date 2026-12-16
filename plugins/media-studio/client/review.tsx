@@ -185,8 +185,8 @@ export function ReviewBox({
         backgroundColor: focused ? kit(theme).c.raised : kit(theme).c.well,
         paddingHorizontal: 12,
         paddingTop: 10,
-        paddingBottom: 6,
-        gap: 6,
+        paddingBottom: 8,
+        gap: 8,
       }, motion()]}
     >
       <TextInput
@@ -209,7 +209,7 @@ export function ReviewBox({
 
         style={[{ minHeight: compact ? 22 : 40, maxHeight: 160, color: colors.foreground, fontSize: 13, paddingVertical: 2 }, NO_OUTLINE]}
       />
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexWrap: "wrap", paddingTop: 6, borderTopWidth: 1, borderTopColor: kit(theme).c.lineSoft }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap", paddingTop: 8, borderTopWidth: 1, borderTopColor: kit(theme).c.lineSoft }}>
         {where ? <Chip theme={theme} icon={ranged ? "SquareSplitHorizontal" : "Clock"} label={where} mono /> : null}
         {target.info.hasVideo ? (
           <Chip

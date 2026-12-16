@@ -1,6 +1,6 @@
 import { diagnosticsRpc } from "../shared/performance";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useAgent, useRpc, useSettings } from "@getpaseo/plugin/client";
+import { useAgent, useSettings } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
@@ -9,6 +9,7 @@ import { CCUSAGE_SETTINGS } from "../shared/settings";
 import { sessionSpeedRpc, type SessionSpeedSample } from "../shared/speed";
 import { useFocusedAgentComposer, type ReadAgentComposer } from "./composer-focus";
 import { chartColors } from "./data";
+import { usePeerRpc, type CurrentHost } from "./fleet-data";
 import { formatDuration, LiveTurnDetails, observedMeasurement, observedPause, outputRate, type ObservedTurn } from "./live-speed-display";
 import { groupTurnSpeeds, recentSpeedReference } from "./speed-format";
 import { PerformancePanel } from "./performance";
@@ -61,11 +62,13 @@ function measurementTime(sample: SessionSpeedSample, clock: Intl.DateTimeFormat)
 type SpeedPanelProps = {
   theme: PluginTheme;
   hostId: string;
+  currentHost?: CurrentHost;
   target: SpeedTarget;
   clock?: Intl.DateTimeFormat;
   readAgentComposer?: ReadAgentComposer;
   runtime?: TurnSpeedRuntime;
   dense?: boolean;
+  surface?: "raised" | "inset";
   usageSummary?: ReactNode;
   tokenBreakdown?: ReactNode;
   children?: ReactNode;
@@ -88,7 +91,7 @@ function AgentSpeed({ agentId, readAgentComposer, runtime, ...props }: SpeedPane
   return <SessionSpeedContent {...props} observed={observed} provider={provider} agentRunning={status === null ? undefined : status === "running"} />;
 }
 
-function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agentRunning, observed, provider, dense = false, usageSummary, tokenBreakdown, children }: SpeedPanelProps & {
+function SessionSpeedContent({ theme, hostId, currentHost, target, clock, windowSeconds, agentRunning, observed, provider, dense = false, surface = "raised", usageSummary, tokenBreakdown, children }: SpeedPanelProps & {
   windowSeconds: number;
   agentRunning?: boolean;
   observed?: ObservedTurn | null;
@@ -96,8 +99,9 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
 }) {
   const copy = useSpeedMessages();
   const { t, locale } = copy;
-  const read = useRpc(sessionSpeedRpc);
-  const readDiagnostics = useRpc(diagnosticsRpc);
+  const peerOrigin = currentHost ?? { id: hostId, label: hostId };
+  const read = usePeerRpc(peerOrigin, hostId, sessionSpeedRpc);
+  const readDiagnostics = usePeerRpc(peerOrigin, hostId, diagnosticsRpc);
   const current = "agentId" in target;
   const [expanded, setExpanded] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -170,8 +174,8 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
   </>;
 
   return (
-    <View testID="usage-session-speed" style={{ gap: dense ? 4 : 10 }}>
-      <PerformancePanel theme={theme} hostId={hostId} target={target} active={active} observed={observed} dense={dense}
+    <View testID="usage-session-speed" style={{ gap: dense ? 6 : 10 }}>
+      <PerformancePanel theme={theme} hostId={hostId} currentHost={peerOrigin} target={target} active={active} observed={observed} dense={dense} surface={surface}
         saved={main} basic={diagnostics.data} provider={"provider" in target ? target.provider : provider}
         speed={main ? labelRate(main, copy) : undefined} speedNote={speedNote}>
         {dense && <>{usageSummary}{turnDetails}{tokenBreakdown}</>}
@@ -180,7 +184,7 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
         {reference ? <Text style={muted}>
           {t("speedReference", { value: `${outputRate(reference.rate, false, copy)} · ${t(basisLabels[reference.basis])}` })}
         </Text> : null}
-        {observed?.trend.length ? <OutputTrend points={observed.trend} theme={theme} dense={dense} /> : null}
+        {observed?.trend.length ? <OutputTrend points={observed.trend} theme={theme} dense={dense} surface={surface} /> : null}
         {query.isError ? (
           <Notice theme={theme} tone="warning" body={(main || active) ? t(active || useObserved ? "historyError" : "error") : null}
             action={<Button theme={theme} size="sm" variant="ghost" icon="RefreshCw" label={t("retry")} onPress={() => void query.refetch()} />} />
@@ -190,8 +194,9 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
           <>
             <SpeedExpander dense={dense} label={t("recentTurns")} expanded={expanded} onChange={setExpanded} theme={theme} testID="usage-session-speed-history" />
             {expanded ? history.map((turn) => (
-              <View key={turn[0]!.turnId} style={{ padding: 10, gap: 5, borderRadius: 10, backgroundColor: kit(theme).c.well,
-                borderWidth: 1, borderColor: kit(theme).c.lineSoft }}>
+              <View key={turn[0]!.turnId} style={{ padding: 10, gap: 5, borderRadius: 10,
+                backgroundColor: surface === "inset" ? kit(theme).c.inset : kit(theme).c.well,
+                borderWidth: surface === "inset" ? 0 : 1, borderColor: surface === "inset" ? "transparent" : kit(theme).c.lineSoft }}>
                 <SpeedNote sample={turn[0]!} copy={copy} clock={clockFormat} style={muted} />
                 {turn.map((sample) => <SpeedRow key={`${sample.basis}:${sample.source}`} sample={sample} copy={copy} theme={theme}
                   chartMaximum={chartSeries.includes(sample) ? chartMaximum : 0} />)}
@@ -206,10 +211,11 @@ function SessionSpeedContent({ theme, hostId, target, clock, windowSeconds, agen
   );
 }
 
-const OutputTrend = memo(function OutputTrend({ points, theme, dense }: {
+const OutputTrend = memo(function OutputTrend({ points, theme, dense, surface = "raised" }: {
   dense: boolean;
   points: readonly (number | null)[];
   theme: PluginTheme;
+  surface?: "raised" | "inset";
 }) {
   const copy = useSpeedMessages();
   const peak = Math.max(...points.map((point) => point ?? 0));
@@ -224,8 +230,9 @@ const OutputTrend = memo(function OutputTrend({ points, theme, dense }: {
       <Text style={[font.micro, { color: k.c.muted }]}>{label}</Text>
       <Text style={[font.caption, tabular, { color: k.c.muted }]}>{scale}</Text>
     </View>
-    <View importantForAccessibility="no-hide-descendants" style={{ flexDirection: "row", alignItems: "flex-end", gap: 1, height: dense ? 20 : 34,
-      backgroundColor: k.c.well, borderRadius: 6, overflow: "hidden", borderWidth: 1, borderColor: k.c.lineSoft, paddingHorizontal: 2, paddingTop: 2 }}>
+    <View importantForAccessibility="no-hide-descendants" style={{ flexDirection: "row", alignItems: "flex-end", gap: 1, height: dense ? 22 : 34,
+      backgroundColor: surface === "inset" ? k.c.inset : k.c.well, borderRadius: 6, overflow: "hidden",
+      borderWidth: surface === "inset" ? 0 : 1, borderColor: surface === "inset" ? "transparent" : k.c.lineSoft, paddingHorizontal: 3, paddingTop: 2 }}>
       {Array.from({ length: TREND_SECONDS }, (_, index) => {
         const point = points[index - start];
         return <View key={index} style={{ flex: 1, minWidth: 0, minHeight: point ? 1 : 0,

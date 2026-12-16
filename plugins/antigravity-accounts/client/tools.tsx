@@ -33,6 +33,7 @@ import {
   mono,
   motion,
   Notice,
+  PopoverShell,
   radius,
   Skeleton,
   space,
@@ -598,7 +599,7 @@ export function TaskPopover(props: PluginButtonContentProps & { report(done: num
   return <TaskSnapshot {...props} />;
 }
 
-function TaskSnapshot({ theme, agentId, host, report }: PluginHostProps & { agentId: string; report(done: number, total: number): void }) {
+function TaskSnapshot({ theme, layout, agentId, host, report }: PluginHostProps & { agentId: string; report(done: number, total: number): void }) {
   const { t } = useTranslation(messages);
   const read = useRpc(tasks);
   const result = useQuery({
@@ -611,11 +612,23 @@ function TaskSnapshot({ theme, agentId, host, report }: PluginHostProps & { agen
   useEffect(() => {
     if (entries) report(entries.filter(({ status }) => status === "done").length, entries.length);
   }, [entries, report]);
-  if (result.data?.steps.length) return <View style={{ padding: 12, minWidth: 260 }}><StepList entries={result.data.steps} theme={theme} /></View>;
-  if (result.error) return <View style={{ padding: 10 }}><Notice theme={theme} tone="danger" body={result.error.message} /></View>;
-  return result.isPending
-    ? <View style={{ padding: 12, gap: 8, minWidth: 240 }}><Skeleton theme={theme} height={4} round /><Skeleton theme={theme} width="80%" /><Skeleton theme={theme} width="60%" /></View>
-    : <EmptyState theme={theme} compact icon="ListChecks" title={t("noTasks")} />;
+  return (
+    <PopoverShell theme={theme} compact={layout.compact} width={328} minWidth={280} gap={10}>
+      {result.data?.steps.length ? (
+        <StepList entries={result.data.steps} theme={theme} />
+      ) : result.error ? (
+        <Notice theme={theme} tone="danger" body={result.error.message} />
+      ) : result.isPending ? (
+        <View style={{ gap: 8 }}>
+          <Skeleton theme={theme} height={4} round />
+          <Skeleton theme={theme} width="80%" />
+          <Skeleton theme={theme} width="60%" />
+        </View>
+      ) : (
+        <EmptyState theme={theme} compact icon="ListChecks" title={t("noTasks")} />
+      )}
+    </PopoverShell>
+  );
 }
 
 export function contributeTools(client: PluginClientContext) {

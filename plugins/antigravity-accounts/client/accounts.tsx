@@ -14,7 +14,7 @@ import { quotaChoiceLabel } from "./quota-windows";
 import { supportsVariant } from "../shared/models";
 import { messages } from "./messages";
 import { AccountHeader, Quotas, RefreshButton, quotaColor, queryKey, selectable, useAccounts, useQuotaPanel, type Entry, type Theme } from "./quotas";
-import { Button, Card, EmptyState, FOOTER, FooterItem, font, IconButton, IconTile, kit, Meter, mix, mono, motion, Notice, PanelHeader, Skeleton, tabular,
+import { Button, Card, EmptyState, FOOTER, FooterItem, font, IconButton, IconTile, kit, Meter, mix, mono, motion, Notice, PanelHeader, PopoverShell, Skeleton, tabular,
   type PressState, type Tone } from "./ui-kit";
 const loginMessages = {
   "invalid-code": "loginInvalidCode",
@@ -546,7 +546,7 @@ export function DraftAccount({ host }: PluginHostProps) {
     onValueChange={({ value }) => composer.setMetadata({ [ACCOUNT]: value })} />;
 }
 
-export function SwitchOptions({ host, theme, agentId }: PluginHostProps & { agentId: string }) {
+export function SwitchOptions({ host, theme, agentId, inPopover = false }: PluginHostProps & { agentId: string; inPopover?: boolean }) {
   const { t, locale } = useTranslation(messages);
   const toast = useToast();
   const read = useRpc(sessionAccount);
@@ -566,13 +566,13 @@ export function SwitchOptions({ host, theme, agentId }: PluginHostProps & { agen
   const selected = lookup(choice);
   const compatible = !current.data?.model || !selected?.models || supportsVariant(selected.models, current.data.model);
   const k = kit(theme);
-  return <View style={{ gap: 12, padding: 12, minWidth: 280 }}>
+  return <View style={{ gap: 12, padding: inPopover ? 0 : 14, minWidth: inPopover ? 0 : 280 }}>
     <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
-      <View style={{ flex: 1, minWidth: 120, padding: 10, borderRadius: 10, backgroundColor: k.tone("accent").soft, borderWidth: 1, borderColor: k.tone("accent").line, gap: 2 }}>
+      <View style={{ flex: 1, minWidth: 120, padding: 11, borderRadius: 10, backgroundColor: k.tone("accent").soft, borderWidth: 1, borderColor: k.tone("accent").line, gap: 2 }}>
         <Text style={[font.micro, { color: k.tone("accent").fg }]}>{t("active")}</Text>
         <Text numberOfLines={1} style={[font.label, { color: k.c.fg }]}>{active?.label ?? "…"}</Text>
       </View>
-      {next && <View style={{ flex: 1, minWidth: 120, padding: 10, borderRadius: 10, backgroundColor: k.c.well, borderWidth: 1, borderColor: k.c.lineSoft, gap: 2 }}>
+      {next && <View style={{ flex: 1, minWidth: 120, padding: 11, borderRadius: 10, backgroundColor: k.c.inset, gap: 2 }}>
         <Text style={[font.micro, { color: k.c.muted }]}>{t("next")}</Text>
         <Text numberOfLines={1} style={[font.label, { color: k.c.fg }]}>{next.label}</Text>
       </View>}
@@ -584,7 +584,7 @@ export function SwitchOptions({ host, theme, agentId }: PluginHostProps & { agen
       })) ?? []} onValueChange={setTarget} />
     </SettingsCard>
     {!compatible && <Notice theme={theme} tone="warning" body={t("incompatibleModel")} />}
-    <Quotas theme={theme} entry={selected} model={current.data?.model} />
+    <Quotas theme={theme} entry={selected} model={current.data?.model} surface={inPopover ? "inset" : "raised"} />
     <View style={actionRow}>
       <Action text={t("now")} theme={theme} primary icon="ArrowRightLeft" disabled={update.isPending || choice === active?.id || !compatible || current.data?.busy}
         onPress={() => update.mutate({ next: choice, when: "now" })} />
@@ -596,26 +596,37 @@ export function SwitchOptions({ host, theme, agentId }: PluginHostProps & { agen
 }
 
 export function AccountPopover(props: PluginButtonContentProps) {
-  return props.context === "agent" ? <SwitchOptions key={props.agentId ?? "global"} {...props} /> : null;
+  if (props.context !== "agent") return null;
+  return (
+    <PopoverShell theme={props.theme} compact={props.layout.compact} width={364} gap={12}>
+      <SwitchOptions key={props.agentId ?? "global"} {...props} inPopover />
+    </PopoverShell>
+  );
 }
 
-function QuotaPopover({ theme, host, close, openScreen }: PluginPopoverProps) {
+function QuotaPopover({ theme, host, layout, close, openScreen }: PluginPopoverProps) {
   const { t } = useTranslation(messages);
   const state = useAccounts(host.id).data;
   const write = useRpc(edit);
   const query = useQueryClient();
   const toast = useToast();
   const panel = useQuotaPanel(host.id, state?.entries);
-  return <ScrollView contentContainerStyle={{ padding: 12, gap: 12, minWidth: 320 }}>
+  const k = kit(theme);
+  return <PopoverShell theme={theme} compact={layout.compact} width={372} gap={12}>
     <PanelHeader theme={theme} icon="Gauge" title={t("quotaTitle")}
       trailing={<RefreshButton theme={theme} iconOnly busy={panel.checking} onPress={() => panel.refresh()} />} />
     {panel.error && <Notice theme={theme} tone="warning" body={panel.error.message} />}
-    {!state && <Card theme={theme}><Skeleton theme={theme} width="50%" height={14} /><Skeleton theme={theme} height={48} /></Card>}
-    {state?.entries.map((account) => <Card key={account.id} theme={theme} padding={12} style={{ gap: 12,
-      borderColor: state.defaultId === account.id ? mix(kit(theme).c.accent, kit(theme).c.raised, 0.55) : kit(theme).c.lineSoft }}>
-      <AccountHeader entry={account} theme={theme} current={state.defaultId === account.id} />
-      <Quotas entry={account} theme={theme} checking={panel.checkingAccount(account.id)} />
-    </Card>)}
+    {!state && <Card theme={theme} variant="inset" padding={14}><Skeleton theme={theme} width="50%" height={14} /><Skeleton theme={theme} height={48} /></Card>}
+    {state?.entries.map((account) => {
+      const isDefault = state.defaultId === account.id;
+      return <Card key={account.id} theme={theme} variant="inset" padding={14} style={{
+        gap: 12,
+        ...(isDefault ? { borderWidth: 1, borderColor: mix(k.c.accent, k.c.raised, 0.5) } : null),
+      }}>
+        <AccountHeader entry={account} theme={theme} current={isDefault} surface="inset" />
+        <Quotas entry={account} theme={theme} checking={panel.checkingAccount(account.id)} surface="inset" />
+      </Card>;
+    })}
     {state && <SettingsCard>
       <SettingsSelect label={t("default")} value={state.defaultId} options={[
         { value: "auto", label: t("auto") }, ...state.entries.filter(selectable).map(({ id, label }) => ({ label, value: id })),
@@ -626,7 +637,7 @@ function QuotaPopover({ theme, host, close, openScreen }: PluginPopoverProps) {
         openScreen({ screenId: "accounts" });
       }} />
     </SettingsCard>}
-  </ScrollView>;
+  </PopoverShell>;
 }
 
 /** Least remaining known window for the account the footer represents. */

@@ -90,13 +90,14 @@ function readingColor(theme: PluginTheme, percent: number | null) {
   return severity === "normal" ? theme.colors.foreground : severityColor(theme, severity);
 }
 
-function GpuTable({ theme, gpus, showNames }: { theme: PluginTheme; gpus: readonly GpuUsage[]; showNames: boolean }) {
+function GpuTable({ theme, gpus, showNames, inset = false }: { theme: PluginTheme; gpus: readonly GpuUsage[]; showNames: boolean; inset?: boolean }) {
   const { t } = useLabels();
   const hasLoad = gpus.some((gpu) => gpu.utilizationPercent !== null);
   const hasMemory = gpus.some((gpu) => gpu.vramUsedBytes !== null || gpu.vramTotalBytes !== null);
   const hasTemp = gpus.some((gpu) => gpu.temperatureCelsius !== null);
   return (
-    <View style={{ borderRadius: 8, borderWidth: 1, borderColor: kit(theme).c.lineSoft, overflow: "hidden" }}>
+    <View style={{ borderRadius: 8, borderWidth: inset ? 0 : 1, borderColor: inset ? "transparent" : kit(theme).c.lineSoft,
+      backgroundColor: inset ? kit(theme).c.well : "transparent", overflow: "hidden" }}>
       <GpuTableRow theme={theme} header device="GPU" load={hasLoad ? t("load") : undefined}
         memory={hasMemory ? t("vramGib") : undefined} temperature={hasTemp ? t("temperature") : undefined} />
       {gpus.map((gpu, index) => {
@@ -116,7 +117,7 @@ function GpuTable({ theme, gpus, showNames }: { theme: PluginTheme; gpus: readon
   );
 }
 
-export function GpuSection({ theme, gpus }: { theme: PluginTheme; gpus?: readonly GpuUsage[] }) {
+export function GpuSection({ theme, gpus, variant = "raised" }: { theme: PluginTheme; gpus?: readonly GpuUsage[]; variant?: "raised" | "inset" }) {
   const { t } = useLabels();
   const summary = gpuSummary(gpus);
   if (!gpus?.length || !summary) return null;
@@ -131,7 +132,7 @@ export function GpuSection({ theme, gpus }: { theme: PluginTheme; gpus?: readonl
   }
   if (summary.unknown) detail.push(t("unknown", { value: String(summary.unknown) }));
   return (
-    <MonitorCard theme={theme} icon="CircuitBoard" title={title}>
+    <MonitorCard theme={theme} icon="CircuitBoard" title={title} variant={variant}>
       {sharedName ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{sharedName}</Text> : null}
       {multiple ? <View style={{ gap: 5 }} testID="gpu-group-activity">
         <View style={{ flexDirection: "row", gap: 2 }} accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
@@ -148,7 +149,7 @@ export function GpuSection({ theme, gpus }: { theme: PluginTheme; gpus?: readonl
       </View> : null}
       {!multiple
         ? <SingleGpu theme={theme} gpu={first} />
-        : <GpuTable theme={theme} gpus={gpus} showNames={!sharedName} />}
+        : <GpuTable theme={theme} gpus={gpus} showNames={!sharedName} inset={variant === "inset"} />}
     </MonitorCard>
   );
 }

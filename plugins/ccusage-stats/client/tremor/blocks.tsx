@@ -44,9 +44,10 @@ export function StatusBadge({ theme, tone, label, icon, dot = false }: {
   </View>;
 }
 
-export function KpiCard({ theme, label, value, note, icon, tone = "blue", badge, footer, testID, valueID, dense = false, selected, onPress }: {
+export function KpiCard({ theme, label, value, note, icon, tone = "blue", badge, footer, testID, valueID, dense = false, surface = "raised", selected, onPress }: {
   theme: PluginTheme; label: string; value: string; note?: string; icon?: IconName; tone?: Tone;
-  badge?: ReactNode; footer?: string; testID?: string; valueID?: string; dense?: boolean; selected?: boolean; onPress?(): void;
+  badge?: ReactNode; footer?: string; testID?: string; valueID?: string; dense?: boolean;
+  surface?: "raised" | "inset"; selected?: boolean; onPress?(): void;
 }) {
   const k = kit(theme);
   const [ink, bg] = toneColors(theme, tone);
@@ -70,14 +71,18 @@ export function KpiCard({ theme, label, value, note, icon, tone = "blue", badge,
       <Text style={[font.caption, tabular, { color: k.c.muted }]}>{footer}</Text>
     </View>}
   </>;
+  const baseSurface: ViewStyle = surface === "inset"
+    ? { backgroundColor: k.c.inset, borderRadius: 11, borderWidth: 0 }
+    : cardSurface(theme);
   const frame: ViewStyle = {
-    flexBasis: "45%", flexGrow: 1, minWidth: 128, paddingHorizontal: dense ? 9 : 14, paddingVertical: dense ? 4 : 14, gap: dense ? 2 : 10,
+    flexBasis: "45%", flexGrow: 1, minWidth: 128, paddingHorizontal: dense ? 10 : 14, paddingVertical: dense ? 7 : 14, gap: dense ? 3 : 10,
   };
-  if (!onPress) return <View testID={testID} style={[cardSurface(theme), frame]}>{body}</View>;
+  if (!onPress) return <View testID={testID} style={[baseSurface, frame]}>{body}</View>;
   return <Pressable testID={testID} accessibilityRole="tab" accessibilityState={{ selected: !!selected }} aria-selected={!!selected} onPress={onPress}
-    style={({ hovered, pressed }: PressState) => [cardSurface(theme), frame, {
-      borderColor: selected ? mix(k.c.accent, k.c.raised, 0.7) : k.c.lineSoft,
-      backgroundColor: pressed ? k.c.press : selected ? k.tone("accent").soft : hovered ? mix(k.c.fg, k.c.raised, 0.03) : k.c.raised,
+    style={({ hovered, pressed }: PressState) => [baseSurface, frame, {
+      borderWidth: 1,
+      borderColor: selected ? mix(k.c.accent, k.c.raised, 0.7) : surface === "inset" ? "transparent" : k.c.lineSoft,
+      backgroundColor: pressed ? k.c.press : selected ? k.tone("accent").soft : hovered ? mix(k.c.fg, k.c.raised, 0.03) : baseSurface.backgroundColor,
     }, motion()]}>
     {selected ? <View pointerEvents="none" style={{ position: "absolute", left: 14, right: 14, top: -1, height: 2, borderRadius: 1, backgroundColor: k.c.accent }} /> : null}
     {body}

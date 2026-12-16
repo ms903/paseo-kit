@@ -8,7 +8,9 @@ import type { RequestRow } from "../shared/requests";
 import { formatCost, formatTokens } from "./format";
 import { ProviderGlyph } from "./provider-icon";
 import { useRequestText, type RequestText } from "./request-messages";
-import { Button, font, kit, mix, mono, motion, tabular } from "./ui-kit";
+import { Button, font, HostBadge, kit, mix, mono, motion, tabular } from "./ui-kit";
+
+export type RequestTableRow = RequestRow & { hostId?: string; hostLabel?: string };
 
 type Hover = PressableStateCallbackType & { hovered?: boolean };
 const number = (value: number | null) => value === null || !Number.isFinite(value) ? "—" : formatTokens(value);
@@ -40,18 +42,24 @@ function Tag({ theme, label, color }: { theme: PluginTheme; label: string; color
     <Text style={{ color: color ?? k.c.muted, fontSize: 10, lineHeight: 13, fontWeight: "600" }}>{label}</Text>
   </View>;
 }
-function Model({ theme, hostId, row, t }: { theme: PluginTheme; hostId: string; row: RequestRow; t: RequestText }) {
+function Model({ theme, hostId, row, showHost, t }: {
+  theme: PluginTheme; hostId: string; row: RequestTableRow; showHost?: boolean; t: RequestText;
+}) {
   const k = kit(theme);
+  const rowHostId = row.hostId ?? hostId;
   return <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0 }}>
     <View style={{ width: 22, height: 22, borderRadius: 6, alignItems: "center", justifyContent: "center", flexShrink: 0,
       backgroundColor: k.c.well, borderWidth: 1, borderColor: k.c.lineSoft }}>
-      <ProviderGlyph provider={row.provider} hostId={hostId} size={14} color={k.c.fg} />
+      <ProviderGlyph provider={row.provider} hostId={rowHostId} size={14} color={k.c.fg} />
     </View>
     <View style={{ flex: 1, gap: 2, minWidth: 0 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 5, minWidth: 0 }}>
         <Text numberOfLines={1} style={{ color: k.c.fg, fontSize: 12, fontWeight: "500", flexShrink: 1 }}>
           {row.model ?? t("unknown")}{row.effort ? " · " + row.effort : ""}
         </Text>
+        {showHost && row.hostLabel ? (
+          <HostBadge theme={theme} label={row.hostLabel} testID={`request-row-host-${rowHostId}`} />
+        ) : null}
         {row.kind !== "request" && <Tag theme={theme} label={t(row.kind === "turn" ? "turn" : "compaction")} />}
         {row.subagent && <Tag theme={theme} label={t("subagentTag")} />}
       </View>
@@ -104,13 +112,15 @@ function PreviewIconButton({ theme, label, onPress, compact }: {
     <Icon name="Eye" size={14} color={k.c.fg} />
   </Pressable>;
 }
-function Details({ theme, row, locale, t, openAgent, onPreview }: {
-  theme: PluginTheme; row: RequestRow; locale: string; t: RequestText;
-  openAgent?: (id: string) => void | Promise<unknown>;
-  onPreview?: (row: RequestRow) => void;
+function Details({ theme, hostId, row, showHost, locale, t, openAgent, onPreview }: {
+  theme: PluginTheme; hostId: string; row: RequestTableRow; showHost?: boolean; locale: string; t: RequestText;
+  openAgent?: (id: string, targetHostId?: string) => void | Promise<unknown>;
+  onPreview?: (row: RequestTableRow) => void;
 }) {
   const toast = useToast();
+  const rowHostId = row.hostId ?? hostId;
   const cells = [
+    ...(showHost && row.hostLabel ? [[t("host"), row.hostLabel] as const] : []),
     [t("time"), Number.isFinite(row.at) ? new Date(row.at).toLocaleString(locale) : "—"], [t("session"), row.title ?? row.session],
     [t("modelBasis"), t(row.modelBasis === "response" ? "responseModel" : row.modelBasis === "session" ? "sessionModel" : "unknown")],
     [t("account"), row.accountLabel ?? "—"], [t("effort"), row.effort ?? "—"], [t("tier"), row.tier ?? "—"],
@@ -142,7 +152,7 @@ function Details({ theme, row, locale, t, openAgent, onPreview }: {
       {row.agentId && onPreview && <Button theme={theme} testID="request-details-preview" size="sm" variant="primary" icon="Eye" label={t("previewConversation")} onPress={() => onPreview(row)} />}
       {row.agentId && openAgent && <Button theme={theme} testID="request-details-open" size="sm" variant="secondary" icon="ArrowUpRight" label={t("open")} onPress={() => {
         void Promise.resolve()
-          .then(() => openAgent(row.agentId!))
+          .then(() => openAgent(row.agentId!, rowHostId))
           .catch((error) => toast.show(error instanceof Error && error.message ? error.message : t("unknown")));
       }} />}
       <Button theme={theme} size="sm" variant="ghost" icon="Copy" label={t("copy")} onPress={() => { void copyText(JSON.stringify({ ...row, session: row.session }, null, 2))
@@ -151,10 +161,10 @@ function Details({ theme, row, locale, t, openAgent, onPreview }: {
   </View>;
 }
 
-export function RequestTable({ theme, hostId, rows, compact, openAgent, onPreview }: {
-  theme: PluginTheme; hostId: string; rows: RequestRow[]; compact: boolean;
-  openAgent?: (id: string) => void | Promise<unknown>;
-  onPreview?: (row: RequestRow) => void;
+export function RequestTable({ theme, hostId, rows, compact, showHost = false, openAgent, onPreview }: {
+  theme: PluginTheme; hostId: string; rows: RequestTableRow[]; compact: boolean; showHost?: boolean;
+  openAgent?: (id: string, targetHostId?: string) => void | Promise<unknown>;
+  onPreview?: (row: RequestTableRow) => void;
 }) {
   const { t, locale } = useRequestText(), [expanded, setExpanded] = useState<string | null>(null);
   const smallTime = (at: number) => Number.isFinite(at)
@@ -173,17 +183,27 @@ export function RequestTable({ theme, hostId, rows, compact, openAgent, onPrevie
       {hasPreview ? <View style={{ width: ACTION_COLUMN_WIDTH }} /> : null}
     </View>}
     {rows.map(row => {
-      const open = row.id === expanded;
+      const rowKey = row.hostId ? `${row.hostId}:${row.id}` : row.id;
+      const open = rowKey === expanded;
       const canPreviewRow = Boolean(row.agentId && onPreview);
       const speed = row.speed === null || !Number.isFinite(row.speed) ? "—" : row.speed.toFixed(1) + " tok/s";
       const cost = row.cost === null || !Number.isFinite(row.cost) ? "—" : formatCost(row.cost);
-      const label = [row.model ?? t("unknown"), t(row.status), smallTime(row.at), speed, t("cache"),
-        percent(row.cacheHit), t("cost"), cost].join(" · ");
+      const label = [
+        row.model ?? t("unknown"),
+        showHost && row.hostLabel ? row.hostLabel : null,
+        t(row.status),
+        smallTime(row.at),
+        speed,
+        t("cache"),
+        percent(row.cacheHit),
+        t("cost"),
+        cost,
+      ].filter(Boolean).join(" · ");
       const cell = (index: number, content: React.ReactNode) => <View key={index} style={[columns[index], index >= 3 ? { alignItems: "flex-end" } : {}]}>{content}</View>;
       const rowTint = open ? k.c.overlay
         : row.anomaly ? mix(k.tone("warning").solid, k.c.raised, k.dark ? 0.06 : 0.04) : k.c.raised;
       const railColor = row.status === "error" ? k.tone("danger").solid : row.anomaly ? k.tone("warning").solid : "transparent";
-      return <View key={row.id} style={{ borderBottomWidth: 1, borderColor: k.c.lineSoft }}>
+      return <View key={rowKey} style={{ borderBottomWidth: 1, borderColor: k.c.lineSoft }}>
         <View style={{
           flexDirection: "row",
           alignItems: compact ? "flex-start" : "center",
@@ -193,7 +213,7 @@ export function RequestTable({ theme, hostId, rows, compact, openAgent, onPrevie
         }}>
           <Pressable testID="request-row" accessibilityRole="button" accessibilityLabel={label}
             accessibilityHint={t(open ? "collapse" : "details")} accessibilityState={{ expanded: open }}
-            onPress={() => setExpanded(open ? null : row.id)} style={({ hovered, pressed }: Hover) => [{
+            onPress={() => setExpanded(open ? null : rowKey)} style={({ hovered, pressed }: Hover) => [{
               flex: 1,
               minWidth: 0,
               paddingLeft: ROW_PADDING_X,
@@ -205,7 +225,7 @@ export function RequestTable({ theme, hostId, rows, compact, openAgent, onPrevie
             }, motion()]}>
             {compact ? <>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <Model theme={theme} hostId={hostId} row={row} t={t} /><Status theme={theme} row={row} t={t} />
+                <Model theme={theme} hostId={hostId} row={row} showHost={showHost} t={t} /><Status theme={theme} row={row} t={t} />
                 <Icon name={open ? "ChevronUp" : "ChevronDown"} size={12} color={k.c.faint} />
               </View>
               <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 7 }}>
@@ -214,7 +234,7 @@ export function RequestTable({ theme, hostId, rows, compact, openAgent, onPrevie
               </View>
             </> : <>
               {cell(0, <Text style={muted}>{smallTime(row.at)}</Text>)}
-              {cell(1, <Model theme={theme} hostId={hostId} row={row} t={t} />)}
+              {cell(1, <Model theme={theme} hostId={hostId} row={row} showHost={showHost} t={t} />)}
               {cell(2, <Status theme={theme} row={row} t={t} />)}
               {cell(3, <><Text style={ink}>{speed}</Text><Text style={muted}>{requestTime(row.ttftMs)}</Text></>)}
               {cell(4, <Text style={ink}>{number(row.input)}</Text>)}
@@ -236,7 +256,7 @@ export function RequestTable({ theme, hostId, rows, compact, openAgent, onPrevie
             </View>
           ) : null}
         </View>
-        {open && <Details theme={theme} row={row} t={t} locale={locale} openAgent={openAgent} onPreview={onPreview} />}
+        {open && <Details theme={theme} hostId={hostId} row={row} showHost={showHost} t={t} locale={locale} openAgent={openAgent} onPreview={onPreview} />}
       </View>;
     })}
   </View>;

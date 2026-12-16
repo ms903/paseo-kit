@@ -32,7 +32,7 @@ import {
   useHostStats,
   type Severity,
 } from "./stats";
-import { Button, FOOTER, FooterItem, PanelHeader, font, kit, tabular } from "./ui-kit";
+import { Button, FOOTER, FooterItem, PanelHeader, PopoverShell, font, kit, tabular } from "./ui-kit";
 
 // Geometry follows the built-in usage summary in the same footer.
 const ICON_SIZE = 14;
@@ -327,7 +327,7 @@ export function HostStatusItem({ theme, host, openPopover }: PluginSidebarItemPr
 const summaryCard: ViewStyle = { flexBasis: 132, flexGrow: 1, flexShrink: 1 };
 const reading: TextStyle = { fontWeight: "600", fontVariant: ["tabular-nums"] };
 
-function ResourceTrend({ theme, icon, title, percent, detail, severity, values }: {
+function ResourceTrend({ theme, icon, title, percent, detail, severity, values, variant = "raised" }: {
   theme: PluginTheme;
   icon: string;
   title: string;
@@ -335,19 +335,22 @@ function ResourceTrend({ theme, icon, title, percent, detail, severity, values }
   detail: string;
   severity: Severity;
   values: readonly number[];
+  variant?: "raised" | "inset";
 }) {
   const k = kit(theme);
   const normal = severity === "normal";
   const color = normal ? k.c.accent : severityColor(theme, severity);
   return (
-    <MonitorCard theme={theme} icon={icon} title={title} style={summaryCard}
+    <MonitorCard theme={theme} icon={icon} title={title} style={summaryCard} variant={variant}
       trailing={!normal ? <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: color }} /> : null}>
       <View style={{ flexGrow: 1, gap: 2 }}>
         <Text style={[font.display, tabular, { color: normal ? k.c.fg : color }]}>
           {formatPercent(percent)}
         </Text>
       </View>
-      <Sparkline values={values} color={color} height={28} />
+      <View style={{ paddingHorizontal: 1 }}>
+        <Sparkline values={values} color={color} height={28} />
+      </View>
       <Text numberOfLines={2} style={[font.caption, tabular, { color: k.c.muted }]}>{detail}</Text>
     </MonitorCard>
   );
@@ -401,11 +404,11 @@ function StorageUsage({ theme, percent, total, used, available, mount }: {
   );
 }
 
-function DiskSection({ theme, disks }: { theme: PluginTheme; disks: HostStats["disks"] }) {
+function DiskSection({ theme, disks, variant = "raised" }: { theme: PluginTheme; disks: HostStats["disks"]; variant?: "raised" | "inset" }) {
   const { t } = useLabels();
   const total = sumDisks(disks);
   return (
-    <MonitorCard theme={theme} icon="HardDrive" title={t("storage")}>
+    <MonitorCard theme={theme} icon="HardDrive" title={t("storage")} variant={variant}>
       <StorageUsage theme={theme} percent={total.percent} used={total.usedBytes}
         total={total.totalBytes} available={total.availableBytes} />
       {disks.some((disk) => disk.fsType === "apfs") ? (
@@ -421,7 +424,7 @@ function DiskSection({ theme, disks }: { theme: PluginTheme; disks: HostStats["d
   );
 }
 
-function HostMetrics({ theme, data, gpus }: { theme: PluginTheme; data: HostStats; gpus?: GpuUsage[] }) {
+function HostMetrics({ theme, data, gpus, variant = "raised" }: { theme: PluginTheme; data: HostStats; gpus?: GpuUsage[]; variant?: "raised" | "inset" }) {
   const { t } = useLabels();
   const { current, history, memory, network, disks } = data;
   const coresDetail = data.cpuCount === 1 ? t("oneCore") : t("cores", { value: String(data.cpuCount) });
@@ -430,25 +433,25 @@ function HostMetrics({ theme, data, gpus }: { theme: PluginTheme; data: HostStat
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
         <ResourceTrend theme={theme} icon="Cpu" title={t("cpu")} percent={current.cpuPercent}
           detail={coresDetail} severity={percentSeverity(current.cpuPercent)}
-          values={history.map((sample) => sample.cpuPercent)} />
+          values={history.map((sample) => sample.cpuPercent)} variant={variant} />
         <ResourceTrend theme={theme} icon="MemoryStick" title={t("memory")} percent={memoryPercent(memory)}
           detail={memoryDetail(t, memory)} severity={memorySeverity(memory)}
-          values={history.map((sample) => sample.memoryPercent)} />
+          values={history.map((sample) => sample.memoryPercent)} variant={variant} />
       </View>
-      <GpuSection theme={theme} gpus={gpus} />
+      <GpuSection theme={theme} gpus={gpus} variant={variant} />
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
         {network ? <View style={{ flexBasis: 300, flexGrow: 1, minWidth: 0 }}>
-          <NetworkSection theme={theme} current={current} history={history} />
+          <NetworkSection theme={theme} current={current} history={history} variant={variant} />
         </View> : null}
         {disks.length > 0 ? <View style={{ flexBasis: 300, flexGrow: 1, minWidth: 0 }}>
-          <DiskSection theme={theme} disks={disks} />
+          <DiskSection theme={theme} disks={disks} variant={variant} />
         </View> : null}
       </View>
     </>
   );
 }
 
-function HostDetails({ theme, host, action }: Pick<PluginHostProps, "theme" | "host"> & { action?: ReactNode }) {
+function HostDetails({ theme, host, action, inPopover = false }: Pick<PluginHostProps, "theme" | "host"> & { action?: ReactNode; inPopover?: boolean }) {
   const { locale, t } = useLabels();
   const preferences = useSettings(settingsDefinition);
   const seconds = preferences.status === "ready" ? preferences.values.refreshSeconds : defaults.refreshSeconds;
@@ -469,7 +472,7 @@ function HostDetails({ theme, host, action }: Pick<PluginHostProps, "theme" | "h
         ].filter(Boolean).join(" · ") : null}
         trailing={action}
       />
-      {data ? <HostMetrics theme={theme} data={data} gpus={gpus} /> : (
+      {data ? <HostMetrics theme={theme} data={data} gpus={gpus} variant={inPopover ? "inset" : "raised"} /> : (
         <Text style={{ color: isError ? kit(theme).tone("danger").fg : kit(theme).c.muted, fontSize: FONT_SIZE }}>
           {isError ? t("metricsError") : t("loadingMetrics")}
         </Text>
@@ -481,15 +484,11 @@ function HostDetails({ theme, host, action }: Pick<PluginHostProps, "theme" | "h
 function HostPopover({ theme, layout, host, openScreen, close }: PluginPopoverProps) {
   const { t } = useLabels();
   return (
-    <ScrollView
-      style={{ backgroundColor: kit(theme).c.bg }}
-      contentContainerStyle={{
-        gap: 12, padding: layout.compact ? 12 : 12, minWidth: layout.compact ? 240 : 300,
-      }}
-    >
+    <PopoverShell theme={theme} compact={layout.compact} width={380} minWidth={308} gap={12}>
       <HostDetails
         theme={theme}
         host={host}
+        inPopover
         action={(
           <Button
             theme={theme}
@@ -505,7 +504,7 @@ function HostPopover({ theme, layout, host, openScreen, close }: PluginPopoverPr
           />
         )}
       />
-    </ScrollView>
+    </PopoverShell>
   );
 }
 

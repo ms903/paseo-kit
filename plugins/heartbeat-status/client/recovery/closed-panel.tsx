@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, TextInput, View } from "react-native";
 import { historySettings } from "../../shared/recovery/settings";
 import { closedAgentsRpc, restoreAgentRpc, type ClosedAgent } from "../../shared/recovery/agents";
-import { kit, radius, tabular } from "../ui-kit";
+import { Divider, kit, radius, tabular } from "../ui-kit";
 
 import { recoveryText } from "./settings-screen";
 
@@ -86,7 +86,7 @@ function WorkspaceClosedAgents({ theme, host, layout, workspaceId, navigation }:
         </View>}
       </View>
       {!closed.isError && agents.length > 0 && (agents.length > 1 || !!search) && (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginHorizontal: padding, marginBottom: 8,
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginHorizontal: padding, marginBottom: 10,
           paddingLeft: 10, borderWidth: 1, borderRadius: radius.md, borderColor: searchFocused ? k.c.accent : k.c.lineSoft,
           backgroundColor: searchFocused ? k.c.raised : k.c.well }}>
           <Icon name="Search" size={14} color={searchFocused ? k.c.accent : k.c.muted} />
@@ -104,6 +104,7 @@ function WorkspaceClosedAgents({ theme, host, layout, workspaceId, navigation }:
           </Pressable>}
         </View>
       )}
+      {!closed.isError && matches.length > 0 ? <Divider theme={theme} inset={padding} /> : null}
       {closed.isError ? (
         <Empty theme={theme} icon="TriangleAlert" tone="danger" text={String(closed.error)} />
       ) : !closed.data || settings.status === "loading" ? (
@@ -117,7 +118,7 @@ function WorkspaceClosedAgents({ theme, host, layout, workspaceId, navigation }:
           data={matches}
           keyboardShouldPersistTaps="handled"
           keyExtractor={(agent) => agent.id}
-          contentContainerStyle={{ paddingHorizontal: layout.compact ? 6 : 8, paddingBottom: 24, gap: 2 }}
+          contentContainerStyle={{ paddingHorizontal: Math.max(8, padding - 4), paddingTop: 6, paddingBottom: 24, gap: 4 }}
           renderItem={({ item }) => (
             <AgentRow
               theme={theme}

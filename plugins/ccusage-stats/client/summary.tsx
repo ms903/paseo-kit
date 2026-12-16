@@ -53,12 +53,14 @@ export function Headline({
   periods,
   index,
   today,
+  surface = "raised",
 }: {
   theme: PluginTheme;
   kind: UsageView;
   periods: readonly UsagePeriod[];
   index: number;
   today: string;
+  surface?: "raised" | "inset";
 }) {
   const { t, locale } = useUsageMessages();
   const period = periods[index];
@@ -75,8 +77,8 @@ export function Headline({
       ) : null}
       {/* Tremor KPI cards: label, colored icon and compact tabular value. */}
       <View style={{ flexDirection: "row", gap: 8, marginVertical: 4 }}>
-        <KpiCard theme={theme} label={t("metricTokens")} value={formatTokens(period.usage.totalTokens)} icon="Layers" tone="blue" dense />
-        <KpiCard theme={theme} label={t("metricCost")} value={formatUsageCost(period.usage)} icon="Coins" tone="green" dense />
+        <KpiCard theme={theme} label={t("metricTokens")} value={formatTokens(period.usage.totalTokens)} icon="Layers" tone="blue" dense surface={surface} />
+        <KpiCard theme={theme} label={t("metricCost")} value={formatUsageCost(period.usage)} icon="Coins" tone="green" dense surface={surface} />
       </View>
       <TokenChange theme={theme} kind={kind} current={period.usage.totalTokens} previous={periods[index - 1]} />
     </View>

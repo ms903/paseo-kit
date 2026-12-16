@@ -14,7 +14,7 @@ import {
 import { formatAgo, formatBytes, formatPercent } from "./format";
 import { isWeb } from "./web";
 import { localizeDownloadError, useDownloadLabels } from "./messages";
-import { Badge, Button, EmptyState, font, IconButton, kit, tabular } from "./ui-kit";
+import { Badge, Button, Divider, EmptyState, font, IconButton, kit, tabular } from "./ui-kit";
 
 type Rpc = PluginClientContext["rpc"];
 
@@ -33,7 +33,7 @@ export function createHistoryPanel(rpc: Rpc) {
     const k = kit(theme);
     return (
       <View style={{ flex: 1, backgroundColor: k.c.bg }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, padding, paddingBottom: 10 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, padding, paddingBottom: 12 }}>
           <View style={{ width: 30, height: 30, borderRadius: 9, alignItems: "center", justifyContent: "center",
             backgroundColor: k.tone("accent").soft, borderWidth: 1, borderColor: k.tone("accent").line }}>
             <Icon name="Download" size={15} color={k.tone("accent").fg} />
@@ -44,6 +44,7 @@ export function createHistoryPanel(rpc: Rpc) {
             <Button theme={theme} size="sm" variant="ghost" icon="ListX" testID="downloads-clear-history" label={t("clear")} onPress={clearFinishedRecords} />
           ) : null}
         </View>
+        {records.length > 0 ? <Divider theme={theme} inset={padding} /> : null}
         {records.length === 0 ? (
           <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
             <EmptyState theme={theme} icon="Download" title={t("empty")} body={t(isWeb ? "desktopHint" : "nativeHint")} />
@@ -52,12 +53,12 @@ export function createHistoryPanel(rpc: Rpc) {
           <FlatList
             data={ordered}
             keyExtractor={(record) => record.id}
-            contentContainerStyle={{ paddingHorizontal: layout.compact ? 8 : 12, paddingBottom: 24, gap: 6 }}
+            contentContainerStyle={{ paddingHorizontal: padding, paddingTop: 6, paddingBottom: 24, gap: 8 }}
             renderItem={({ item, index }) => {
               const section = index === 0 && activeCount ? "active" : index === activeCount ? "history" : null;
               return <View>
                 {section && <Text accessibilityRole="header" testID={`downloads-${section}`}
-                  style={[font.micro, tabular, { marginHorizontal: 4, marginTop: 10, marginBottom: 6, color: k.c.muted }]}>
+                  style={[font.micro, tabular, { marginHorizontal: 2, marginTop: index === 0 ? 6 : 14, marginBottom: 8, color: k.c.muted }]}>
                   {t(section)} · {section === "active" ? activeCount : historyCount}
                 </Text>}
                 <RecordRow theme={theme} compact={layout.compact} record={item} rpc={rpc} />
@@ -100,7 +101,7 @@ function RecordRow({
         : record.status === "canceled" ? t("canceled") : [t("done"), formatBytes(record.total), record.completedAt != null && formatAgo(record.completedAt, Date.now(), locale)].filter(Boolean).join(" · ");
   return (
     <View
-      style={{ flexDirection: "row", alignItems: "center", gap: compact ? 4 : 10, minHeight: 60, paddingHorizontal: compact ? 8 : 12, paddingVertical: 9,
+      style={{ flexDirection: "row", alignItems: "center", gap: compact ? 8 : 12, minHeight: 62, paddingHorizontal: compact ? 10 : 14, paddingVertical: 11,
         borderRadius: 12, borderWidth: 1, borderColor: record.status === "failed" ? k.tone("danger").line : k.c.lineSoft, backgroundColor: k.c.raised }}
     >
       {!compact && <View style={{ width: 34, height: 34, borderRadius: 10, backgroundColor: k.tone(tone).soft,

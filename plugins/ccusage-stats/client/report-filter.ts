@@ -35,7 +35,7 @@ function filterPeriod(period: UsagePeriod, agent: string): UsagePeriod {
 }
 
 /** Keep the daemon's calendar (including empty dates), period-specific totals and load state. */
-export function filterUsageReport(report: UsageReport, agent: string | null | undefined): UsageReport {
+export function filterUsageReport<R extends UsageReport>(report: R, agent: string | null | undefined): R {
   if (agent == null) return report;
   const project = (period: UsagePeriod) => filterPeriod(period, agent);
   return {

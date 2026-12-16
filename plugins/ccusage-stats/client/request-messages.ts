@@ -28,6 +28,8 @@ const en = {
   treeBadgeMany: "+{{subagents}} subagents · {{sessions}} sessions",
   treeBadgeZero: "{{sessions}} sessions",
   clearTreeScope: "Clear tree filter",
+  host: "Host",
+  partialHostsWarning: "Some hosts could not be read: {{error}}",
 };
 const zh: typeof en = {
   requests: "请求记录", overview: "概览", time: "时间", model: "模型", result: "结果", speedLatency: "速度 / 延迟",
@@ -58,6 +60,8 @@ const zh: typeof en = {
   treeBadgeMany: "含 {{subagents}} 个子代理 · {{sessions}} 个会话",
   treeBadgeZero: "共 {{sessions}} 个会话",
   clearTreeScope: "清除子树筛选",
+  host: "主机",
+  partialHostsWarning: "部分主机请求记录读取异常：{{error}}",
 };
 const messages = typeof defineTranslations === "function" && typeof useTranslation === "function"
   ? defineTranslations({ resources: { en, "zh-CN": zh } }) : null;
