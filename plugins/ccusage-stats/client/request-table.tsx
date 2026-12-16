@@ -157,7 +157,7 @@ function Details({ theme, hostId, row, showHost, locale, t, openAgent, onPreview
           .catch((error) => toast.show(formatFleetError(error, locale) || t("unknown")));
       }} />}
       <Button theme={theme} size="sm" variant="ghost" icon="Copy" label={t("copy")} onPress={() => { void copyText(JSON.stringify({ ...row, session: row.session }, null, 2))
-        .then(() => toast.show(t("copied")), error => toast.error(String(error))); }} />
+        .then(() => toast.show(t("copied")), error => toast.error(formatFleetError(error, locale) || t("unknown"))); }} />
     </View>
   </View>;
 }

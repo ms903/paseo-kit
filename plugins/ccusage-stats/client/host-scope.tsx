@@ -25,6 +25,7 @@ export function HostScopeBar({
   hosts,
   readyCount,
   totalCount,
+  failedHostIds,
   scope,
   onChange,
   compact = false,
@@ -34,6 +35,7 @@ export function HostScopeBar({
   hosts: readonly FleetHost[];
   readyCount: number;
   totalCount: number;
+  failedHostIds?: ReadonlySet<string> | readonly string[];
   scope: FleetScope;
   onChange(scope: FleetScope): void;
   compact?: boolean;
@@ -42,6 +44,9 @@ export function HostScopeBar({
   const { t } = useUsageMessages();
   if (totalCount <= 1) return null;
   const k = kit(theme);
+  const failedSet = failedHostIds
+    ? (failedHostIds instanceof Set ? failedHostIds : new Set(failedHostIds))
+    : undefined;
   const partial = readyCount < totalCount;
   const pillHeight = dense ? 26 : compact ? 34 : 30;
   const statusLabel = (status: FleetHost["status"]) =>
@@ -102,7 +107,15 @@ export function HostScopeBar({
 
       {hosts.map((entry) => {
         const selected = scope === entry.serverId;
-        const dotTone = entry.status === "ready" ? "success" : entry.status === "unready" ? "warning" : "neutral";
+        const hasQueryError = entry.status === "ready" && Boolean(failedSet?.has(entry.serverId));
+        const entryStatusText = hasQueryError ? t("hostStatusError") : statusLabel(entry.status);
+        const dotTone = hasQueryError
+          ? "warning"
+          : entry.status === "ready"
+            ? "success"
+            : entry.status === "unready"
+              ? "warning"
+              : "neutral";
         const dim = entry.status !== "ready" && !selected;
         return (
           <Pressable
@@ -110,7 +123,7 @@ export function HostScopeBar({
             testID={`ccusage-host-scope-${entry.serverId}`}
             accessibilityRole="tab"
             accessibilityState={{ selected }}
-            accessibilityLabel={`${entry.label} · ${statusLabel(entry.status)}`}
+            accessibilityLabel={`${entry.label} · ${entryStatusText}`}
             onPress={() => onChange(selected ? "all" : entry.serverId)}
             style={({ hovered, pressed }: PressState) => [
               {
@@ -124,7 +137,7 @@ export function HostScopeBar({
                 opacity: dim ? 0.72 : 1,
                 borderColor: selected
                   ? k.tone("accent").line
-                  : entry.status === "unready"
+                  : entry.status === "unready" || hasQueryError
                     ? k.tone("warning").line
                     : dense
                       ? "transparent"
@@ -161,9 +174,9 @@ export function HostScopeBar({
             >
               {entry.label}
             </Text>
-            {!dense && entry.status !== "ready" ? (
-              <Text style={[font.caption, { color: entry.status === "unready" ? k.tone("warning").fg : k.c.faint }]}>
-                · {statusLabel(entry.status)}
+            {!dense && (entry.status !== "ready" || hasQueryError) ? (
+              <Text style={[font.caption, { color: entry.status === "unready" || hasQueryError ? k.tone("warning").fg : k.c.faint }]}>
+                · {entryStatusText}
               </Text>
             ) : null}
           </Pressable>

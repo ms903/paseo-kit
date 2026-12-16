@@ -492,11 +492,60 @@ test("sidebarScopeStore shares scope across subscribers and resolveFleetScope fa
   unsub();
 });
 
-test("formatFleetError localizes peer transport errors in en and zh-CN without leaking bare English codes", () => {
-  const samples = [
+test("formatFleetError localizes peer transport errors and real @getpaseo/client DaemonConnectionError / DaemonRpcError families in en and zh-CN", () => {
+  const pluginRequire = createRequire(new URL("../plugins/ccusage-stats/package.json", import.meta.url));
+  const { DaemonConnectionError, DaemonRpcError } = pluginRequire("@getpaseo/client/internal/daemon-client-core");
+
+  const lostErr = new DaemonConnectionError("Transport not connected", "DAEMON_CONNECTION_LOST");
+  const lostCustomReason = new DaemonConnectionError("Relay upstream socket dropped", "DAEMON_CONNECTION_LOST");
+  const timeoutErr = new DaemonConnectionError(
+    "No response to plugin.rpc.invoke.request after 30000ms",
+    "DAEMON_REQUEST_TIMEOUT",
+  );
+  const pluginNotRunningErr = new DaemonRpcError({
+    requestId: "req-1",
+    error: "Plugin ccusage-stats is not running",
+    requestType: "plugin.rpc.invoke.request",
+    code: "plugin_not_running",
+  });
+
+  // Verify mergeUsageReports + mergeRequestPages + mergeSessionLists preserve SDK codes/names for downstream formatFleetError
+  const mergedReport = mergeUsageReports([
+    { ...a, report: report(usage(10_000, 0.1)) },
+    { ...b, error: lostCustomReason },
+  ]);
+  assert.equal(
+    formatFleetError(mergedReport.refreshError, "zh-CN"),
+    "Beta：主机连接已断开，请稍后重试",
+  );
+  const mergedReqs = mergeRequestPages([{ ...b, error: timeoutErr }]);
+  assert.equal(
+    formatFleetError(mergedReqs.partialError, "zh-CN"),
+    "Beta：主机连接响应超时，请重试",
+  );
+  const mergedSess = mergeSessionLists([{ ...b, error: pluginNotRunningErr }]);
+  assert.equal(
+    formatFleetError(mergedSess.partialError, "zh-CN"),
+    "Beta：该主机上的 Token 用量插件尚未就绪",
+  );
+
+  const samples: unknown[] = [
+    lostErr,
+    lostCustomReason,
+    timeoutErr,
+    pluginNotRunningErr,
     "Beta: Host reconnected",
     "Alpha: Host unavailable\nBeta: Host reconnected",
     "No ready hosts",
+    "Beta: Transport not connected",
+    "Beta: Transport not connected (status: connecting)",
+    "Beta: Connection lost before message could be sent",
+    "Beta: WebSocket not open (readyState=3)",
+    "Beta: WebSocket closed while draining",
+    "Beta: Timed out waiting for connection to send message",
+    "Beta: Timeout waiting for message (30000ms)",
+    "Beta: No response to plugin.rpc.invoke.request after 30000ms",
+    "Beta: Plugin ccusage-stats not found requestType=plugin.rpc.invoke.request code=plugin_not_found",
     "Beta: Request failed: Host unavailable requestType=plugin.rpc.invoke.request code=handler_error",
     "Gamma: Usage report revision mismatch",
     "Delta: Session read cancelled",
@@ -507,13 +556,17 @@ test("formatFleetError localizes peer transport errors in en and zh-CN without l
     assert.ok(zh.length > 0);
     assert.doesNotMatch(
       zh,
-      /Host reconnected|Host unavailable|No ready hosts|revision mismatch|read cancelled|Request failed|requestType=/i,
+      /Host reconnected|Host unavailable|No ready hosts|Transport not connected|Connection lost|WebSocket|Timed out|Timeout waiting|No response to|not running|not found|revision mismatch|read cancelled|Request failed|requestType=|code=|errorName=/i,
       `Chinese error leaked raw English phrase: ${zh}`,
     );
   }
+  assert.equal(formatFleetError("Beta: Transport not connected (status: connecting)", "zh-CN"), "Beta：主机连接已断开，请稍后重试");
+  assert.equal(formatFleetError("Beta: No response to plugin.rpc.invoke.request after 30000ms", "zh-CN"), "Beta：主机连接响应超时，请重试");
   assert.equal(formatFleetError("Beta: Host reconnected", "zh-CN"), "Beta：主机连接已重置，请重试");
   assert.equal(formatFleetError("Beta: Host unavailable", "zh-CN"), "Beta：主机暂不可用");
   assert.equal(formatFleetError(new Error("No ready hosts"), "zh-CN"), "当前没有就绪主机");
+  assert.equal(formatFleetError("Beta: Transport not connected", "en-US"), "Beta: Host disconnected, please retry");
+  assert.equal(formatFleetError("Beta: Timed out waiting for connection to send message", "en-US"), "Beta: Host request timed out, please retry");
   assert.equal(formatFleetError("Beta: Host reconnected", "en-US"), "Beta: Host connection reset, please retry");
   assert.equal(formatFleetError("NAS Host: SSH tunnel timeout", "en-US"), "NAS Host: SSH tunnel timeout");
 });

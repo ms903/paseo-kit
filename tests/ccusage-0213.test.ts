@@ -1530,3 +1530,491 @@ test("cross-host boundary regressions: cross-timezone footer & HostBreakdown, fa
     stopLa();
   }
 });
+
+test("real TanStack QueryClient + DaemonConnectionError integration: zh-CN transport/timeout localization and 1/2 host coverage across UsageScreen (overview & requests) and UsagePopover", async () => {
+  const { QueryClient, QueryObserver, QueriesObserver, MutationObserver } = pluginRequire("@tanstack/react-query");
+  const { DaemonConnectionError, DaemonRpcError } = pluginRequire("@getpaseo/client/internal/daemon-client-core");
+
+  const result = await build({
+    stdin: {
+      contents: [
+        'export { UsageSidebarItem, UsagePopover } from "./sidebar";',
+        'export { UsageScreen } from "./screen";',
+        'export { RequestRecords } from "./requests";',
+      ].join("\n"),
+      resolveDir: join(pluginRoot, "client"),
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "cjs",
+    platform: "neutral",
+    mainFields: ["module", "main"],
+    jsx: "automatic",
+    external: [
+      "react",
+      "react/jsx-runtime",
+      "react-native",
+      "@tanstack/react-query",
+      "@getpaseo/plugin",
+      "@getpaseo/plugin/client",
+      "@getpaseo/plugin/client/ui",
+    ],
+  });
+
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, gcTime: 0 },
+      mutations: { retry: false },
+    },
+  });
+  const observerCleanups: Array<() => void> = [];
+
+  const hookStores = new Map<string, any[]>();
+  let activePath = "";
+  let hookIndex = 0;
+
+  const reactMock = {
+    useState(initial: any) {
+      const store = hookStores.get(activePath) ?? [];
+      hookStores.set(activePath, store);
+      const idx = hookIndex++;
+      if (!(idx in store)) store[idx] = typeof initial === "function" ? initial() : initial;
+      const setState = (next: any) => {
+        store[idx] = typeof next === "function" ? next(store[idx]) : next;
+      };
+      return [store[idx], setState];
+    },
+    useRef(initial: any) {
+      const store = hookStores.get(activePath) ?? [];
+      hookStores.set(activePath, store);
+      const idx = hookIndex++;
+      if (!(idx in store)) store[idx] = { current: initial };
+      return store[idx];
+    },
+    useEffect(fn: () => any, deps?: any[]) {
+      const store = hookStores.get(activePath) ?? [];
+      hookStores.set(activePath, store);
+      const idx = hookIndex++;
+      const prev = store[idx] as any[] | undefined;
+      if (!prev || !deps || deps.length !== prev.length || deps.some((d, i) => !Object.is(d, prev[i]))) {
+        store[idx] = deps;
+        fn();
+      }
+    },
+    useMemo(fn: () => any) { return fn(); },
+    useCallback(fn: any) { return fn; },
+    useSyncExternalStore(_sub: any, getSnapshot: () => any) { return getSnapshot(); },
+    memo(comp: any) { return comp; },
+    Fragment: Symbol.for("react.fragment"),
+  };
+
+  const jsx = (type: any, props: any, key?: any) => ({ $$el: true, type, props: props ?? {}, key });
+  const jsxRuntimeMock = { jsx, jsxs: jsx, Fragment: reactMock.Fragment };
+  const hostComponent = (name: string) => {
+    const comp = (props: any) => jsx(name, props);
+    Object.defineProperty(comp, "name", { value: name });
+    return comp;
+  };
+
+  const configuredHosts = [
+    { serverId: "host-a", label: "Alpha", status: "online" as const },
+    { serverId: "host-b", label: "Beta", status: "online" as const },
+  ];
+
+  const sampleUsage = (tokens: number, cost: number) => ({
+    inputTokens: tokens / 2,
+    outputTokens: tokens / 2,
+    cacheCreationTokens: 0,
+    cacheReadTokens: 0,
+    totalTokens: tokens,
+    cost,
+  });
+
+  const alphaReport = {
+    today: "2026-12-16",
+    timezone: "Asia/Shanghai",
+    generatedAt: Date.now(),
+    usageRefreshedAt: Date.now(),
+    agents: ["codex"],
+    daily: [{ period: "2026-12-16", usage: sampleUsage(10_000, 0.1), agents: [{ agent: "codex", usage: sampleUsage(10_000, 0.1), models: [] }] }],
+    weekly: [],
+    monthly: [],
+    recentSessions: [],
+    refreshError: null,
+  };
+
+  const alphaRequests = {
+    rows: [{
+      id: "req-alpha-1",
+      provider: "codex" as const,
+      session: "sess-alpha-1",
+      at: Date.parse("2026-12-16T08:00:00Z"),
+      model: "gpt-6.2-sol",
+      effort: null,
+      tier: null,
+      modelBasis: "response" as const,
+      account: null,
+      accountLabel: null,
+      kind: "request" as const,
+      status: "success" as const,
+      input: 1000,
+      cached: 8000,
+      cacheWrite: 0,
+      output: 1000,
+      ttftMs: 420,
+      decodeMs: 1200,
+      durationMs: 1620,
+      timing: "provider" as const,
+      recordedCost: null,
+      error: null,
+      agentId: "alpha-agent-1",
+      title: "Alpha healthy request",
+      cost: 0.1,
+      costKind: "estimated" as const,
+      speed: 64,
+      speedBasis: "decode" as const,
+      cacheHit: 88.8,
+      anomaly: null,
+    }],
+    total: 1,
+    offset: 0,
+    pageSize: 40,
+    summary: {
+      totals: {
+        requests: 1, inputTokens: 1000, cachedTokens: 8000, cacheWriteTokens: 0, outputTokens: 1000, totalTokens: 10_000,
+        cost: 0.1, unpricedRequests: 0, avgSpeed: 64, avgTtftMs: 420, speedSamples: 1, ttftSamples: 1, cacheHitRate: 0.888,
+      },
+      byAccount: [],
+    },
+    providers: ["codex"],
+    models: ["gpt-6.2-sol"],
+    accounts: [],
+    sessions: [],
+    indexing: false,
+    scanned: 1,
+    sources: 1,
+    skipped: 0,
+    updatedAt: Date.now(),
+  };
+
+  const alphaSessions = {
+    sessions: [],
+    agents: ["codex"],
+    total: 0,
+    offset: 0,
+    complete: true,
+  };
+
+  let betaErrorFactory: () => Error = () =>
+    new DaemonConnectionError("Transport not connected", "DAEMON_CONNECTION_LOST");
+
+  const interpolate = (template: string, options?: Record<string, unknown>) =>
+    options ? template.replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(options[k] ?? "")) : template;
+
+  const localGlobal = Object.create(globalThis);
+  const module = { exports: {} as any };
+
+  runInNewContext(result.outputFiles[0]!.text, {
+    globalThis: localGlobal,
+    module,
+    exports: module.exports,
+    setTimeout,
+    clearTimeout,
+    console,
+    Intl,
+    Date,
+    Math,
+    JSON,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Promise,
+    Set,
+    Map,
+    WeakMap,
+    Symbol,
+    Error,
+    RegExp,
+    require(id: string) {
+      if (id === "react") return reactMock;
+      if (id === "react/jsx-runtime") return jsxRuntimeMock;
+      if (id === "react-native") {
+        return {
+          ActivityIndicator: hostComponent("ActivityIndicator"),
+          Platform: { OS: "web" },
+          Pressable: hostComponent("Pressable"),
+          ScrollView: hostComponent("NativeScrollView"),
+          Text: hostComponent("Text"),
+          TextInput: hostComponent("TextInput"),
+          View: hostComponent("View"),
+        };
+      }
+      if (id === "@tanstack/react-query") {
+        return {
+          useQueryClient: () => queryClient,
+          useIsMutating: () => queryClient.isMutating(),
+          useQuery(options: any) {
+            const normalized = { ...options, refetchInterval: false };
+            const store = hookStores.get(activePath) ?? [];
+            hookStores.set(activePath, store);
+            const idx = hookIndex++;
+            let obs = store[idx] as InstanceType<typeof QueryObserver> | undefined;
+            if (!obs) {
+              obs = new QueryObserver(queryClient, normalized);
+              store[idx] = obs;
+              observerCleanups.push(obs.subscribe(() => {}));
+            } else {
+              obs.setOptions(normalized);
+            }
+            return obs.getCurrentResult();
+          },
+          useQueries({ queries }: { queries: any[] }) {
+            const normalized = queries.map((q) => ({ ...q, refetchInterval: false }));
+            const store = hookStores.get(activePath) ?? [];
+            hookStores.set(activePath, store);
+            const idx = hookIndex++;
+            let obs = store[idx] as InstanceType<typeof QueriesObserver> | undefined;
+            if (!obs) {
+              obs = new QueriesObserver(queryClient, normalized);
+              store[idx] = obs;
+              observerCleanups.push(obs.subscribe(() => {}));
+            } else {
+              obs.setQueries(normalized);
+            }
+            return obs.getCurrentResult();
+          },
+          useMutation(options: any) {
+            const store = hookStores.get(activePath) ?? [];
+            hookStores.set(activePath, store);
+            const idx = hookIndex++;
+            let obs = store[idx] as InstanceType<typeof MutationObserver> | undefined;
+            if (!obs) {
+              obs = new MutationObserver(queryClient, options);
+              store[idx] = obs;
+              observerCleanups.push(obs.subscribe(() => {}));
+            } else {
+              obs.setOptions(options);
+            }
+            const current = obs.getCurrentResult();
+            return {
+              ...current,
+              mutate: (vars: any, mutateOpts?: any) => { void obs!.mutate(vars, mutateOpts).catch(() => {}); },
+              mutateAsync: (vars: any, mutateOpts?: any) => obs!.mutate(vars, mutateOpts),
+            };
+          },
+        };
+      }
+      if (id === "@getpaseo/plugin") return pluginRequire("@getpaseo/plugin");
+      if (id === "@getpaseo/plugin/client") {
+        return {
+          useHosts: () => configuredHosts,
+          useAgent: () => null,
+          useSettings: () => ({ status: "ready", values: { showSessionSpeed: true, speedWindowSeconds: 5 } }),
+          useRpc: (contract: { name: string }) => async () => {
+            if (contract.name === "usage.report") return alphaReport;
+            if (contract.name === "usage.requests") return alphaRequests;
+            if (contract.name === "usage.sessions.list") return alphaSessions;
+            return {};
+          },
+          defineTranslations: ({ resources }: any) => ({
+            resources,
+            message: (k: string) => resources["zh-CN"]?.[k] ?? resources.en?.[k] ?? k,
+          }),
+          useTranslation: (bundle: any) => {
+            const dict = bundle.resources["zh-CN"] ?? bundle.resources.en;
+            return {
+              locale: "zh-CN",
+              t: (k: string, opts?: Record<string, unknown>) => interpolate(dict[k] ?? k, opts),
+            };
+          },
+        };
+      }
+      if (id === "@getpaseo/plugin/client/ui") {
+        const ModalComp: any = hostComponent("Modal");
+        ModalComp.Content = hostComponent("ModalContent");
+        return {
+          AgentChat: hostComponent("AgentChat"),
+          copyText: async () => {},
+          Icon: hostComponent("Icon"),
+          Modal: ModalComp,
+          ProviderIcon: hostComponent("ProviderIcon"),
+          ScrollView: hostComponent("HostScrollView"),
+          Select: hostComponent("Select"),
+          useToast: () => ({ show: () => {}, error: () => {} }),
+        };
+      }
+      return pluginRequire(id);
+    },
+  });
+
+  const peerStore = localGlobal[Symbol.for("ms903.ccusage-stats.host-peers.v1")];
+  const stopAlpha = peerStore.register({
+    rpc: async (contract: { name: string }) => {
+      if (contract.name === "usage.report") return alphaReport;
+      if (contract.name === "usage.requests") return alphaRequests;
+      if (contract.name === "usage.sessions.list") return alphaSessions;
+      if (contract.name === "usage.prices.update") return alphaReport;
+      return {};
+    },
+    paseo: { hosts: { list: async () => ({ self: { serverId: "host-a", label: "Alpha" } }) } },
+  });
+  const stopBeta = peerStore.register({
+    rpc: async () => {
+      throw betaErrorFactory();
+    },
+    paseo: { hosts: { list: async () => ({ self: { serverId: "host-b", label: "Beta" } }) } },
+  });
+
+  const settle = () => new Promise(resolve => setTimeout(resolve, 25));
+  await settle();
+
+  function expand(el: any, path: string): RenderedNode[] {
+    if (el === null || el === undefined || typeof el === "boolean") return [];
+    if (typeof el === "string" || typeof el === "number") {
+      return [{ type: "#text", props: {}, children: [], text: String(el) }];
+    }
+    if (Array.isArray(el)) return el.flatMap((item, i) => expand(item, `${path}[${i}]`));
+    if (!el.$$el) return [];
+    if (el.type === reactMock.Fragment) return expand(el.props.children, `${path}.F`);
+    if (typeof el.type === "function") {
+      const key = el.key != null ? String(el.key) : "";
+      const fnPath = `${path}/${el.type.name || "fn"}#${key}`;
+      const prevPath = activePath;
+      const prevIdx = hookIndex;
+      activePath = fnPath;
+      hookIndex = 0;
+      const rendered = el.type(el.props);
+      activePath = prevPath;
+      hookIndex = prevIdx;
+      return expand(rendered, fnPath);
+    }
+    const childrenProp = typeof el.props.children === "function" ? el.props.children({}) : el.props.children;
+    return [{ type: el.type, props: el.props, children: expand(childrenProp, `${path}.${String(el.type)}`) }];
+  }
+
+  const forbiddenEnglish = /Transport not connected|Connection lost|WebSocket|Timed out|Timeout waiting|No response to|Request failed|requestType=|code=|errorName=|DAEMON_/i;
+
+  try {
+    const { UsageSidebarItem, UsagePopover, UsageScreen } = module.exports;
+    const alphaHost = { id: "host-a", label: "Alpha" };
+
+    // 1. UsageScreen on Overview tab: real QueriesObserver runs Alpha (10K/$0.10) + Beta (rejects with DaemonConnectionError Transport not connected).
+    const renderOverviewScreen = () =>
+      expand(
+        jsx(UsageScreen, {
+          theme: DARK_THEME,
+          host: alphaHost,
+          layout: { compact: false, platform: "web" },
+          params: { kind: "daily" },
+        }),
+        "rq-overview-screen",
+      )[0]!;
+    renderOverviewScreen();
+    await settle();
+    let overviewTree = renderOverviewScreen();
+
+    const overviewText = textContent(overviewTree);
+    assert.doesNotMatch(overviewText, forbiddenEnglish, `UsageScreen overview leaked raw SDK error: ${overviewText}`);
+    assert.match(overviewText, /已汇总 1\/2 台就绪主机/, "UsageScreen overview subtitle must deduct failed ready host");
+    assert.doesNotMatch(overviewText, /已汇总全部 2 台在线主机/);
+
+    const overviewCoverageBadge = findAll(overviewTree, n => n.props.testID === "ccusage-host-coverage-badge")[0]!;
+    assert.equal(textContent(overviewCoverageBadge), "已汇总 1/2 台");
+
+    const overviewBetaTab = findAll(overviewTree, n => n.props.testID === "ccusage-host-scope-host-b")[0]!;
+    assert.equal(overviewBetaTab.props.accessibilityLabel, "Beta · 连接异常");
+    assert.match(textContent(overviewBetaTab), /连接异常/);
+
+    const overviewNotice = findAll(overviewTree, n => n.props.testID === "usage-refresh-error-notice")[0]!;
+    assert.equal(textContent(overviewNotice), "刷新用量失败：Beta：主机连接已断开，请稍后重试");
+
+    // 2. UsageScreen opened directly on Requests tab (`params: { view: "requests" }`): subtitle + HostScopeBar badge must also show 1/2 and localized error!
+    const renderRequestsScreen = () =>
+      expand(
+        jsx(UsageScreen, {
+          theme: DARK_THEME,
+          host: alphaHost,
+          layout: { compact: false, platform: "web" },
+          params: { view: "requests" },
+        }),
+        "rq-requests-screen",
+      )[0]!;
+    renderRequestsScreen();
+    await settle();
+    const requestsScreenTree = renderRequestsScreen();
+
+    const requestsScreenText = textContent(requestsScreenTree);
+    assert.doesNotMatch(requestsScreenText, forbiddenEnglish, `UsageScreen requests leaked raw SDK error: ${requestsScreenText}`);
+    assert.match(requestsScreenText, /已汇总 1\/2 台就绪主机/, "UsageScreen requests subtitle must deduct failed ready host");
+    assert.doesNotMatch(requestsScreenText, /已汇总全部 2 台在线主机/);
+
+    const requestsCoverageBadge = findAll(requestsScreenTree, n => n.props.testID === "ccusage-host-coverage-badge")[0]!;
+    assert.equal(textContent(requestsCoverageBadge), "已汇总 1/2 台");
+
+    const requestsPartialNotice = findAll(requestsScreenTree, n => n.props.testID === "request-partial-error")[0]!;
+    assert.equal(textContent(requestsPartialNotice), "部分主机请求记录读取异常：Beta：主机连接已断开，请稍后重试");
+
+    // 3. UsageSidebarItem + UsagePopover: both show 1/2 coverage, warning status on Beta, localized initial error, and localized manual Refresh mutation timeout!
+    const renderFooter = () =>
+      expand(jsx(UsageSidebarItem, { theme: DARK_THEME, host: alphaHost, openPopover: () => {} }), "rq-footer")[0]!;
+    renderFooter();
+    await settle();
+    const footerTree = renderFooter();
+    assert.equal(textContent(findAll(footerTree, n => n.props.testID === "ccusage-fleet-partial")[0]!), "1/2");
+
+    const renderPop = () =>
+      expand(
+        jsx(UsagePopover, {
+          theme: DARK_THEME,
+          host: alphaHost,
+          layout: { compact: false, platform: "web" },
+          close: () => {},
+          openScreen: () => {},
+        }),
+        "rq-popover",
+      )[0]!;
+    renderPop();
+    await settle();
+    let popTree = renderPop();
+
+    const popCoverageBadge = findAll(popTree, n => n.props.testID === "ccusage-host-coverage-badge")[0]!;
+    assert.equal(textContent(popCoverageBadge), "1/2 在线");
+    const popBetaTab = findAll(popTree, n => n.props.testID === "ccusage-host-scope-host-b")[0]!;
+    assert.equal(popBetaTab.props.accessibilityLabel, "Beta · 连接异常");
+    assert.match(textContent(popTree), /刷新用量失败：Beta：主机连接已断开，请稍后重试/);
+    assert.doesNotMatch(textContent(popTree), forbiddenEnglish);
+
+    // Switch Beta failure mode to DAEMON_REQUEST_TIMEOUT and click manual Refresh button inside UsagePopover (real MutationObserver).
+    betaErrorFactory = () =>
+      new DaemonConnectionError("No response to plugin.rpc.invoke.request after 30000ms", "DAEMON_REQUEST_TIMEOUT");
+    const popRefreshBtn = findAll(popTree, n => n.props.accessibilityLabel === "刷新用量")[0]!;
+    popRefreshBtn.props.onPress();
+    await settle();
+    popTree = renderPop();
+    assert.match(textContent(popTree), /刷新用量失败：Beta：主机连接响应超时，请重试/);
+    assert.doesNotMatch(textContent(popTree), forbiddenEnglish);
+
+    // Switch Beta failure mode to DaemonRpcError(plugin_not_running) and click Update prices on UsageScreen (real MutationObserver).
+    betaErrorFactory = () =>
+      new DaemonRpcError({
+        requestId: "req-price-1",
+        error: "Plugin ccusage-stats is not running",
+        requestType: "plugin.rpc.invoke.request",
+        code: "plugin_not_running",
+      });
+    const updatePricesBtn = findAll(overviewTree, n => n.props.testID === "ccusage-update-prices-button")[0]!;
+    updatePricesBtn.props.onPress();
+    await settle();
+    overviewTree = renderOverviewScreen();
+    assert.match(textContent(overviewTree), /刷新用量失败：Beta：该主机上的 Token 用量插件尚未就绪/);
+    assert.doesNotMatch(textContent(overviewTree), forbiddenEnglish);
+  } finally {
+    for (const unsub of observerCleanups) unsub();
+    queryClient.clear();
+    stopAlpha();
+    stopBeta();
+  }
+});

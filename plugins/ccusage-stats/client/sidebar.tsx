@@ -16,7 +16,7 @@ import {
 import { useFleetActions, useFleetUsageReport, useSidebarFleetScope } from "./fleet-data";
 import { formatAgo, formatCost, formatPercent, formatPeriodLong, formatTokens, formatUsageCost } from "./format";
 import { HostBreakdown, HostScopeBar, HostUnavailableNotice } from "./host-scope";
-import { formatFleetError, useUsageMessages } from "./messages";
+import { extractFleetError, formatFleetError, useUsageMessages } from "./messages";
 import { RefreshUsageButton, UsageRefreshStatus } from "./refresh";
 import { AgentList, FONT, Headline, TodayUsage } from "./summary";
 import { Button, FOOTER, FooterItem, kit, Notice, PanelHeader, PopoverShell, tabular } from "./ui-kit";
@@ -36,7 +36,7 @@ function todayOf(report: UsageReport) {
 export function UsageSidebarItem({ theme, host, openPopover }: PluginSidebarItemProps) {
   const { t, locale } = useUsageMessages();
   const [scope] = useSidebarFleetScope(host);
-  const { data, todayPeriod, error, preview, todayTokens, byHost, fleet } = useFleetUsageReport(host, scope);
+  const { data, todayPeriod, error, preview, todayTokens, byHost, fleet, failedHostIds, healthyReadyCount } = useFleetUsageReport(host, scope);
   const [available, setAvailable] = useState<number | null>(null);
   const onLayout = useCallback(
     (event: LayoutChangeEvent) => setAvailable(event.nativeEvent.layout.width),
@@ -60,8 +60,7 @@ export function UsageSidebarItem({ theme, host, openPopover }: PluginSidebarItem
   const cost = today ? (preview && today.usage.cost !== null ? `~${formatUsageCost(today.usage).replace(/^~/, "")}` : formatUsageCost(today.usage)) : "—";
 
   const multiHost = fleet.totalCount > 1;
-  const failedReadyCount = byHost.filter(h => h.status === "error").length;
-  const healthyReadyCount = Math.max(0, fleet.readyCount - failedReadyCount);
+  const failedReadyCount = failedHostIds.length;
   const partialFleet = isAllScope && multiHost && healthyReadyCount < fleet.totalCount;
   const singleWarn = !isAllScope && Boolean(unavailableHost || failedReadyCount > 0 || error);
   const hasScopePill = !isAllScope && multiHost && Boolean(selectedHost);
@@ -191,7 +190,7 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
   const [scope, setScope] = useSidebarFleetScope(host);
   const [requestedKind, setKind] = useState<UsageView>("daily");
   const [pickedKey, setPickedKey] = useState<string | null>(null);
-  const { data, error, isPending, preview, progress, byHost, fleet, refetch } = useFleetUsageReport(
+  const { data, error, isPending, preview, progress, byHost, fleet, failedHostIds, healthyReadyCount, refetch } = useFleetUsageReport(
     host,
     scope,
     { view: requestedKind, period: pickedKey ?? undefined },
@@ -220,7 +219,7 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
         }
       })
       .catch((err) => {
-        setActionErrors(err instanceof Error ? err.message : String(err));
+        setActionErrors(extractFleetError(err));
         toast.error(t("refreshErrorToast"));
       })
       .finally(() => { void refetch(); });
@@ -242,8 +241,9 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
     <HostScopeBar
       theme={theme}
       hosts={fleet.hosts}
-      readyCount={fleet.readyCount}
+      readyCount={healthyReadyCount}
       totalCount={fleet.totalCount}
+      failedHostIds={failedHostIds}
       scope={scope}
       onChange={(next) => {
         setScope(next);
@@ -298,7 +298,7 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
         {isPending ? (
           <UsageRefreshStatus theme={theme} progress={progress} surface="inset" />
         ) : (
-          <Notice theme={theme} tone="danger" body={error ? formatFleetError(error, locale) : t("usageIsUnavailable")} />
+          <Notice theme={theme} tone="danger" body={formatFleetError(actionErrors ?? error, locale) || t("usageIsUnavailable")} />
         )}
       </PopoverShell>
     );

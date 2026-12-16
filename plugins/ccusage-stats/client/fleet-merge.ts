@@ -5,6 +5,7 @@ import {
   type ReportResponse, type SessionUsage, type TodayPreview, type Usage, type UsagePeriod,
   type UsageReport, type UsageView,
 } from "../shared/usage";
+import { extractFleetError } from "./fleet-error";
 import { filterPeriod } from "./report-filter";
 
 export type FleetSource = { hostId: string; hostLabel: string };
@@ -39,8 +40,11 @@ function sourced<T>(rows: T[], { hostId, hostLabel }: FleetSource) {
   return rows.map(row => ({ ...row, hostId, hostLabel }));
 }
 function errors(inputs: readonly (FleetSource & { error?: unknown })[]) {
-  return inputs.flatMap(({ hostLabel, error }) => error == null ? [] :
-    [hostLabel + ": " + (error instanceof Error ? error.message : String(error))]).join("\n") || null;
+  return inputs.flatMap(({ hostLabel, error }) => {
+    if (error == null) return [];
+    const detail = extractFleetError(error);
+    return detail ? [`${hostLabel}: ${detail}`] : [];
+  }).join("\n") || null;
 }
 
 function mergePeriod(period: string, rows: UsagePeriod[]): UsagePeriod {
@@ -100,7 +104,7 @@ export function mergeUsageReports(inputs: readonly FleetReportInput[], selection
       : rawSelectedPeriod;
     const selected = hostSelected?.usage;
     const selectedAvailable = Boolean(data && (effectiveView !== "total" || data.total));
-    const refreshError = error != null ? (error instanceof Error ? error.message : String(error)) :
+    const refreshError = error != null ? extractFleetError(error) :
       report && "refreshError" in report ? report.refreshError : null;
     return {
       hostId, hostLabel, today, selected, selectedAvailable,

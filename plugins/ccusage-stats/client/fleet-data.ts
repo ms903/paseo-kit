@@ -7,6 +7,7 @@ import type { ZodType } from "zod";
 import { requestsRpc, type RequestFilters } from "../shared/requests";
 import { sessionListRpc, updatePricesRpc, usageReportRpc } from "../shared/usage";
 import { invalidateUsagePricingQueries, readUsage, reportRefreshInterval, USAGE_REPORT_KEY } from "./data";
+import { extractFleetError } from "./fleet-error";
 import { mergeRequestPages, mergeSessionLists, mergeUsageReports, type FleetPeriod, type SessionListInput } from "./fleet-merge";
 import { readRequestWindow, readSessionWindow } from "./fleet-pages";
 import {
@@ -100,9 +101,23 @@ export function useFleetUsageReport(currentHost: CurrentHost, scope: FleetScope 
   const merged = mergeUsageReports(targets.map((host, i) => ({
     ...source(host), report: queries[i].data, error: queries[i].error,
   })), selection);
+  const failedHostIds = targets
+    .filter((_, i) =>
+      merged.byHost[i]?.status === "error" ||
+      (!queries[i]?.data && (queries[i]?.errorUpdateCount ?? 0) > 0),
+    )
+    .map(host => host.serverId);
+  const healthyReadyCount = Math.max(0, fleet.readyCount - failedHostIds.length);
   const status = queryStatus(queries);
-  return { ...status, ...merged, fleet, data: merged.report,
-    isPending: !merged.report && !!targets.length && !status.error && merged.byHost.some(h => h.refreshing) };
+  return {
+    ...status,
+    ...merged,
+    fleet,
+    failedHostIds,
+    healthyReadyCount,
+    data: merged.report,
+    isPending: !merged.report && !!targets.length && !status.error && merged.byHost.some(h => h.refreshing),
+  };
 }
 
 export function useFleetSessionList(currentHost: CurrentHost, scope: FleetScope, input: SessionListInput, enabled = true) {
@@ -120,7 +135,18 @@ export function useFleetSessionList(currentHost: CurrentHost, scope: FleetScope,
   const data = mergeSessionLists(targets.map((host, i) => ({
     ...source(host), page: queries[i].data, error: queries[i].error,
   })), input);
-  return { ...queryStatus(queries), fleet, partialError: data.partialError, data: queries.some(q => q.data) ? data : undefined };
+  const failedHostIds = targets
+    .filter((_, i) => !queries[i]?.data && (queries[i]?.isError || Boolean(queries[i]?.error) || (queries[i]?.errorUpdateCount ?? 0) > 0))
+    .map(host => host.serverId);
+  const healthyReadyCount = Math.max(0, fleet.readyCount - failedHostIds.length);
+  return {
+    ...queryStatus(queries),
+    fleet,
+    failedHostIds,
+    healthyReadyCount,
+    partialError: data.partialError,
+    data: queries.some(q => q.data) ? data : undefined,
+  };
 }
 
 /** The host scope is independent of filters.scope (main / subagent). */
@@ -145,10 +171,16 @@ export function useFleetRequests(currentHost: CurrentHost, scope: FleetScope, fi
   const data = mergeRequestPages(targets.map((host, i) => ({
     ...source(host), page: queries[i].data, error: queries[i].error,
   })), filters);
+  const failedHostIds = targets
+    .filter((_, i) => !queries[i]?.data && (queries[i]?.isError || Boolean(queries[i]?.error) || (queries[i]?.errorUpdateCount ?? 0) > 0))
+    .map(host => host.serverId);
+  const healthyReadyCount = Math.max(0, fleet.readyCount - failedHostIds.length);
   const status = queryStatus(queries);
   return {
     ...status,
     fleet,
+    failedHostIds,
+    healthyReadyCount,
     partialError: data.partialError,
     data: queries.some(q => q.data) ? data : undefined,
     refresh: () => {
@@ -174,7 +206,7 @@ export function useFleetActions(currentHost: CurrentHost, scope: FleetScope = "a
           invalidateUsagePricingQueries(client, host.serverId);
           return { ...source(host), error: "refreshError" in response ? response.refreshError : null };
         } catch (error) {
-          return { ...source(host), error: error instanceof Error ? error.message : String(error) };
+          return { ...source(host), error: extractFleetError(error) };
         }
       }));
       return { results, errors: results.filter(r => r.error).map(r => r.hostLabel + ": " + r.error) };

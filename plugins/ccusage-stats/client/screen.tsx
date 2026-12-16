@@ -1,9 +1,10 @@
-import { RequestRecords } from "./requests";
+import { createInitialRequestFilters, RequestRecords } from "./requests";
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, View, type PressableStateCallbackType, type ViewStyle } from "react-native";
+import type { RequestFilters } from "../shared/requests";
 import type { UsagePeriod, UsageView } from "../shared/usage";
 import { AgentFilterButton, AgentFilterOptions } from "./agent-filter";
 import { Legend, PERIOD_LABEL_KEYS, PERIOD_OPTIONS, PeriodBars, Segmented } from "./charts";
@@ -13,6 +14,7 @@ import {
   resolveFleetScope,
   useFleetActions,
   useFleetHosts,
+  useFleetRequests,
   useFleetUsageReport,
   type CurrentHost,
   type FleetScope,
@@ -22,7 +24,7 @@ import {
   agentLabel, formatPeriodLong, formatPeriodRange, periodDateBounds, reportTimeFormatter,
 } from "./format";
 import { HostBreakdown, HostScopeBar, HostUnavailableNotice, type FleetHostUsageEntry } from "./host-scope";
-import { formatFleetError, useUsageMessages, type UsageMessageKey } from "./messages";
+import { extractFleetError, formatFleetError, useUsageMessages, type UsageMessageKey } from "./messages";
 import { filterUsageReport, reportAgentOptions } from "./report-filter";
 import { AgentList, Composition, FONT, TodayUsage } from "./summary";
 import { RefreshUsageButton, UsageRefreshStatus } from "./refresh";
@@ -380,6 +382,7 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
   const [agent, setAgent] = useState<string | null>(params.agent ? params.agent : null);
   const [requestedKind, setRequestedKind] = useState<UsageView>(initialKind);
   const [pickedKey, setPickedKey] = useState<string | null>(params.period ?? null);
+  const [requestFilters, setRequestFilters] = useState<RequestFilters>(() => createInitialRequestFilters(params));
   const [actionErrors, setActionErrors] = useState<string | null>(null);
   const [updatingPrices, setUpdatingPrices] = useState(false);
 
@@ -393,14 +396,17 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
     if (scope !== rawScope) setScope(scope);
   }, [rawScope, scope]);
 
-  const { data, error, isPending, preview, progress, byHost, fleet, refetch } = useFleetUsageReport(
+  const { data, error, isPending, preview, progress, byHost, fleet, failedHostIds, healthyReadyCount, refetch } = useFleetUsageReport(
     host,
     scope,
     { view: requestedKind, period: pickedKey ?? undefined, agent },
     view === "overview",
   );
+  const requestsQuery = useFleetRequests(host, scope, requestFilters, view === "requests");
   const fleetActions = useFleetActions(host, scope);
 
+  const activeFailedHostIds = view === "requests" ? requestsQuery.failedHostIds : failedHostIds;
+  const effectiveReadyCount = view === "requests" ? requestsQuery.healthyReadyCount : healthyReadyCount;
   const selectedHost = scope === "all" ? undefined : fleet.hosts.find(h => h.serverId === scope);
   const unavailableHost = selectedHost && selectedHost.status !== "ready" ? selectedHost : undefined;
   const multiHost = scope === "all" && fleet.totalCount > 1;
@@ -415,7 +421,7 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
         }
       })
       .catch((err) => {
-        setActionErrors(err instanceof Error ? err.message : String(err));
+        setActionErrors(extractFleetError(err));
         toast.error(t("refreshErrorToast"));
       })
       .finally(() => { void refetch(); });
@@ -428,11 +434,11 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
       .then(({ errors }) => {
         if (errors.length) {
           setActionErrors(errors.join("\n"));
-          if (errors.length >= Math.max(1, fleet.readyCount)) toast.error(t("updatePricesFailed"));
+          if (errors.length >= Math.max(1, effectiveReadyCount)) toast.error(t("updatePricesFailed"));
         }
       })
       .catch((err) => {
-        setActionErrors(err instanceof Error ? err.message : String(err));
+        setActionErrors(extractFleetError(err));
         toast.error(t("updatePricesFailed"));
       })
       .finally(() => {
@@ -483,9 +489,9 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
   const subtitle = fleet.totalCount <= 1
     ? host.label
     : scope === "all"
-      ? (fleet.readyCount === fleet.totalCount
-          ? t("hostsAllReadySubtitle", { count: fleet.readyCount })
-          : t("hostsPartialSubtitle", { ready: fleet.readyCount, total: fleet.totalCount }))
+      ? (effectiveReadyCount === fleet.totalCount
+          ? t("hostsAllReadySubtitle", { count: effectiveReadyCount })
+          : t("hostsPartialSubtitle", { ready: effectiveReadyCount, total: fleet.totalCount }))
       : (selectedHost?.label ?? host.label);
 
   return (
@@ -523,8 +529,9 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
           <HostScopeBar
             theme={theme}
             hosts={fleet.hosts}
-            readyCount={fleet.readyCount}
+            readyCount={effectiveReadyCount}
             totalCount={fleet.totalCount}
+            failedHostIds={activeFailedHostIds}
             scope={scope}
             onChange={(next) => {
               setScope(next);
@@ -539,6 +546,8 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
             key={`${host.id}:${params.provider ?? ""}:${params.session ?? ""}:${params.treeAgentId ?? ""}`}
             {...props}
             scope={scope}
+            fleetQuery={requestsQuery}
+            controlledFilters={{ filters: requestFilters, setFilters: setRequestFilters }}
           />
         ) : unavailableHost ? (
           <HostUnavailableNotice theme={theme} host={unavailableHost} />

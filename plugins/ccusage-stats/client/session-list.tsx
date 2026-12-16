@@ -416,8 +416,15 @@ export function SessionList({
         </View>
       ) : null}
       {query.error && ready ? (
-        <Notice theme={theme} tone="danger" body={t("loadSessionsFailed")}
-          action={<SessionControl theme={theme} icon="RefreshCw" label={t("tryAgain")} onPress={() => void query.refetch()} />} />
+        <Notice
+          theme={theme}
+          tone="danger"
+          body={(() => {
+            const detail = formatFleetError(query.error, locale);
+            return detail ? `${t("loadSessionsFailed")} ${detail}` : t("loadSessionsFailed");
+          })()}
+          action={<SessionControl theme={theme} icon="RefreshCw" label={t("tryAgain")} onPress={() => void query.refetch()} />}
+        />
       ) : !result || !result.complete ? (
         report.sessionRefreshError || report.refreshError || query.partialError ? null : (
           <View accessibilityLabel={t("readingSessionHistory")} style={{ gap: 6 }}>

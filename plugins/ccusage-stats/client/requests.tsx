@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { Pressable, ScrollView, Text, TextInput, View, type PressableStateCallbackType } from "react-native";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { AgentChat, Icon, Modal, Select, useToast } from "@getpaseo/plugin/client/ui";
@@ -26,6 +26,24 @@ function parseProviderParam(provider?: string): RequestFilters["provider"] {
     : undefined;
 }
 
+export function createInitialRequestFilters(params: PluginScreenProps["params"]): RequestFilters {
+  const treeAgentId = params.treeAgentId?.trim() || undefined;
+  const provider = parseProviderParam(params.provider);
+  const session = !treeAgentId && params.session
+    ? canonicalRequestSession(params.provider ?? "", params.session)
+    : undefined;
+  return {
+    treeAgentId,
+    scope: "all",
+    provider,
+    session,
+    range: treeAgentId || session ? "90d" : "7d",
+    result: "all",
+    order: "newest",
+    offset: 0,
+  };
+}
+
 /** Agy Powertools' search + scoped filters + dense ledger, adapted to Paseo surfaces. */
 export function RequestRecords({
   theme,
@@ -34,7 +52,16 @@ export function RequestRecords({
   navigation,
   params,
   scope,
-}: PluginScreenProps & { scope?: FleetScope }) {
+  fleetQuery,
+  controlledFilters,
+}: PluginScreenProps & {
+  scope?: FleetScope;
+  fleetQuery?: ReturnType<typeof useFleetRequests>;
+  controlledFilters?: {
+    filters: RequestFilters;
+    setFilters: Dispatch<SetStateAction<RequestFilters>>;
+  };
+}) {
   const { t, locale } = useRequestText(), toast = useToast();
   const effectiveScope: FleetScope = scope ?? (params.host || "all");
   const [width, setWidth] = useState(layout.compact ? 360 : 1080);
@@ -45,18 +72,9 @@ export function RequestRecords({
     ? (agentId: string, targetHostId?: string) => navigation!.openAgent({ agentId, serverId: targetHostId ?? host.id })
     : undefined;
   const canPreview = hasNativeComponent(Modal) && hasNativeComponent(AgentChat);
-  const initialTreeAgentId = params.treeAgentId?.trim() || undefined;
-  const initialProvider = parseProviderParam(params.provider);
-  const initialSession = !initialTreeAgentId && params.session
-    ? canonicalRequestSession(params.provider ?? "", params.session)
-    : undefined;
-  const [filters, setFilters] = useState<RequestFilters>({
-    treeAgentId: initialTreeAgentId,
-    scope: "all",
-    provider: initialProvider,
-    session: initialSession,
-    range: initialTreeAgentId || initialSession ? "90d" : "7d", result: "all", order: "newest", offset: 0,
-  });
+  const [internalFilters, setInternalFilters] = useState<RequestFilters>(() => createInitialRequestFilters(params));
+  const filters = controlledFilters?.filters ?? internalFilters;
+  const setFilters = controlledFilters?.setFilters ?? setInternalFilters;
   const routeRef = useRef({
     treeAgentId: params.treeAgentId,
     provider: params.provider,
@@ -109,7 +127,8 @@ export function RequestRecords({
     return () => clearTimeout(timer);
   }, [text]);
 
-  const query = useFleetRequests(host, effectiveScope, filters);
+  const internalQuery = useFleetRequests(host, effectiveScope, filters, !fleetQuery);
+  const query = fleetQuery ?? internalQuery;
   const selectedHost = effectiveScope === "all" ? undefined : query.fleet.hosts.find(h => h.serverId === effectiveScope);
   const unavailableHost = selectedHost && selectedHost.status !== "ready" ? selectedHost : undefined;
   const data = unavailableHost ? undefined : query.data;
@@ -432,8 +451,19 @@ export function RequestRecords({
           </View>
         ) : null}
 
-        {query.error && <Notice theme={theme} tone="danger" body={t("failed")}
-          action={<Button theme={theme} size="sm" icon="RefreshCw" label={t("retry")} onPress={refresh} />} />}
+        {query.error && (() => {
+          const errDetail = formatFleetError(query.error, locale);
+          const sep = locale.toLowerCase().startsWith("zh") ? "：" : ": ";
+          return (
+            <Notice
+              theme={theme}
+              testID="request-load-error"
+              tone="danger"
+              body={errDetail ? `${t("failed")}${sep}${errDetail}` : t("failed")}
+              action={<Button theme={theme} size="sm" icon="RefreshCw" label={t("retry")} onPress={refresh} />}
+            />
+          );
+        })()}
         {data && <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
           <View style={{ flex: 1, gap: 3 }}>
             {data.indexing && <Text accessibilityLiveRegion="polite" style={[font.caption, tabular, { color: k.c.accent, fontWeight: "500" }]}>
