@@ -2,7 +2,7 @@
 
 [中文](README.md) · [Maintainer guide (Chinese)](docs/maintenance.md) · [Changelog](CHANGELOG.md)
 
-ms903 maintains this collection against **Paseo 0.21.3**. **Antigravity Workbench (`0.11.0`)** uses Paseo `0.21` workspace layout and lifecycle hooks (`paseo >= 0.21.0`, `app >= 0.20.0`) with a pure-plugin native subagent inspector supporting side-by-side split views (`beside`), retiring the obsolete `0.18` host monkey patch. Other plugins retain their respective minimum baselines. Plugins installed through the Kit registry follow their individual published releases. [Host release](https://github.com/getpaseo/paseo/releases/tag/v0.21.3)
+ms903 maintains this collection against **Paseo 0.21.3**. **Token Usage (`0.9.0`)** aggregates live token usage, cost estimates, session performance and request records across all connected Paseo hosts (`paseo >= 0.21.0`, `app >= 0.20.0`), **Antigravity Workbench (`0.11.1`)** uses Paseo `0.21` workspace layout and lifecycle hooks (`paseo >= 0.21.0`, `app >= 0.20.0`) with a pure-plugin native subagent inspector supporting side-by-side split views (`beside`, retiring the obsolete `0.18` host monkey patch), and all eight active plugins share unified Paseo `0.21` popover breathing margins and borderless inset cards. Plugins installed through the Kit registry follow their individual published releases. [Host release](https://github.com/getpaseo/paseo/releases/tag/v0.21.3)
 
 | Plugin | Purpose |
 | --- | --- |
@@ -12,7 +12,7 @@ ms903 maintains this collection against **Paseo 0.21.3**. **Antigravity Workbenc
 | [paseo-latex-companion](plugins/paseo-latex-companion) | Render inline, display and table formulas on web and desktop alongside official Better Paseo with its Markdown renderer enabled. |
 | [host-monitor](plugins/host-monitor) | Read CPU, memory, disk, network and available GPU metrics for the selected host. |
 | [Colab Status](plugins/colab-status) | See remaining compute units and active Colab runtimes in the sidebar footer. Open it for balances, hourly usage and runtimes by account. Requires an authorized colab-ctl installation on the Ubuntu daemon. |
-| [ccusage-stats](plugins/ccusage-stats) | Filter token and cost trends, an activity calendar and model breakdowns by agent source. See time to first token, agent activity and 14-day same-model performance in each session, plus native request records and cache anomalies for Antigravity, Codex and Grok. Installation runs npm on the daemon host. |
+| [ccusage-stats](plugins/ccusage-stats) | Aggregate token and cost trends, per-host and per-model breakdowns, session speed/diagnostics and native Antigravity, Codex and Grok request records across all connected Paseo hosts or filter to a single host (`paseo >= 0.21.0`, `app >= 0.20.0`). Installation runs npm on each daemon host. |
 | [Antigravity Workbench](plugins/antigravity-accounts) | Accounts, live quotas, routing, tasks, native subagent & swarm inspector (with side-by-side split view), artifact previews and attachments on an Ubuntu daemon (`paseo >= 0.21.0`, `app >= 0.20.0`). |
 
 Workspace Sessions retains the `heartbeat-status` install ID. Workbench retains `antigravity-accounts`. After upgrading, disable the standalone `tab-recovery` and `antigravity-artifacts` to hand over their panels. [Migration](docs/plugin-registry.md#两个合并插件的交接)

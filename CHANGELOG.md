@@ -1,5 +1,15 @@
 # 更新记录
 
+## 2026-12-16 跨主机 Token 汇总与 Paseo 0.21 浮层界面精修（8 个主力插件更新）
+
+本轮完成 Token Usage 跨多台已连接 Paseo 主机的全界面合并汇总，并针对 Paseo 0.21+ 裸画布弹窗机制统一精修 8 款主力活跃插件的浮层外壳与卡片描边层级（已并入退役的两个兼容旧包 `antigravity-artifacts` `0.2.3` 与 `tab-recovery` `0.2.2` 未改动运行时代码，保持原版本号）：
+
+- **Token Usage (`ccusage-stats`) 0.9.0**：接入跨主机对等发现与合并引擎，左下角侧栏底栏默认实时汇总全部在线就绪主机的今日 Token 与费用，并在部分主机离线或未就绪时提供紧凑覆盖角标；侧栏弹窗、Token Usage 主页面与请求记录看板支持「全部主机／单台主机」范围筛选、在线覆盖提示以及并发多机刷新／价格更新（部分主机失败时以非阻塞告警提示，不影响其余健康主机渲染）；多机汇总总览新增「按主机」用量与费用排行卡片；会话列表与请求记录行标注所属主机徽章，展开远端会话时通过 `usePeerRpc` 定向查询对应主机的会话速度、14 天性能诊断、活动列表与 AGY 请求计时，请求记录只读预览 `AgentChat` 与「打开会话」按钮精确绑定行级 `hostId` 实现跨机预览与跳转。
+- **共享浮层设计套件（8 款主力插件同步自包含 `client/ui-kit.tsx`）**：新增适配 Paseo 0.21 裸画布弹窗的 `PopoverShell`（统一桌面与紧凑端外层安全呼吸边距、宽度约束与内置 `ScrollView` 安全滚动，不强刷 `surface0` 底色）、无描边下沉卡片 `Card variant="inset"`（`c.inset`）以及紧凑主机标签 `HostBadge`，消除弹窗内卡片与宿主浮层外框紧贴形成的双重描边。
+- **Colab 状态 (`colab-status`) 0.2.3 与主机监控 (`host-monitor`) 0.2.3**：`colab-status` 弹窗改用 `PopoverShell` 与 `inset` KPI／账号卡片，为余额占比条与 CU/h 速率折线留出退距；`host-monitor` 浮层移除根部 `surface0` 硬底色并改用下沉指标卡，舒展趋势折线与上下行网络流量基线间距。
+- **Antigravity 工作台 (`antigravity-accounts`) 0.11.1**：在 Paseo 0.21.3 原生 `workspaceLayout` 子代理并排分屏检视器与异步 `addHook` 基础上，将额度弹窗、快速换号弹窗、任务快照（含加载／空态／错误态）与子代理弹窗统一接入 `PopoverShell` 与 `inset` 内层卡片层级。
+- **会话管理 (`heartbeat-status`) 0.5.1、文件下载 (`file-download`) 0.3.1、媒体工作室 (`media-studio`) 0.3.1 与 LaTeX Companion (`paseo-latex-companion`) 1.2.2**：同步最新 `client/ui-kit.tsx`，统一巡检精修自定义侧栏选中指示条与已关闭会话恢复面板、下载历史面板、媒体工作区时间轴与传输面板，以及公式预览设置卡片的表格细分隔线与控件呼吸间距，并重新构建 `paseo-latex-companion` 客户端产物。
+
 ## 2026-12-06 维护更新（9 个插件补丁版本）
 
 本轮围绕稳定性、移动端兼容、原生日志解析边界与打包规范发布 9 个插件的补丁版本（`antigravity-artifacts` 运行时代码未变，保持 `0.2.2`）：

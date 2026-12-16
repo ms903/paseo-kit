@@ -1,6 +1,6 @@
 {
   "name": "paseo-latex-companion",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Universal LaTeX math rendering for Paseo native Markdown, Better Paseo, thought summaries, tables, and Markdown panels on web and desktop.",
   "private": true,
   "license": "Apache-2.0",

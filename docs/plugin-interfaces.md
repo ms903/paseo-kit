@@ -2,14 +2,14 @@
 
 | 插件 | 版本 | 在 Paseo 中可以看到的变化 |
 | --- | --- | --- |
-| Antigravity 工作台 | 0.11.0 | 升级 Paseo 0.21.3 SDK 与 `workspaceLayout`：纯插件原生子代理面板支持「并排分屏（`beside`）」「标签页」「右侧抽屉」、动态标签页标题、Zod `params.childId` 原地切换与已关闭会话停轮询（无需旧 `0.18` 补丁）；全量迁移异步 `addHook`，支持 `paseo plugin require antigravity-accounts` 必选保护。[截图](images/quota-phone.png) |
-| Token Usage | 0.8.0 | 提供 Antigravity、Codex、Grok 请求记录：紧凑表格、来源与模型筛选、缓存异常、费用与计时详情；手机端使用可展开列表。[设计与数据口径](request-records.md) |
-| [Colab 状态](../plugins/colab-status) | 0.2.2 | 左下角显示剩余 CU 和活动机器数。详情中可对照账号色标看余额分布，并查看近期 CU/h 变化。 |
-| 主机监控 | 0.2.2 | 上传与下载按同一刻度上下对照，显示可比的实际速率。修复较慢刷新间隔导致速率或 CPU 用量误报为零的问题。[截图](images/network-traffic.png) |
-| 会话管理 | 0.5.0 | 可在已关闭会话中按标题、模型和服务商搜索；多个关键词可组合匹配，保留最近关闭的顺序。[截图](images/closed-session-filter.png) |
-| 文件下载 | 0.3.0 | 将进行中的下载置顶，单独列出历史记录。清理历史时仍可查看和取消活动下载。[截图](images/download-queue.png) |
-| 媒体工作室 | 0.3.0 | 传输队列可展开查看完整列表，正在进行和可续传的任务都有入口。[截图](images/media-transfers.png) |
-| LaTeX Companion | 1.2.1 | 在设置页的表格单元格内实时预览字号和公式开关。[截图](images/formula-settings.png) |
+| Antigravity 工作台 | 0.11.1 | 基于 Paseo 0.21.3 `workspaceLayout` 提供纯插件原生子代理并排分屏（`beside`）、标签页与抽屉检视器，全量采用异步 `addHook` 与必选插件保护；额度、换号、任务与子代理四处浮层统一接入 `PopoverShell` 安全边距与下沉无框 `inset` 卡片，消除双重贴边描边。[截图](images/quota-phone.png) |
+| Token Usage | 0.9.0 | 默认跨所有已连接就绪主机实时汇总侧栏今日用量与费用、总览趋势、会话列表与请求记录，支持「全部主机／单机」范围筛选、「按主机」分布排行、远端会话速度与诊断对等 RPC 路由及跨主机只读预览与会话跳转；浮层统一采用 `PopoverShell` 与 `inset` 层级。[设计与数据口径](request-records.md) |
+| [Colab 状态](../plugins/colab-status) | 0.2.3 | 左下角显示剩余 CU 和活动机器数，详情对照账号色标看余额分布与近期 CU/h 曲线；弹窗换用 `PopoverShell` 舒适外边距与 `inset` 下沉卡片，消除账号卡与宿主弹窗外框贴边重叠。 |
+| 主机监控 | 0.2.3 | 上传与下载按同一刻度上下对照显示实际速率，修复慢采样率下速率与 CPU 误报为零；侧栏浮层移除硬编码底色并改用 `PopoverShell` 与下沉指标卡，折线与基线留出舒适退距。[截图](images/network-traffic.png) |
+| 会话管理 | 0.5.1 | 可在已关闭会话中按标题、模型和服务商多关键词组合搜索；精修自定义侧栏选中指示条、分组间距以及已关闭会话恢复面板与外观设置页的卡片留白。[截图](images/closed-session-filter.png) |
+| 文件下载 | 0.3.1 | 将进行中的下载置顶并单独列出历史记录，清理历史时仍可查看和取消活动下载；统一历史面板顶栏、分组标题与列表卡片边距。[截图](images/download-queue.png) |
+| 媒体工作室 | 0.3.1 | 传输队列可展开查看完整列表并提供进行中与可续传任务入口；精修工作区媒体面板、时间轴卡片与设置页的边距和分隔线层级。[截图](images/media-transfers.png) |
+| LaTeX Companion | 1.2.2 | 在设置页的表格单元格内实时预览字号和公式开关，优化预览卡片的表格细分隔线与单选组呼吸间距。[截图](images/formula-settings.png) |
 | Antigravity Artifacts（兼容旧版） | 0.2.3 | 已并入 Antigravity 工作台，目录仅作存量安装升级兼容保留。同步升级至 Paseo 0.21.3 SDK（`workspaceLayout.open`、`paseo >= 0.20.0`、`app >= 0.20.0`），独立版和工作台内置版共用同一文件列表布局。 |
 | Tab Recovery（兼容旧版） | 0.2.2 | 已并入会话管理，目录仅作存量安装升级兼容保留。独立版的已关闭会话面板同步支持标题、模型和服务商搜索。 |
 

@@ -1,6 +1,6 @@
 # ccusage-stats
 
-Token usage and estimated cost of your coding agents, powered by ccusage.
+Token usage and estimated cost of your coding agents across connected Paseo hosts, powered by ccusage.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="preview/session-dark.png">
@@ -8,6 +8,14 @@ Token usage and estimated cost of your coding agents, powered by ccusage.
 </picture>
 
 See [OVERVIEW.md](OVERVIEW.md) for what it shows, how it works and its limits.
+
+## 跨主机汇总与主机筛选
+
+当客户端连接多台启用 `ccusage-stats` 的 Paseo daemon 时，侧栏底栏默认实时汇总全部在线就绪主机的今日 Token 与估算费用，并在部分主机离线或未安装插件时以紧凑角标（如 `3/4`）提示在线覆盖范围。
+
+- **侧栏弹窗与主面板范围切换**：可在「全部主机」与任意单台主机之间即时切换（各主机带就绪／离线／插件未就绪状态标识），弹窗在多机汇总态下附带按主机贡献摘要并把当前周期与主机筛选透传至主面板。
+- **按主机对比与容错刷新**：总览视图在多机汇总态下提供「按主机」Token／费用排行（点击主机可切入单机视图）；顶部「刷新」与「更新价格」并发触发所选范围内的在线主机，单机失败时以非阻塞告警提示而不遮挡其余健康主机的数据。
+- **跨主机会话性能与请求记录**：会话列表与请求记录看板按时间合并多机条目并标注所属主机徽章；展开远端会话时通过对应主机的对等 RPC 读取会话速度、14 天诊断、活动列表与 AGY 请求计时，且请求记录只读会话预览与「打开会话」跳转均精确路由至该记录所属的远端主机。
 
 ## Orchestrator 用量
 
@@ -89,7 +97,7 @@ cd plugins/ccusage-stats && npm install
 paseo plugin install "$PWD"
 ```
 
-Requires Paseo 0.18.1 or later with plugins enabled on the daemon.
+Requires Paseo 0.21.0 or later (App 0.20.0+) with plugins enabled on each daemon.
 
 ## Develop
 
