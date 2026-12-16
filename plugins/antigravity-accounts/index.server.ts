@@ -17,6 +17,14 @@ import { AccountCooldowns, pickAccount, remainingFor } from "./server/routing";
 import { noteRouting, TurnRecovery, turnBusy } from "./server/recovery";
 
 type Paseo = PluginHandlerContext["paseo"];
+const AGY_METADATA_KEYS = new Set<string>([
+  ACCOUNT,
+  PENDING,
+  LEGACY_RUNTIME,
+  INITIAL_ROUTE,
+  CREATED_MODEL,
+  MANUAL_ACCOUNT,
+]);
 
 export default function contribute(server: PluginServerContext) {
   const { data, gemini } = paths();
@@ -220,7 +228,14 @@ export default function contribute(server: PluginServerContext) {
   server.handle(sessionSwitch, ({ agentId, next, when }, { paseo }) => changeAccount(paseo, agentId, next, when));
 
   server.handle(tasks, async ({ agentId }, { paseo }) => {
-    const { ref } = await agent(paseo, agentId);
+    const ref = paseo.agents.ref(agentId);
+    const current = (await ref.refresh())?.agent;
+    if (!current || current.internal) return { steps: [] };
+    const managed =
+      await profiles.manages(current.provider) ||
+      isAgy(current.persistence?.provider) ||
+      isAgy(current.runtimeInfo?.provider);
+    if (!managed) return { steps: [] };
     const tail = await ref.timeline.refetch({ direction: "tail", limit: 160 });
     for (const { item } of [...tail.entries].reverse()) {
       if (item.type !== "tool_call" || item.name !== "update_steps" || item.status !== "completed") continue;
@@ -329,7 +344,17 @@ export default function contribute(server: PluginServerContext) {
 
   const stop = [
     server.addHook("agent.create.before", async ({ request }) => {
-      if (!await profiles.manages(request.config.provider)) return;
+      if (!await profiles.manages(request.config.provider)) {
+        const meta = request.metadata;
+        if (!meta) return;
+        const staleKeys = Object.keys(meta).filter(
+          (key) => AGY_METADATA_KEYS.has(key) || key.startsWith("antigravity-accounts."),
+        );
+        if (staleKeys.length === 0) return;
+        const cleaned = { ...meta };
+        for (const key of staleKeys) delete cleaned[key];
+        return { ...request, metadata: cleaned };
+      }
       const requested = request.metadata?.[ACCOUNT];
       const explicit = accountId.safeParse(requested).data;
       return { ...request, metadata: { ...request.metadata, [ACCOUNT]: explicit ?? null,

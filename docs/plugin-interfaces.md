@@ -2,7 +2,7 @@
 
 | 插件 | 版本 | 在 Paseo 中可以看到的变化 |
 | --- | --- | --- |
-| Antigravity 工作台 | 0.11.0 | 升级 Paseo 0.21.3 SDK 与 `workspaceLayout`：纯插件原生子代理面板支持「并排分屏（`beside`）」「标签页」「右侧抽屉」、动态标签页标题、Zod `params.childId` 原地切换与已关闭会话停轮询（无需旧 `0.18` 补丁）；全量迁移异步 `addHook`，支持 `paseo plugin require antigravity-accounts` 必选保护。[截图](images/quota-phone.png) |
+| Antigravity 工作台 | 0.11.1 | 升级 Paseo 0.21.3 SDK 与 `workspaceLayout`：纯插件原生子代理面板支持「并排分屏（`beside`）」「标签页」「右侧抽屉」、动态标签页标题、Zod `params.childId` 原地切换与已关闭会话停轮询（无需旧 `0.18` 补丁）；全量迁移异步 `addHook`，支持 `paseo plugin require antigravity-accounts` 必选保护；草稿切换 provider 自动清理残留账号 metadata、子代理浮窗消除双态叠加与底部裁切并以结构化 `unavailable` 状态替代轮询报错。[截图](images/quota-phone.png) |
 | Token Usage | 0.8.0 | 提供 Antigravity、Codex、Grok 请求记录：紧凑表格、来源与模型筛选、缓存异常、费用与计时详情；手机端使用可展开列表。[设计与数据口径](request-records.md) |
 | [Colab 状态](../plugins/colab-status) | 0.2.2 | 左下角显示剩余 CU 和活动机器数。详情中可对照账号色标看余额分布，并查看近期 CU/h 变化。 |
 | 主机监控 | 0.2.2 | 上传与下载按同一刻度上下对照，显示可比的实际速率。修复较慢刷新间隔导致速率或 CPU 用量误报为零的问题。[截图](images/network-traffic.png) |

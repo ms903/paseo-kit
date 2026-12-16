@@ -73,11 +73,14 @@ export const subagentDetail = z.object({
 });
 export type SubagentDetail = z.infer<typeof subagentDetail>;
 
+export const subagentListStatus = z.enum(["ready", "waiting", "unavailable", "unsupported"]);
+export type SubagentListStatus = z.infer<typeof subagentListStatus>;
+
 export const listSubagents = defineRpc({
   name: "subagents.list",
   input: z.object({ agentId: entityId }),
   output: z.object({
-    status: z.enum(["ready", "waiting", "unsupported"]),
+    status: subagentListStatus,
     rootConversationId: subagentUuid.nullable(),
     items: z.array(subagentSummary).max(MAX_SUBAGENTS),
   }),

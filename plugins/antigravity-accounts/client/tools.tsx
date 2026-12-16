@@ -16,6 +16,7 @@ import { compactTool, tasks, toolCard, toolKind, type Step, type SubagentToolMet
 import type { SubagentStatus, SubagentSummary } from "../shared/subagents";
 import { messages } from "./messages";
 import {
+  formatRpcError,
   openSubagentInspector,
   shortModelName,
   SubagentInspectorModal,
@@ -605,17 +606,17 @@ function TaskSnapshot({ theme, agentId, host, report }: PluginHostProps & { agen
     queryKey: ["kit-agy-tasks", host.id, agentId],
     queryFn: () => read({ agentId }),
     staleTime: 1_000,
-    refetchInterval: 4_000,
+    refetchInterval: (query) => (query.state.error && !query.state.data ? 15_000 : 4_000),
   });
   const entries = result.data?.steps;
   useEffect(() => {
     if (entries) report(entries.filter(({ status }) => status === "done").length, entries.length);
   }, [entries, report]);
   if (result.data?.steps.length) return <View style={{ padding: 12, minWidth: 260 }}><StepList entries={result.data.steps} theme={theme} /></View>;
-  if (result.error) return <View style={{ padding: 10 }}><Notice theme={theme} tone="danger" body={result.error.message} /></View>;
+  if (result.error) return <View style={{ padding: 12, minWidth: 260 }}><Notice theme={theme} tone="danger" body={formatRpcError(result.error)} /></View>;
   return result.isPending
     ? <View style={{ padding: 12, gap: 8, minWidth: 240 }}><Skeleton theme={theme} height={4} round /><Skeleton theme={theme} width="80%" /><Skeleton theme={theme} width="60%" /></View>
-    : <EmptyState theme={theme} compact icon="ListChecks" title={t("noTasks")} />;
+    : <View style={{ paddingHorizontal: 12, paddingTop: 12, paddingBottom: 18, minWidth: 240, flexShrink: 0 }}><EmptyState theme={theme} compact icon="ListChecks" title={t("noTasks")} /></View>;
 }
 
 export function contributeTools(client: PluginClientContext) {

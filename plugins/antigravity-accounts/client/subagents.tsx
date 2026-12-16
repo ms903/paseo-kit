@@ -20,6 +20,7 @@ import {
   listSubagents,
   readSubagent,
   type SubagentEntry,
+  type SubagentListStatus,
   type SubagentStatus,
   type SubagentSummary,
 } from "../shared/subagents";
@@ -87,17 +88,43 @@ export function subagentsQueryKey(hostId: string, agentId: string) {
   return ["kit-agy-subagents", hostId, agentId] as const;
 }
 
+/**
+ * Strips leading RPC transport wrapper prefixes (`Request failed: `) and trailing protocol
+ * diagnostics (`requestType=... code=...`) from error values before showing them in UI notices.
+ */
+export function formatRpcError(error: unknown, fallback = ""): string {
+  const raw =
+    typeof error === "string"
+      ? error
+      : error && typeof error === "object" && typeof (error as { message?: unknown }).message === "string"
+        ? (error as { message: string }).message
+        : error != null
+          ? String(error)
+          : "";
+  const cleaned = raw
+    .replace(/^\s*Request failed:\s*/i, "")
+    .replace(/(?:^|\s+)(?:requestType=[\w.-]+(?:\s+code=[\w.-]+)?|code=[\w.-]+)\s*$/i, "")
+    .trim();
+  return cleaned || fallback || raw.trim();
+}
+
 export function subagentListRefetchInterval({
   agentStatus,
   interactive,
   hasData,
   anyRunning,
+  dataStatus,
+  hasError = false,
 }: {
   agentStatus: string | null | undefined;
   interactive: boolean;
   hasData: boolean;
   anyRunning: boolean;
+  dataStatus?: SubagentListStatus | null;
+  hasError?: boolean;
 }): number | false {
+  if (dataStatus === "unavailable" || dataStatus === "unsupported") return false;
+  if (hasError && !hasData) return interactive ? 15_000 : 30_000;
   if (!anyRunning && agentStatus === "closed" && hasData) return false;
   if (interactive || agentStatus === "running" || anyRunning) return 3_000;
   return 15_000;
@@ -125,13 +152,16 @@ export function useSubagentsList(hostId: string, agentId: string, interactive = 
     queryFn: () => fetchList({ agentId }),
     staleTime: 1_500,
     refetchInterval: (query) => {
-      const items = query.state.data?.items;
+      const data = query.state.data;
+      const items = data?.items;
       const anyRunning = items?.some((entry) => entry.status === "running") ?? false;
       return subagentListRefetchInterval({
         agentStatus,
         interactive,
-        hasData: !!query.state.data,
+        hasData: !!data,
         anyRunning,
+        dataStatus: data?.status,
+        hasError: query.state.status === "error" || !!query.state.error,
       });
     },
   });
@@ -302,18 +332,41 @@ function SubagentPopoverBody({
   }
 
   const canOpenPanel = !!(client && workspaceId);
+  const hasError = !!query.error;
+  const errorMessage = query.error ? formatRpcError(query.error, t("subagentLoadError")) : null;
+  const showOpenActions = !hasError && data?.status !== "unsupported" && data?.status !== "unavailable";
+  const errorNotice = errorMessage ? (
+    <Notice
+      theme={theme}
+      tone="danger"
+      body={errorMessage}
+      action={
+        <Button
+          theme={theme}
+          size="sm"
+          variant="secondary"
+          icon="RefreshCw"
+          label={t("subagentRetry")}
+          busy={query.isFetching}
+          onPress={() => void query.refetch()}
+        />
+      }
+    />
+  ) : null;
 
   return (
     <View
       style={{
-        padding: space.lg,
+        paddingHorizontal: space.lg,
+        paddingTop: space.lg,
+        paddingBottom: space.xl,
         gap: space.md,
         width: layout.compact ? "100%" : undefined,
         minWidth: layout.compact ? 260 : 376,
         maxWidth: layout.compact ? "100%" : 450,
       }}
     >
-      <View style={{ gap: space.sm, minWidth: 0 }}>
+      <View style={{ gap: space.sm, minWidth: 0, flexShrink: 0 }}>
         <PanelHeader
           theme={theme}
           icon="GitFork"
@@ -332,7 +385,7 @@ function SubagentPopoverBody({
           }
         />
 
-        {data?.status !== "unsupported" ? (
+        {showOpenActions ? (
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs, minWidth: 0 }}>
             {canOpenPanel ? (
               <>
@@ -375,77 +428,94 @@ function SubagentPopoverBody({
         ) : null}
       </View>
 
-      {query.error ? <Notice theme={theme} tone="danger" body={query.error.message} /> : null}
-
       {query.isPending ? (
-        <View style={{ gap: space.sm, paddingVertical: space.xs }}>
+        <View style={{ gap: space.sm, paddingVertical: space.xs, flexShrink: 0 }}>
           <Skeleton theme={theme} height={48} />
           <Skeleton theme={theme} height={48} />
         </View>
-      ) : data?.status === "unsupported" ? (
-        <EmptyState theme={theme} compact icon="ServerOff" title={t("subagentUnsupported")} />
-      ) : data?.status === "waiting" ? (
-        <EmptyState theme={theme} compact icon="Clock" title={t("subagentWaiting")} />
-      ) : items.length === 0 ? (
-        <EmptyState theme={theme} compact icon="GitFork" title={t("subagentNoItems")} />
+      ) : hasError && items.length === 0 ? (
+        <View style={{ paddingTop: space.xs, paddingBottom: space.xs, flexShrink: 0 }}>
+          {errorNotice}
+        </View>
       ) : (
-        <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={{ gap: 6 }}>
-          {items.map((item) => {
-            const tone = subagentTone(item.status);
-            const metaParts = [
-              shortModelName(item.model),
-              item.kind === "swarm" ? "swarm" : item.typeName,
-              t("subagentSteps", { count: item.stepCount }),
-              item.toolCallCount > 0 ? t("subagentTools", { count: item.toolCallCount }) : null,
-            ].filter(Boolean);
-            const preview = item.latestActivity ?? item.promptPreview;
-            return (
-              <Pressable
-                key={item.conversationId}
-                accessibilityRole="button"
-                accessibilityLabel={`${item.role}, ${t(statusMessageKey(item.status))}`}
-                onPress={() => inspect(item.conversationId, { type: "beside" })}
-                style={({ hovered, pressed }: PressState) => [
-                  {
-                    marginLeft: Math.min(24, (item.depth - 1) * 10),
-                    paddingHorizontal: 10,
-                    paddingVertical: 9,
-                    borderRadius: radius.md,
-                    borderWidth: 1,
-                    borderColor: item.status === "running" ? k.tone("accent").line : k.c.lineSoft,
-                    backgroundColor: pressed
-                      ? k.c.press
-                      : hovered
-                        ? k.c.hover
-                        : item.status === "running"
-                          ? k.tone("accent").soft
-                          : k.c.raised,
-                    gap: 4,
-                    minWidth: 0,
-                  },
-                  motion(),
-                ]}
-              >
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 7, minWidth: 0 }}>
-                  <Dot theme={theme} tone={tone} size={7} ring={item.status === "running"} />
-                  <Text numberOfLines={1} style={[font.label, { flex: 1, minWidth: 0, flexShrink: 1, color: k.c.fg }]}>
-                    {item.role}
-                  </Text>
-                  {item.depth > 1 ? <Badge theme={theme} size="xs" variant="outline" label={`L${item.depth}`} /> : null}
-                  <Badge theme={theme} size="xs" tone={tone} label={t(statusMessageKey(item.status))} />
-                </View>
-                <Text numberOfLines={1} style={[font.caption, tabular, { minWidth: 0, flexShrink: 1, color: k.c.muted }]}>
-                  {metaParts.join(" · ")}
-                </Text>
-                {preview ? (
-                  <Text numberOfLines={1} style={[font.small, { minWidth: 0, flexShrink: 1, color: k.c.muted }]}>
-                    {preview}
-                  </Text>
-                ) : null}
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+        <>
+          {errorNotice ? <View style={{ flexShrink: 0 }}>{errorNotice}</View> : null}
+          {data?.status === "unsupported" ? (
+            <View style={{ paddingTop: space.xs, paddingBottom: space.md, flexShrink: 0 }}>
+              <EmptyState theme={theme} compact icon="ServerOff" title={t("subagentUnsupported")} />
+            </View>
+          ) : data?.status === "unavailable" ? (
+            <View style={{ paddingTop: space.xs, paddingBottom: space.md, flexShrink: 0 }}>
+              <EmptyState theme={theme} compact icon="Info" title={t("subagentUnavailable")} />
+            </View>
+          ) : data?.status === "waiting" ? (
+            <View style={{ paddingTop: space.xs, paddingBottom: space.md, flexShrink: 0 }}>
+              <EmptyState theme={theme} compact icon="Clock" title={t("subagentWaiting")} />
+            </View>
+          ) : items.length === 0 ? (
+            <View style={{ paddingTop: space.xs, paddingBottom: space.md, flexShrink: 0 }}>
+              <EmptyState theme={theme} compact icon="GitFork" title={t("subagentNoItems")} />
+            </View>
+          ) : (
+            <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={{ gap: 6, paddingBottom: space.xs }}>
+              {items.map((item) => {
+                const tone = subagentTone(item.status);
+                const metaParts = [
+                  shortModelName(item.model),
+                  item.kind === "swarm" ? "swarm" : item.typeName,
+                  t("subagentSteps", { count: item.stepCount }),
+                  item.toolCallCount > 0 ? t("subagentTools", { count: item.toolCallCount }) : null,
+                ].filter(Boolean);
+                const preview = item.latestActivity ?? item.promptPreview;
+                return (
+                  <Pressable
+                    key={item.conversationId}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${item.role}, ${t(statusMessageKey(item.status))}`}
+                    onPress={() => inspect(item.conversationId, { type: "beside" })}
+                    style={({ hovered, pressed }: PressState) => [
+                      {
+                        marginLeft: Math.min(24, (item.depth - 1) * 10),
+                        paddingHorizontal: 10,
+                        paddingVertical: 9,
+                        borderRadius: radius.md,
+                        borderWidth: 1,
+                        borderColor: item.status === "running" ? k.tone("accent").line : k.c.lineSoft,
+                        backgroundColor: pressed
+                          ? k.c.press
+                          : hovered
+                            ? k.c.hover
+                            : item.status === "running"
+                              ? k.tone("accent").soft
+                              : k.c.raised,
+                        gap: 4,
+                        minWidth: 0,
+                      },
+                      motion(),
+                    ]}
+                  >
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 7, minWidth: 0 }}>
+                      <Dot theme={theme} tone={tone} size={7} ring={item.status === "running"} />
+                      <Text numberOfLines={1} style={[font.label, { flex: 1, minWidth: 0, flexShrink: 1, color: k.c.fg }]}>
+                        {item.role}
+                      </Text>
+                      {item.depth > 1 ? <Badge theme={theme} size="xs" variant="outline" label={`L${item.depth}`} /> : null}
+                      <Badge theme={theme} size="xs" tone={tone} label={t(statusMessageKey(item.status))} />
+                    </View>
+                    <Text numberOfLines={1} style={[font.caption, tabular, { minWidth: 0, flexShrink: 1, color: k.c.muted }]}>
+                      {metaParts.join(" · ")}
+                    </Text>
+                    {preview ? (
+                      <Text numberOfLines={1} style={[font.small, { minWidth: 0, flexShrink: 1, color: k.c.muted }]}>
+                        {preview}
+                      </Text>
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          )}
+        </>
       )}
 
       {localModalChild !== undefined ? (
@@ -487,14 +557,16 @@ function SubagentListView({
   isPending,
   status,
   error,
+  onRetry,
   onSelect,
 }: {
   theme: PluginTheme;
   items: readonly SubagentSummary[];
   selectedId: string | null;
   isPending: boolean;
-  status: "ready" | "waiting" | "unsupported" | undefined;
+  status: SubagentListStatus | undefined;
   error: Error | null;
+  onRetry?: () => void;
   onSelect(conversationId: string): void;
 }) {
   const { t } = useTranslation(messages);
@@ -503,7 +575,16 @@ function SubagentListView({
   if (error) {
     return (
       <View style={{ padding: 12 }}>
-        <Notice theme={theme} tone="danger" body={error.message} />
+        <Notice
+          theme={theme}
+          tone="danger"
+          body={formatRpcError(error, t("subagentLoadError"))}
+          action={
+            onRetry ? (
+              <Button theme={theme} size="sm" variant="secondary" icon="RefreshCw" label={t("subagentRetry")} onPress={onRetry} />
+            ) : undefined
+          }
+        />
       </View>
     );
   }
@@ -520,18 +601,30 @@ function SubagentListView({
 
   if (items.length === 0) {
     return (
-      <EmptyState
-        theme={theme}
-        compact
-        icon={status === "unsupported" ? "ServerOff" : status === "waiting" ? "Clock" : "GitFork"}
-        title={
-          status === "unsupported"
-            ? t("subagentUnsupported")
-            : status === "waiting"
-              ? t("subagentWaiting")
-              : t("subagentNoItems")
-        }
-      />
+      <View style={{ paddingTop: space.xs, paddingBottom: space.md, flexShrink: 0 }}>
+        <EmptyState
+          theme={theme}
+          compact
+          icon={
+            status === "unsupported"
+              ? "ServerOff"
+              : status === "unavailable"
+                ? "Info"
+                : status === "waiting"
+                  ? "Clock"
+                  : "GitFork"
+          }
+          title={
+            status === "unsupported"
+              ? t("subagentUnsupported")
+              : status === "unavailable"
+                ? t("subagentUnavailable")
+                : status === "waiting"
+                  ? t("subagentWaiting")
+                  : t("subagentNoItems")
+          }
+        />
+      </View>
     );
   }
 
@@ -753,6 +846,7 @@ function SubagentsPanelInner({ theme, host, params, revision, tab }: PluginAgent
               isPending={listQuery.isPending}
               status={listQuery.data?.status}
               error={listQuery.error}
+              onRetry={() => void listQuery.refetch()}
               onSelect={selectChild}
             />
           </View>
@@ -870,6 +964,7 @@ function SubagentsPanelInner({ theme, host, params, revision, tab }: PluginAgent
             isPending={listQuery.isPending}
             status={listQuery.data?.status}
             error={listQuery.error}
+            onRetry={() => void listQuery.refetch()}
             onSelect={selectChild}
           />
         </View>
@@ -1068,6 +1163,7 @@ export function SubagentInspectorModal({
                 isPending={listQuery.isPending}
                 status={listQuery.data?.status}
                 error={listQuery.error}
+                onRetry={() => void listQuery.refetch()}
                 onSelect={handleSelect}
               />
             </View>
@@ -1224,7 +1320,9 @@ function SubagentDetailPane({
         </View>
       </View>
 
-      {detailQuery.error ? <Notice theme={theme} tone="danger" body={detailQuery.error.message} /> : null}
+      {detailQuery.error ? (
+        <Notice theme={theme} tone="danger" body={formatRpcError(detailQuery.error, t("subagentLoadError"))} />
+      ) : null}
 
       {/* Section 1: Task Brief (Prompt) */}
       {promptText ? (
