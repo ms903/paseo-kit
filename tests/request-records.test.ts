@@ -545,12 +545,25 @@ test("custom prices cover all providers, zero rates, exact names and cache write
 
 test("scope filters live bindings and summary aggregates before pagination", async () => {
   const directory = await scratch();
-  const rows = Array.from({length:45}, (_,i) => record("grok",session,String(i),now-i,{ model:"custom",input:10,cached:5,cacheWrite:0,output:5,subagent:i<10,account:"a",accountLabel:"A" }));
+  const rows = Array.from({length:45}, (_,i) => record("grok",session,String(i),now-i,{ model:"custom",input:10,cached:5,cacheWrite:0,output:5,subagent:i<10,account:"a",accountLabel:"A",
+    durationMs: i >= 40 ? 500 : null, ttftMs: i % 3 === 0 ? 0 : null }));
   const index = createRequestIndex({directory,now:()=>now, discover:async()=>({sources:[{file:"fixture",provider:"grok",signature:"1"}],skipped:0}),read:async()=>({rows,skipped:0}),rates:()=>({custom:{input:1,cached:1,output:1}})});
   try {
     await index.refresh();
     const all = await index.query(requestFilters.parse({range:"7d"}));
     assert.equal(all.rows.length,40); assert.equal(all.summary.totals.requests,45); assert.equal(all.summary.byAccount[0].totalTokens,900);
+    const parsed = requestPage.parse(all);
+    for (const metrics of [parsed.summary.totals, parsed.summary.byAccount[0]]) {
+      assert.equal(metrics.speedSamples, 5);
+      assert.equal(metrics.ttftSamples, 15);
+      assert.equal(metrics.avgSpeed, 10);
+      assert.equal(metrics.avgTtftMs, 0);
+    }
+    const empty = await index.query(requestFilters.parse({ range: "7d", treeAgentId: "none" }), new Map(), {
+      sessions: [], tree: { agentId: "none", title: null, sessionCount: 0, subagentCount: 0 },
+    });
+    assert.equal(empty.summary.totals.speedSamples, 0);
+    assert.equal(empty.summary.totals.ttftSamples, 0);
     assert.equal((await index.query(requestFilters.parse({range:"7d",scope:"main"}))).total,35);
     assert.equal((await index.query(requestFilters.parse({range:"7d",scope:"subagent"}))).total,10);
     assert.equal((await index.query(requestFilters.parse({range:"7d",scope:"subagent"}),new Map([[bindingKey("grok",session),{id:"a",title:null,subagent:true}]]))).total,45);

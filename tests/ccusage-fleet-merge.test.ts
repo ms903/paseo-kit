@@ -250,15 +250,57 @@ test("request order follows server time, cache ascending with nulls last, and st
   assert.equal(partial.summary.totals.cost, null);
 });
 
-test("request windows count non-null speed and TTFT independently beyond the page and retain raw account filters", async () => {
+test("timed requests never fetch beyond the visible prefix, including legacy hosts", async () => {
+  for (const legacy of [true, false]) {
+    for (const offset of [0, 80]) {
+      const calls: number[] = [];
+      const result = await readRequestWindow(async input => {
+        calls.push(input.offset);
+        assert.ok(input.offset <= offset, "unexpected timing-only RPC");
+        const data = page(Array.from({ length: 40 }, (_, i) => row(String(input.offset + i), i + 1, 50, 25, 10)), 0, 40);
+        data.offset = input.offset;
+        data.total = 10_000;
+        for (const summary of [data.summary.totals, ...data.summary.byAccount]) {
+          summary.requests = data.total;
+          if (!legacy) Object.assign(summary, { speedSamples: 500, ttftSamples: 3000 });
+        }
+        return requestPage.parse(data);
+      }, { ...filters, range: "90d", offset }, true);
+      assert.deepEqual(calls, offset === 0 ? [0] : [0, 40, 80]);
+      assert.equal(result.rows.length, offset + 40);
+    }
+  }
+});
+
+test("legacy timing weights use local counts only for a complete response", () => {
+  const rows = [row("1", 8, 50, 10, null), row("2", 7, null, null, 0), row("3", 6, 50, null, 100)];
+  const other = page([row("4", 9, null, 50, 200)]);
+  for (const size of [2, 3]) {
+    const left = requestPage.parse(page(rows, 0, size));
+    const { summary } = mergeRequestPages([{ ...a, page: left }, { ...b, page: other }]);
+    for (const metrics of [summary.totals, summary.byAccount[0]]) {
+      assert.equal(metrics.avgSpeed, size === 3 ? 30 : 20);
+      assert.equal(metrics.avgTtftMs, size === 3 ? 100 : 87.5);
+      assert.equal(metrics.speedSamples, size === 3 ? 2 : undefined);
+      assert.equal(metrics.ttftSamples, size === 3 ? 3 : undefined);
+    }
+  }
+});
+
+test("request windows weight timing by server counts and retain raw account filters", async () => {
   const rows = [row("1", 8, 50, 10, null), row("2", 7, null, null, 50), row("3", 6, 50, null, 100),
     row("4", 5, 60, null, 100), row("5", 4, 60, 20, null)];
   const calls: RequestFilters[] = [];
   const left = await readRequestWindow(async input => {
     calls.push(input);
-    return page(rows, input.offset);
+    const data = page(rows, input.offset);
+    for (const metrics of [data.summary.totals, ...data.summary.byAccount]) {
+      metrics.speedSamples = 2;
+      metrics.ttftSamples = 3;
+    }
+    return requestPage.parse(data);
   }, filters, true);
-  assert.deepEqual(calls.map(c => [c.offset, c.refresh, c.account]), [[0, true, "acct"], [2, false, "acct"], [4, false, "acct"]]);
+  assert.deepEqual(calls.map(c => [c.offset, c.refresh, c.account]), [[0, true, "acct"], [2, false, "acct"]]);
   assert.equal(left.rows.length, 4);
   const right = page([row("1", 10, 50, 60, 150)]);
   Object.assign(right.summary.totals, { cachedTokens: 15, inputTokens: 0, cost: 3, unpricedRequests: 0, cacheHitRate: 0.75 });
@@ -269,10 +311,10 @@ test("request windows count non-null speed and TTFT independently beyond the pag
   assert.deepEqual(result.rows.map(r => r.at), [7, 6]);
   assert.deepEqual(result.summary.totals, {
     requests: 6, inputTokens: 50, cachedTokens: 40, cacheWriteTokens: 30, outputTokens: 60, totalTokens: 180,
-    cost: 3, unpricedRequests: 5, avgSpeed: 30, avgTtftMs: 100, cacheHitRate: 1 / 3,
+    cost: 3, unpricedRequests: 5, avgSpeed: 30, avgTtftMs: 100, speedSamples: 3, ttftSamples: 4, cacheHitRate: 1 / 3,
   });
   assert.deepEqual(result.summary.byAccount, [{ id: "acct", label: "Primary", requests: 6, totalTokens: 180,
-    cost: 3, unpricedRequests: 5, avgSpeed: 30, avgTtftMs: 100 }]);
+    cost: 3, unpricedRequests: 5, avgSpeed: 30, avgTtftMs: 100, speedSamples: 3, ttftSamples: 4 }]);
   assert.deepEqual(result.accounts, right.accounts);
   assert.deepEqual(result.sessions, right.sessions);
   assert.deepEqual(result.models, ["m", "x"]);

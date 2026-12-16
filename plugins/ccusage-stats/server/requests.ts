@@ -199,7 +199,7 @@ export function createRequestIndex(options: RequestIndexOptions = {}) {
     const filters = requestFilters.parse(input);
     if (filters.treeAgentId && treeContext && treeContext.sessions.length === 0) return {
       tree: treeContext.tree, summary: { totals: { requests: 0, inputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0,
-        totalTokens: 0, cost: 0, unpricedRequests: 0, avgSpeed: null, avgTtftMs: null, cacheHitRate: null }, byAccount: [] },
+        totalTokens: 0, cost: 0, unpricedRequests: 0, avgSpeed: null, avgTtftMs: null, speedSamples: 0, ttftSamples: 0, cacheHitRate: null }, byAccount: [] },
       rows: [], total: 0, offset: 0, pageSize: PAGE, providers: [], models: [], accounts: [], sessions: [],
       indexing: !!active, scanned, sources, skipped, updatedAt,
     };
@@ -241,15 +241,20 @@ export function createRequestIndex(options: RequestIndexOptions = {}) {
     const filtered = matches.filter(row => filters.scope === "all" || Boolean(row.subagent) === (filters.scope === "subagent"));
     const total = filtered.length, offset = Math.min(filters.offset, Math.floor(Math.max(total - 1, 0) / PAGE) * PAGE);
     const rows = filtered.slice(offset, offset + PAGE);
-    const average = (values: Array<number | null>) => { const known = values.filter((v): v is number => v !== null); return known.length ? known.reduce((a,b) => a+b, 0) / known.length : null; };
     const aggregate = (items: RequestRow[]) => {
+      let speed = 0, speedSamples = 0, ttft = 0, ttftSamples = 0;
+      for (const row of items) {
+        if (row.speed !== null) { speed += row.speed; speedSamples++; }
+        if (row.ttftMs !== null) { ttft += row.ttftMs; ttftSamples++; }
+      }
       const sum = (key: "input" | "cached" | "cacheWrite" | "output") => items.reduce((n,r) => n + (r[key] ?? 0), 0);
       const inputTokens = sum("input"), cachedTokens = sum("cached"), cacheWriteTokens = sum("cacheWrite"), outputTokens = sum("output");
       return { requests: items.length, inputTokens, cachedTokens, cacheWriteTokens, outputTokens,
         totalTokens: inputTokens + cachedTokens + cacheWriteTokens + outputTokens,
         cost: items.length && items.every(r => r.cost === null) ? null : items.reduce((n,r) => n + (r.cost ?? 0), 0),
-        unpricedRequests: items.filter(r => r.cost === null).length, avgSpeed: average(items.map(r => r.speed)),
-        avgTtftMs: average(items.map(r => r.ttftMs)), cacheHitRate: inputTokens + cachedTokens + cacheWriteTokens > 0 ? cachedTokens / (inputTokens + cachedTokens + cacheWriteTokens) : null };
+        unpricedRequests: items.filter(r => r.cost === null).length, speedSamples, ttftSamples,
+        avgSpeed: speedSamples ? speed / speedSamples : null, avgTtftMs: ttftSamples ? ttft / ttftSamples : null,
+        cacheHitRate: inputTokens + cachedTokens + cacheWriteTokens > 0 ? cachedTokens / (inputTokens + cachedTokens + cacheWriteTokens) : null };
     };
     const grouped = new Map<string, RequestRow[]>();
     for (const row of filtered) { const id = row.account ?? "~unknown"; grouped.set(id, [...(grouped.get(id) ?? []), row]); }

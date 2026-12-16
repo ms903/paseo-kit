@@ -166,7 +166,7 @@ export function mergeSessionLists(inputs: readonly FleetPageInput<SessionList>[]
 type Account = RequestPage["summary"]["byAccount"][number];
 type Metrics = Omit<Account, "id" | "label">;
 type Samples = { avgSpeed: number; avgTtftMs: number };
-export type RequestWindow = RequestPage & { samples?: Map<string | null, Samples> };
+export type RequestWindow = RequestPage;
 
 export function countSamples(rows: RequestRow[], counts = new Map<string | null, Samples>()) {
   for (const row of rows) {
@@ -182,31 +182,38 @@ export function countSamples(rows: RequestRow[], counts = new Map<string | null,
 
 function mergeMetrics(parts: { metrics: Metrics; samples?: Samples }[]): Metrics {
   const requests = sum(parts, p => p.metrics.requests);
-  const average = (key: keyof Samples) => {
-    let count = 0, weighted = 0;
+  const average = (key: keyof Samples, sampleKey: "speedSamples" | "ttftSamples") => {
+    let count = 0, weighted = 0, exact = true;
     for (const { metrics, samples } of parts) {
       const value = metrics[key];
       if (value == null) continue;
-      // A standalone RPC summary omits sample counts. Fleet reads supply them for mixed pages.
-      const n = samples?.[key] ?? metrics.requests;
+      const known = metrics[sampleKey] ?? samples?.[key];
+      // Legacy partial pages lack a denominator. Never publish the fallback weight as a real count.
+      if (known === undefined) exact = false;
+      const n = known ?? metrics.requests;
       count += n;
       weighted += value * n;
     }
-    return count ? weighted / count : null;
+    return { value: count ? weighted / count : null, samples: exact ? count : undefined };
   };
+  const speed = average("avgSpeed", "speedSamples");
+  const ttft = average("avgTtftMs", "ttftSamples");
   return {
     requests, totalTokens: sum(parts, p => p.metrics.totalTokens),
     cost: requests && !parts.some(p => p.metrics.requests && p.metrics.cost != null) ? null :
       sum(parts, p => p.metrics.cost ?? 0),
     unpricedRequests: sum(parts, p => p.metrics.unpricedRequests),
-    avgSpeed: average("avgSpeed"), avgTtftMs: average("avgTtftMs"),
+    avgSpeed: speed.value, speedSamples: speed.samples, avgTtftMs: ttft.value, ttftSamples: ttft.samples,
   };
 }
 
 function mergeSummaries(windows: RequestWindow[]): RequestPage["summary"] {
-  const parts = windows.map(page => ({
-    ...page.summary, samples: page.samples ?? (page.rows.length === page.summary.totals.requests ? countSamples(page.rows) : undefined),
-  }));
+  const parts = windows.map(({ rows, summary }) => {
+    const { totals, byAccount } = summary;
+    const needsCounts = rows.length === totals.requests && [totals, ...byAccount].some(
+      m => m.speedSamples === undefined || m.ttftSamples === undefined);
+    return { totals, byAccount, samples: needsCounts ? countSamples(rows) : undefined };
+  });
   const inputTokens = sum(parts, p => p.totals.inputTokens);
   const cachedTokens = sum(parts, p => p.totals.cachedTokens);
   const cacheWriteTokens = sum(parts, p => p.totals.cacheWriteTokens);

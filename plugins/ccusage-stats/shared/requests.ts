@@ -43,11 +43,15 @@ export const requestFilters = z.object({
   offset: z.number().int().min(0).default(0), refresh: z.boolean().optional(),
 });
 export type RequestFilters = Omit<z.infer<typeof requestFilters>, "scope"> & { scope?: "all" | "main" | "subagent" };
+const timingSummary = {
+  avgSpeed: time, avgTtftMs: time,
+  speedSamples: z.int().nonnegative().optional(), ttftSamples: z.int().nonnegative().optional(),
+};
 const accountSummary = z.object({ id: z.string(), label: z.string(), requests: z.number(), totalTokens: z.number(), cost: time,
-  unpricedRequests: z.number(), avgSpeed: time, avgTtftMs: time });
+  unpricedRequests: z.number(), ...timingSummary });
 const requestSummary = z.object({ totals: z.object({ requests: z.number(), inputTokens: z.number(), cachedTokens: z.number(),
   cacheWriteTokens: z.number(), outputTokens: z.number(), totalTokens: z.number(), cost: time, unpricedRequests: z.number(),
-  avgSpeed: time, avgTtftMs: time, cacheHitRate: time }), byAccount: z.array(accountSummary) });
+  ...timingSummary, cacheHitRate: time }), byAccount: z.array(accountSummary) });
 export const requestPage = z.object({
   tree: z.object({ agentId: z.string(), title: z.string().nullable(), sessionCount: z.number().int().nonnegative(), subagentCount: z.number().int().nonnegative() }).nullable().optional(),
   summary: requestSummary,
