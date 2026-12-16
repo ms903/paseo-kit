@@ -1,11 +1,12 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
+import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Pressable, Text, TextInput, View, type PressableStateCallbackType } from "react-native";
 import { SESSION_PAGE_SIZE, type SessionUsage } from "../shared/usage";
 import { agentSwatch } from "./data";
 import { useFleetSessionList, type CurrentHost, type FleetScope, type FleetSessionUsage, type FleetUsageReport } from "./fleet-data";
+import { fleetHostError } from "./fleet-error";
 import { agentLabel, formatTokens, formatUsageCost, shortSessionId } from "./format";
 import { formatFleetError, useUsageMessages } from "./messages";
 import { canNavigateToAgent, ProviderGlyph } from "./provider-icon";
@@ -78,6 +79,7 @@ export function SessionList({
   lifetime: boolean;
 }) {
   const { t, locale } = useUsageMessages();
+  const toast = useToast();
   const [text, setText] = useState("");
   const [search, setSearch] = useState("");
   const [openDateFilter, setOpenDateFilter] = useState(false);
@@ -132,6 +134,7 @@ export function SessionList({
   const muted = { fontSize: FONT.body, color: k.c.muted };
   const peakTokens = Math.max(1, ...rows.map((session) => rowUsageOf(session).totalTokens));
   const canJump = canNavigateToAgent(navigation);
+  const attributeHostErrors = scope === "all" && (multiHost || query.fleet.totalCount > 1);
   const showHostBadges = multiHost || rows.some(row => row.hostId && row.hostId !== host.id);
   const showLoadError = Boolean(query.error && ready);
   const reportSessionErrorText = !showLoadError && report.sessionRefreshError
@@ -255,7 +258,29 @@ export function SessionList({
             const canOpenSession = Boolean(session.paseoAgentId && canJump);
             const jumpToSession = () => {
               if (!session.paseoAgentId || !canJump) return;
-              navigation!.openAgent({ agentId: session.paseoAgentId, serverId: rowHostId });
+              const targetAgentId = session.paseoAgentId;
+              const notifyOpenError = (error: unknown) => {
+                const formatted = formatFleetError(
+                  attributeHostErrors && rowHostLabel ? fleetHostError(rowHostLabel, error) : error,
+                  locale,
+                );
+                const fallback = t("peerErrorRequestFailed");
+                const message = formatted ||
+                  formatFleetError(
+                    attributeHostErrors && rowHostLabel ? fleetHostError(rowHostLabel, fallback) : fallback,
+                    locale,
+                  ) ||
+                  fallback;
+                toast?.show?.(message);
+              };
+              let openResult: unknown;
+              try {
+                openResult = navigation!.openAgent({ agentId: targetAgentId, serverId: rowHostId });
+              } catch (error) {
+                notifyOpenError(error);
+                return;
+              }
+              void Promise.resolve(openResult).catch(notifyOpenError);
             };
             const badges = (
               <>

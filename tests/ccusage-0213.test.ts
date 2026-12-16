@@ -3457,3 +3457,443 @@ test("UsagePopover same-turn scope roundtrip invalidates settled error and in-fl
     stopBeta();
   }
 });
+
+test("SessionList jump buttons catch sync throw and async reject with localized host-attributed or unattributed toasts", async () => {
+  const { QueryClient, QueryObserver, QueriesObserver } = pluginRequire("@tanstack/react-query");
+
+  const result = await build({
+    stdin: {
+      contents: 'export { SessionList } from "./session-list";',
+      resolveDir: join(pluginRoot, "client"),
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "cjs",
+    platform: "neutral",
+    mainFields: ["module", "main"],
+    jsx: "automatic",
+    external: [
+      "react",
+      "react/jsx-runtime",
+      "react-native",
+      "@tanstack/react-query",
+      "@getpaseo/plugin",
+      "@getpaseo/plugin/client",
+      "@getpaseo/plugin/client/ui",
+    ],
+  });
+
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, gcTime: 0 },
+    },
+  });
+  const observerCleanups: Array<() => void> = [];
+  const hookStores = new Map<string, any[]>();
+  let activePath = "";
+  let hookIndex = 0;
+
+  const reactMock = {
+    useState(initial: any) {
+      const store = hookStores.get(activePath) ?? [];
+      hookStores.set(activePath, store);
+      const idx = hookIndex++;
+      if (!(idx in store)) store[idx] = typeof initial === "function" ? initial() : initial;
+      const setState = (next: any) => {
+        store[idx] = typeof next === "function" ? next(store[idx]) : next;
+      };
+      return [store[idx], setState];
+    },
+    useRef(initial: any) {
+      const store = hookStores.get(activePath) ?? [];
+      hookStores.set(activePath, store);
+      const idx = hookIndex++;
+      if (!(idx in store)) store[idx] = { current: initial };
+      return store[idx];
+    },
+    useEffect(fn: () => any, deps?: any[]) {
+      const store = hookStores.get(activePath) ?? [];
+      hookStores.set(activePath, store);
+      const idx = hookIndex++;
+      const prev = store[idx] as any[] | undefined;
+      if (!prev || !deps || deps.length !== prev.length || deps.some((d, i) => !Object.is(d, prev[i]))) {
+        store[idx] = deps;
+        fn();
+      }
+    },
+    useMemo(fn: () => any) { return fn(); },
+    useCallback(fn: any) { return fn; },
+    useSyncExternalStore(_sub: any, getSnapshot: () => any) { return getSnapshot(); },
+    memo(comp: any) { return comp; },
+    Fragment: Symbol.for("react.fragment"),
+  };
+
+  const jsx = (type: any, props: any, key?: any) => ({ $$el: true, type, props: props ?? {}, key });
+  const jsxRuntimeMock = { jsx, jsxs: jsx, Fragment: reactMock.Fragment };
+  const hostComponent = (name: string) => {
+    const comp = (props: any) => jsx(name, props);
+    Object.defineProperty(comp, "name", { value: name });
+    return comp;
+  };
+
+  const hostA = { serverId: "host-a", label: "Alpha", status: "online" as const };
+  const hostB = { serverId: "host-b", label: "10.0.0.2:6767", status: "online" as const };
+  let configuredHosts: Array<{ serverId: string; label: string; status: "online" | "offline" }> = [hostA, hostB];
+  let activeLocale = "zh-CN";
+  const toasts: string[] = [];
+
+  const sampleUsage = {
+    inputTokens: 1200,
+    outputTokens: 400,
+    cacheCreationTokens: 0,
+    cacheReadTokens: 0,
+    totalTokens: 1600,
+    cost: 0.08,
+  };
+  const makeSessionPage = (hostId: string, title: string, paseoAgentId: string, ts: string) => ({
+    sessions: [{
+      id: `sess-${hostId}`,
+      agent: "codex",
+      title,
+      paseoAgentId,
+      lastActivity: ts,
+      usage: sampleUsage,
+      models: [{ model: "gpt-6.2-sol", usage: sampleUsage }],
+    }],
+    agents: ["codex"],
+    total: 1,
+    offset: 0,
+    complete: true,
+  });
+  const baseReport = {
+    today: "2026-12-16",
+    timezone: "UTC",
+    generatedAt: Date.parse("2026-12-16T12:00:00Z"),
+    usageRefreshedAt: Date.parse("2026-12-16T12:00:00Z"),
+    agents: ["codex"],
+    daily: [],
+    weekly: [],
+    monthly: [],
+    recentSessions: [],
+    refreshError: null,
+  };
+
+  const interpolate = (template: string, options?: Record<string, unknown>) =>
+    options ? template.replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(options[k] ?? "")) : template;
+
+  const localGlobal = Object.create(globalThis);
+  const module = { exports: {} as any };
+
+  runInNewContext(result.outputFiles[0]!.text, {
+    globalThis: localGlobal,
+    module,
+    exports: module.exports,
+    setTimeout,
+    clearTimeout,
+    console,
+    Intl,
+    Date,
+    Math,
+    JSON,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Promise,
+    Set,
+    Map,
+    WeakMap,
+    Symbol,
+    Error,
+    RegExp,
+    require(id: string) {
+      if (id === "react") return reactMock;
+      if (id === "react/jsx-runtime") return jsxRuntimeMock;
+      if (id === "react-native") {
+        return {
+          ActivityIndicator: hostComponent("ActivityIndicator"),
+          Platform: { OS: "web" },
+          Pressable: hostComponent("Pressable"),
+          ScrollView: hostComponent("NativeScrollView"),
+          Text: hostComponent("Text"),
+          TextInput: hostComponent("TextInput"),
+          View: hostComponent("View"),
+        };
+      }
+      if (id === "@tanstack/react-query") {
+        return {
+          useQueryClient: () => queryClient,
+          useQuery(options: any) {
+            const normalized = { ...options, refetchInterval: false };
+            const store = hookStores.get(activePath) ?? [];
+            hookStores.set(activePath, store);
+            const idx = hookIndex++;
+            let obs = store[idx] as InstanceType<typeof QueryObserver> | undefined;
+            if (!obs) {
+              obs = new QueryObserver(queryClient, normalized);
+              store[idx] = obs;
+              observerCleanups.push(obs.subscribe(() => {}));
+            } else {
+              obs.setOptions(normalized);
+            }
+            return obs.getCurrentResult();
+          },
+          useQueries({ queries }: { queries: any[] }) {
+            const normalized = queries.map((q) => ({ ...q, refetchInterval: false }));
+            const store = hookStores.get(activePath) ?? [];
+            hookStores.set(activePath, store);
+            const idx = hookIndex++;
+            let obs = store[idx] as InstanceType<typeof QueriesObserver> | undefined;
+            if (!obs) {
+              obs = new QueriesObserver(queryClient, normalized);
+              store[idx] = obs;
+              observerCleanups.push(obs.subscribe(() => {}));
+            } else {
+              obs.setQueries(normalized);
+            }
+            return obs.getCurrentResult();
+          },
+        };
+      }
+      if (id === "@getpaseo/plugin") return pluginRequire("@getpaseo/plugin");
+      if (id === "@getpaseo/plugin/client") {
+        return {
+          useHosts: () => configuredHosts,
+          useAgent: () => null,
+          useSettings: () => ({ status: "ready", values: { showSessionSpeed: false, speedWindowSeconds: 5 } }),
+          useRpc: (contract: { name: string }) => async () => {
+            if (contract.name === "usage.sessions.list") {
+              return makeSessionPage("host-a", "Chat A", "agent-A", "2026-12-16T10:00:00Z");
+            }
+            return { turns: [], active: false, status: "unavailable", hasOlder: false };
+          },
+          defineTranslations: ({ resources }: any) => ({
+            resources,
+            message: (k: string) => resources.en?.[k] ?? k,
+          }),
+          useTranslation: (bundle: any) => {
+            const lang = activeLocale.toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+            const dict = bundle.resources[lang] ?? bundle.resources.en;
+            return {
+              locale: activeLocale,
+              t: (k: string, opts?: Record<string, unknown>) => interpolate(dict[k] ?? k, opts),
+            };
+          },
+        };
+      }
+      if (id === "@getpaseo/plugin/client/ui") {
+        return {
+          Icon: hostComponent("Icon"),
+          ProviderIcon: hostComponent("ProviderIcon"),
+          useToast: () => ({
+            show: (message: string) => toasts.push(message),
+            error: (message: string) => toasts.push(message),
+          }),
+        };
+      }
+      return pluginRequire(id);
+    },
+  });
+
+  const peerStore = localGlobal[Symbol.for("ms903.ccusage-stats.host-peers.v1")];
+  const stopA = peerStore.register({
+    rpc: async (contract: { name: string }) => {
+      if (contract.name === "usage.sessions.list") {
+        return makeSessionPage("host-a", "Chat A", "agent-A", "2026-12-16T10:00:00Z");
+      }
+      return { turns: [], active: false, status: "unavailable", hasOlder: false };
+    },
+    paseo: { hosts: { list: async () => ({ self: hostA }) } },
+  });
+  const stopB = peerStore.register({
+    rpc: async (contract: { name: string }) => {
+      if (contract.name === "usage.sessions.list") {
+        return makeSessionPage("host-b", "Chat B", "agent-B", "2026-12-16T11:00:00Z");
+      }
+      return { turns: [], active: false, status: "unavailable", hasOlder: false };
+    },
+    paseo: { hosts: { list: async () => ({ self: hostB }) } },
+  });
+
+  function expand(el: any, path: string): RenderedNode[] {
+    if (el === null || el === undefined || typeof el === "boolean") return [];
+    if (typeof el === "string" || typeof el === "number") return [{ type: "#text", props: {}, children: [], text: String(el) }];
+    if (Array.isArray(el)) return el.flatMap((item, i) => expand(item, `${path}[${i}]`));
+    if (!el.$$el) return [];
+    if (el.type === reactMock.Fragment) return expand(el.props.children, `${path}.F`);
+    if (typeof el.type === "function") {
+      const key = el.key != null ? String(el.key) : "";
+      const fnPath = `${path}/${el.type.name || "fn"}#${key}`;
+      const prevPath = activePath;
+      const prevIdx = hookIndex;
+      activePath = fnPath;
+      hookIndex = 0;
+      const rendered = el.type(el.props);
+      activePath = prevPath;
+      hookIndex = prevIdx;
+      return expand(rendered, fnPath);
+    }
+    const childrenProp = typeof el.props.children === "function" ? el.props.children({}) : el.props.children;
+    return [{ type: el.type, props: el.props, children: expand(childrenProp, `${path}.${String(el.type)}`) }];
+  }
+
+  const settle = () => new Promise(resolve => setTimeout(resolve, 15));
+  await settle();
+
+  const { SessionList } = module.exports;
+  const unhandled: unknown[] = [];
+  const onUnhandledRejection = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandledRejection);
+
+  try {
+    const scenarios = [
+      {
+        name: "multi-all",
+        hosts: [hostA, hostB],
+        scope: "all" as const,
+        multiHost: true,
+        targetHost: hostB,
+        targetTitle: "Chat B",
+        targetAgentId: "agent-B",
+        attributed: true,
+      },
+      {
+        name: "multi-selected",
+        hosts: [hostA, hostB],
+        scope: "host-b" as const,
+        multiHost: false,
+        targetHost: hostB,
+        targetTitle: "Chat B",
+        targetAgentId: "agent-B",
+        attributed: false,
+      },
+      {
+        name: "single-host",
+        hosts: [hostA],
+        scope: "all" as const,
+        multiHost: false,
+        targetHost: hostA,
+        targetTitle: "Chat A",
+        targetAgentId: "agent-A",
+        attributed: false,
+      },
+    ];
+
+    const failureKinds = ["success", "throw", "reject", "blank-throw", "blank-reject"] as const;
+
+    for (const locale of ["zh-CN", "en-US"] as const) {
+      activeLocale = locale;
+      const isZh = locale === "zh-CN";
+      const sep = isZh ? "：" : ": ";
+
+      for (const scenario of scenarios) {
+        configuredHosts = scenario.hosts;
+        queryClient.clear();
+        hookStores.clear();
+
+        for (const kind of failureKinds) {
+          const calls: Array<{ agentId: string; serverId?: string }> = [];
+          const navigation = {
+            openAgent(input: { agentId: string; serverId?: string }) {
+              calls.push(input);
+              if (kind === "throw") throw new Error("Daemon client closed");
+              if (kind === "reject") return Promise.reject(new Error("Daemon client closed"));
+              if (kind === "blank-throw") throw new Error("");
+              if (kind === "blank-reject") return Promise.reject(new Error(""));
+            },
+          };
+
+          const mountKey = `session-jump-${locale}-${scenario.name}-${kind}`;
+          const renderList = () => ({
+            type: "root",
+            props: {},
+            children: expand(
+              jsx(SessionList, {
+                theme: DARK_THEME,
+                host: { id: hostA.serverId, label: hostA.label },
+                scope: scenario.scope,
+                multiHost: scenario.multiHost,
+                navigation,
+                report: baseReport,
+                agent: null,
+                swatchOrder: ["codex"],
+                clock: new Intl.DateTimeFormat(locale),
+                narrow: false,
+                lifetime: false,
+              }),
+              mountKey,
+            ),
+          });
+
+          renderList();
+          await settle();
+          let tree = renderList();
+
+          const expectedDisconnected = `${scenario.attributed ? scenario.targetHost.label + sep : ""}${
+            isZh ? "主机连接已断开，请稍后重试" : "Host disconnected, please retry"
+          }`;
+          const expectedFallback = `${scenario.attributed ? scenario.targetHost.label + sep : ""}${
+            isZh ? "主机未能完成请求，请稍后重试" : "The host could not complete the request. Please retry."
+          }`;
+          const expectedToasts = kind === "success"
+            ? []
+            : kind === "throw" || kind === "reject"
+              ? [expectedDisconnected]
+              : [expectedFallback];
+
+          const verifyButton = async (testID: string) => {
+            const btn = findAll(tree, n => n.props.testID === testID)[0];
+            assert.ok(btn, `missing ${testID} in ${mountKey}`);
+            const startCalls = calls.length;
+            const startToasts = toasts.length;
+            const startUnhandled = unhandled.length;
+            let syncError: unknown = null;
+            try {
+              btn.props.onPress();
+            } catch (err) {
+              syncError = err;
+            }
+            await settle();
+            assert.equal(syncError, null, `sync error escaped on ${testID} (${mountKey})`);
+            assert.deepEqual(
+              unhandled.slice(startUnhandled),
+              [],
+              `unhandledRejection escaped on ${testID} (${mountKey})`,
+            );
+            assert.deepEqual(
+              calls.slice(startCalls).map(({ agentId, serverId }) => ({ agentId, serverId })),
+              [{ agentId: scenario.targetAgentId, serverId: scenario.targetHost.serverId }],
+              `unexpected openAgent args on ${testID} (${mountKey})`,
+            );
+            assert.deepEqual(
+              toasts.slice(startToasts),
+              expectedToasts,
+              `unexpected toast on ${testID} (${mountKey})`,
+            );
+          };
+
+          // 1. Row right-side quick jump button.
+          await verifyButton(`session-row-open-${scenario.targetAgentId}`);
+
+          // 2. Expand session drawer and test the drawer "Open session" button.
+          const expandRow = findAll(
+            tree,
+            n => n.props["aria-expanded"] === false && String(n.props.accessibilityLabel ?? "").includes(scenario.targetTitle),
+          )[0];
+          assert.ok(expandRow, `missing expandable row for ${scenario.targetTitle} in ${mountKey}`);
+          expandRow.props.onPress();
+          tree = renderList();
+          await verifyButton(`session-open-agent-${scenario.targetAgentId}`);
+        }
+      }
+    }
+  } finally {
+    process.off("unhandledRejection", onUnhandledRejection);
+    for (const unsub of observerCleanups) unsub();
+    queryClient.clear();
+    stopA();
+    stopB();
+  }
+});
