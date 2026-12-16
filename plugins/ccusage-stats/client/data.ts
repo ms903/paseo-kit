@@ -19,7 +19,7 @@ export const SESSION_USAGE_KEY = ["session-usage"] as const;
 
 export type { UsageReport } from "../shared/usage";
 
-export function invalidateUsagePricingQueries(client: QueryClient) {
+export function invalidateUsagePricingQueries(client: QueryClient, hostId?: string) {
   for (const queryKey of [
     USAGE_REPORT_KEY,
     ["usage-requests"],
@@ -28,32 +28,44 @@ export function invalidateUsagePricingQueries(client: QueryClient) {
     ["usage-sessions"],
     ["usage-session-detail"],
   ] as const) {
-    void client.invalidateQueries({ queryKey });
+    void client.invalidateQueries({ queryKey: hostId === undefined ? queryKey : [...queryKey, hostId] });
   }
 }
 
 export function useReadUsage(hostId: string) {
   const getReport = useRpc(usageReportRpc);
   const client = useQueryClient();
-  return async (refresh = false): Promise<ReportResponse> => {
-    const cached = client.getQueryData<ReportResponse>([...USAGE_REPORT_KEY, hostId]);
-    const previous = cached && !("status" in cached) ? cached : undefined;
-    const result = await getReport({ refresh, knownRevision: previous?.revision });
-    let report: ReportResponse;
-    if ("status" in result && result.status === "unchanged") {
-      if (!previous || previous.revision !== result.revision) throw new Error("Usage report revision mismatch");
-      report = {
-        ...previous, generatedAt: result.generatedAt, usageRefreshedAt: result.usageRefreshedAt, refreshing: result.refreshing,
-        refreshError: result.refreshError, progress: result.progress,
-      };
-    } else {
-      report = result;
-    }
-    if (cached && !("status" in report) && !report.sessionsPending && previous?.revision !== report.revision) {
-      void client.invalidateQueries({ queryKey: [...SESSION_USAGE_KEY, hostId] });
-    }
-    return report;
-  };
+  return (refresh = false) => readUsage(client, hostId, [...USAGE_REPORT_KEY, hostId], getReport, refresh);
+}
+
+export async function readUsage(client: QueryClient, hostId: string, queryKey: readonly unknown[],
+  getReport: ReturnType<typeof useRpc<typeof usageReportRpc.input, typeof usageReportRpc.output>>,
+  refresh = false): Promise<ReportResponse> {
+  const cached = client.getQueryData<ReportResponse>(queryKey);
+  const previous = cached && !("status" in cached) ? cached : undefined;
+  const result = await getReport({ refresh, knownRevision: previous?.revision });
+  let report: ReportResponse;
+  if ("status" in result && result.status === "unchanged") {
+    if (!previous || previous.revision !== result.revision) throw new Error("Usage report revision mismatch");
+    report = {
+      ...previous, generatedAt: result.generatedAt, usageRefreshedAt: result.usageRefreshedAt, refreshing: result.refreshing,
+      refreshError: result.refreshError, progress: result.progress,
+    };
+  } else {
+    report = result;
+  }
+  if (cached && !("status" in report) && !report.sessionsPending && previous?.revision !== report.revision) {
+    void client.invalidateQueries({ queryKey: [...SESSION_USAGE_KEY, hostId] });
+    void client.invalidateQueries({ queryKey: ["usage-session-list", hostId, "fleet"] });
+  }
+  return report;
+}
+
+export function reportRefreshInterval({ state: { data, error } }: { state: { data?: ReportResponse; error: Error | null } }) {
+  if (error || !data) return REPORT_REFRESH_MS;
+  if ("status" in data) return data.status === "today" && data.refreshError ? REPORT_REFRESH_MS : 5_000;
+  if (!data.refreshing) return REPORT_REFRESH_MS;
+  return (data.progress?.elapsedSeconds ?? 0) >= 30 ? 15_000 : 5_000;
 }
 
 export function useUsageReport(hostId: string, enabled = true) {
@@ -64,12 +76,7 @@ export function useUsageReport(hostId: string, enabled = true) {
     queryFn: () => read(),
     enabled,
     retry: false,
-    refetchInterval: ({ state: { data, error } }) => {
-      if (error || !data) return REPORT_REFRESH_MS;
-      if ("status" in data) return data.status === "today" && data.refreshError ? REPORT_REFRESH_MS : 5_000;
-      if (!data.refreshing) return REPORT_REFRESH_MS;
-      return (data.progress?.elapsedSeconds ?? 0) >= 30 ? 15_000 : 5_000;
-    },
+    refetchInterval: reportRefreshInterval,
     staleTime: REPORT_REFRESH_MS / 2,
   });
   const response = query.data;

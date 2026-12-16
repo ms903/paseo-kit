@@ -1,0 +1,144 @@
+import type { PluginRpcContract } from "@getpaseo/plugin";
+import * as sdk from "@getpaseo/plugin/client";
+import { useMutation, useQueries, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useCallback, useSyncExternalStore } from "react";
+import type { ZodType } from "zod";
+import { requestsRpc, type RequestFilters } from "../shared/requests";
+import { sessionListRpc, updatePricesRpc, usageReportRpc } from "../shared/usage";
+import { invalidateUsagePricingQueries, readUsage, reportRefreshInterval, USAGE_REPORT_KEY } from "./data";
+import { mergeRequestPages, mergeSessionLists, mergeUsageReports, type FleetPeriod, type SessionListInput } from "./fleet-merge";
+import { readRequestWindow, readSessionWindow } from "./fleet-pages";
+import { fleetCoverage, fleetTargets, peerStore, type CurrentHost, type FleetHost, type FleetScope } from "./host-peers";
+
+export type { FleetHost, FleetScope, CurrentHost } from "./host-peers";
+export type { FleetSessionUsage, FleetRequestRow, FleetUsageReport, FleetSessionList, FleetRequestPage } from "./fleet-merge";
+
+const useConfiguredHosts = typeof sdk.useHosts === "function" ? sdk.useHosts : () => undefined;
+
+export function useFleetHosts(currentHost: CurrentHost) {
+  const configured = useConfiguredHosts();
+  const peers = useSyncExternalStore(peerStore.subscribe, peerStore.getSnapshot, peerStore.getSnapshot);
+  return fleetCoverage(currentHost, configured, peers);
+}
+
+function bindRpc<I extends ZodType, O extends ZodType>(host: FleetHost | undefined, contract: PluginRpcContract<I, O>,
+  local: ReturnType<typeof sdk.useRpc<I, O>>): typeof local {
+  return async input => {
+    if (host?.status !== "ready") throw new Error("Host unavailable");
+    if (!host.peer) return local(input); // Only the mounted host can be ready before discovery.
+    if (peerStore.getSnapshot().get(host.serverId) !== host.peer) throw new Error("Host reconnected");
+    return host.peer.rpc(contract, input);
+  };
+}
+
+/** Pass the surface's host separately so disconnected remote IDs never route to the local RPC. */
+export function usePeerRpc<I extends ZodType, O extends ZodType>(
+  currentHost: CurrentHost, hostId: string, contract: PluginRpcContract<I, O>) {
+  const host = useFleetHosts(currentHost).ready.find(h => h.serverId === hostId);
+  const local = sdk.useRpc(contract);
+  return useCallback(bindRpc(host, contract, local), [host?.serverId, host?.peer, contract, local]);
+}
+
+function source(host: FleetHost) {
+  return { hostId: host.serverId, hostLabel: host.label };
+}
+function fleetKey(key: string, host: FleetHost) {
+  return [key, host.serverId, "fleet", host.peer?.owner ?? 0] as const;
+}
+
+function queryStatus<T>(queries: UseQueryResult<T>[]) {
+  const failures = queries.filter(q => q.isError);
+  return {
+    isPending: queries.some(q => q.isPending),
+    isFetching: queries.some(q => q.isFetching),
+    error: failures.length && failures.length === queries.length ? failures[0].error : null,
+    refetch: () => Promise.all(queries.map(q => q.refetch())),
+  };
+}
+
+export function useFleetUsageReport(currentHost: CurrentHost, scope: FleetScope = "all",
+  selection?: FleetPeriod, enabled = true) {
+  const fleet = useFleetHosts(currentHost);
+  const targets = fleetTargets(fleet, scope);
+  const local = sdk.useRpc(usageReportRpc);
+  const client = useQueryClient();
+  const queries = useQueries({ queries: targets.map(host => {
+    const queryKey = fleetKey(USAGE_REPORT_KEY[0], host);
+    return {
+      queryKey, enabled, retry: false, gcTime: 0, staleTime: 60_000, refetchInterval: reportRefreshInterval,
+      queryFn: () => readUsage(client, host.serverId, queryKey, bindRpc(host, usageReportRpc, local)),
+    };
+  }) });
+  const merged = mergeUsageReports(targets.map((host, i) => ({
+    ...source(host), report: queries[i].data, error: queries[i].error,
+  })), selection);
+  const status = queryStatus(queries);
+  return { ...status, ...merged, fleet, data: merged.report,
+    isPending: !merged.report && !!targets.length && !status.error && merged.byHost.some(h => h.refreshing) };
+}
+
+export function useFleetSessionList(currentHost: CurrentHost, scope: FleetScope, input: SessionListInput, enabled = true) {
+  const fleet = useFleetHosts(currentHost);
+  const targets = fleetTargets(fleet, scope);
+  const multi = targets.length > 1;
+  const local = sdk.useRpc(sessionListRpc);
+  const queries = useQueries({ queries: targets.map(host => ({
+    queryKey: [...fleetKey("usage-session-list", host), multi, input],
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      readSessionWindow(bindRpc(host, sessionListRpc, local), input, multi, signal),
+    enabled, retry: false, gcTime: 0, staleTime: 20_000,
+    refetchInterval: ({ state }: { state: { data?: { complete: boolean } } }) => state.data?.complete === false ? 10_000 : 60_000,
+  })) });
+  const data = mergeSessionLists(targets.map((host, i) => ({
+    ...source(host), page: queries[i].data, error: queries[i].error,
+  })), input);
+  return { ...queryStatus(queries), fleet, partialError: data.partialError, data: queries.some(q => q.data) ? data : undefined };
+}
+
+/** The host scope is independent of filters.scope (main / subagent). */
+export function useFleetRequests(currentHost: CurrentHost, scope: FleetScope, filters: RequestFilters, enabled = true) {
+  const fleet = useFleetHosts(currentHost);
+  const targets = fleetTargets(fleet, scope);
+  const multi = targets.length > 1;
+  const local = sdk.useRpc(requestsRpc);
+  const queries = useQueries({ queries: targets.map(host => ({
+    queryKey: [...fleetKey("usage-requests", host), multi, filters],
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      readRequestWindow(bindRpc(host, requestsRpc, local), filters, multi, signal),
+    enabled, retry: false, gcTime: 0, staleTime: 20_000,
+    refetchInterval: ({ state }: { state: { data?: { indexing: boolean } } }) => state.data?.indexing ? 2_000 : 30_000,
+  })) });
+  const data = mergeRequestPages(targets.map((host, i) => ({
+    ...source(host), page: queries[i].data, error: queries[i].error,
+  })), filters);
+  return { ...queryStatus(queries), fleet, partialError: data.partialError, data: queries.some(q => q.data) ? data : undefined };
+}
+
+export function useFleetActions(currentHost: CurrentHost, scope: FleetScope = "all") {
+  const fleet = useFleetHosts(currentHost);
+  const read = sdk.useRpc(usageReportRpc);
+  const prices = sdk.useRpc(updatePricesRpc);
+  const client = useQueryClient();
+  const action = useMutation({
+    retry: false,
+    mutationFn: async ({ hosts, update }: { hosts: FleetHost[]; update: boolean }) => {
+      if (!hosts.length) throw new Error("No ready hosts");
+      const results = await Promise.all(hosts.map(async host => {
+        try {
+          const response = update ? await bindRpc(host, updatePricesRpc, prices)({}) :
+            await bindRpc(host, usageReportRpc, read)({ refresh: true });
+          invalidateUsagePricingQueries(client, host.serverId);
+          return { ...source(host), error: "refreshError" in response ? response.refreshError : null };
+        } catch (error) {
+          return { ...source(host), error: error instanceof Error ? error.message : String(error) };
+        }
+      }));
+      return { results, errors: results.filter(r => r.error).map(r => r.hostLabel + ": " + r.error) };
+    },
+  });
+  return {
+    ...action,
+    refreshFleetUsage: (target = scope) => action.mutateAsync({ hosts: fleetTargets(fleet, target), update: false }),
+    updateFleetPrices: (target = scope) => action.mutateAsync({ hosts: fleetTargets(fleet, target), update: true }),
+  };
+}

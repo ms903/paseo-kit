@@ -1,4 +1,5 @@
 import type { PluginClientContext, PluginScreenProps } from "@getpaseo/plugin/client";
+import { registerHostPeer } from "./client/host-peers";
 import { openTokenUsageTitle, tokenUsageTitle } from "./client/messages";
 import { requestRecordsTitle } from "./client/request-messages";
 import { UsageScreen } from "./client/screen";
@@ -37,5 +38,10 @@ export default function contribute(client: PluginClientContext) {
       openScreen({ screenId: "usage" });
     },
   });
-  return contributeSessionPills(client);
+  const stopPills = contributeSessionPills(client);
+  const unregister = registerHostPeer(client);
+  return () => {
+    unregister();
+    stopPills();
+  };
 }
