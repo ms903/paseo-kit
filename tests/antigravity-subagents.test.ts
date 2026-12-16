@@ -377,8 +377,22 @@ test(
       items: [],
     });
 
-    // Non-AGY session rejected
-    await assert.rejects(harness.list("codexAgent"), /unavailable/i);
+    // Non-AGY, missing, and internal sessions return structured status: "unavailable" (no handler_error exception)
+    assert.deepEqual(await harness.list("codexAgent"), {
+      status: "unavailable",
+      rootConversationId: null,
+      items: [],
+    });
+    assert.deepEqual(await harness.list("nonExistentAgent"), {
+      status: "unavailable",
+      rootConversationId: null,
+      items: [],
+    });
+    // readSubagent still enforces explicit session availability errors
+    await assert.rejects(
+      harness.read({ agentId: "codexAgent", childConversationId: childRunning }),
+      /unavailable/i,
+    );
 
     const listing = await harness.list("main");
     assert.equal(listing.status, "ready");
@@ -1331,129 +1345,143 @@ test("compactToolSummary, workspaceLayout beside split, dynamic tab.setTitle, cl
     target: "es2022",
   });
   const mod = { exports: {} as Record<string, unknown> };
-  const noop = () => null;
-  let mockQueryItems: Array<{ conversationId: string; role: string; status: string; depth: number; stepCount: number; toolCallCount: number; outputTokens: number; kind: string; typeName: string; model: string | null; promptPreview: string | null; latestActivity: string | null; parentConversationId: string | null }> = [];
-  const { createRequire } = await import("node:module");
-  const realZod = createRequire(path.join(process.cwd(), "plugins/antigravity-accounts/package.json"))("zod");
-  runInNewContext(
-    code,
-    {
-      module: mod,
-      exports: mod.exports,
-      require(id: string) {
-        if (id === "zod") {
-          return realZod;
-        }
-        if (id === "react" || id === "react/jsx-runtime") {
-          return {
-            jsx: (type: unknown, props: unknown) => ({ type, props }),
-            jsxs: (type: unknown, props: unknown) => ({ type, props }),
-            Fragment: "Fragment",
-            useEffect: (fn: () => void) => {
-              fn();
-            },
-            useRef: (v: unknown) => ({ current: v }),
-            useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, noop],
-          };
-        }
-        if (id === "react-native") {
-          return {
-            Pressable: "Pressable",
-            ScrollView: "ScrollView",
-            Text: "Text",
-            View: "View",
-            useWindowDimensions: () => ({ width: 520, height: 800 }),
-          };
-        }
-        if (id === "@tanstack/react-query") {
-          return {
-            useQuery: () => ({
-              data: { status: "ready", rootConversationId: "root", items: mockQueryItems },
-              isPending: false,
-              isFetching: false,
-              error: null,
-              refetch: async () => ({}),
-            }),
-          };
-        }
-        if (id === "@getpaseo/plugin/client") {
-          return {
-            useAgent: () => "idle",
-            useRpc: () => async () => ({}),
-            useTabState: (_tab: unknown, _schema: unknown, def: unknown) => [def, noop],
-            useTranslation: () => ({ t: (k: string) => k }),
-          };
-        }
-        if (id === "@getpaseo/plugin/client/ui") {
-          return {
-            copyText: async () => {},
-            Icon: "Icon",
-            Markdown: "Markdown",
-            Modal: Object.assign(() => null, { Content: () => null }),
-            Select: "Select",
-            useToast: () => ({ show: noop, error: noop }),
-          };
-        }
-        if (id === "../shared/subagents") return {};
-        if (id === "./messages") return { messages: {} };
-        if (id === "./ui-kit") {
-          return {
-            Badge: noop,
-            Button: noop,
-            Card: noop,
-            Divider: noop,
-            Dot: noop,
-            EmptyState: noop,
-            HostBadge: noop,
-            IconButton: noop,
-            Notice: noop,
-            POPOVER: {},
-            PanelHeader: noop,
-            PopoverShell: noop,
-            SectionTitle: noop,
-            Skeleton: noop,
-            font: {},
-            kit: () => ({ c: {}, tone: () => ({}) }),
-            mono: () => ({}),
-            motion: () => ({}),
-            radius: {},
-            space: {},
-            tabular: {},
-          };
-        }
-        throw new Error(`Unexpected import: ${id}`);
+    const noop = () => null;
+    const MockEmptyState = Object.assign(() => null, { displayName: "EmptyState" });
+    const MockNotice = Object.assign(() => null, { displayName: "Notice" });
+    const MockButton = Object.assign(() => null, { displayName: "Button" });
+    let mockQueryState: {
+      data: { status: "ready" | "waiting" | "unavailable" | "unsupported"; rootConversationId: string | null; items: Array<{ conversationId: string; role: string; status: string; depth: number; stepCount: number; toolCallCount: number; outputTokens: number; kind: string; typeName: string; model: string | null; promptPreview: string | null; latestActivity: string | null; parentConversationId: string | null }> } | undefined;
+      isPending: boolean;
+      isFetching: boolean;
+      error: Error | null;
+    } = {
+      data: { status: "ready", rootConversationId: "root", items: [] },
+      isPending: false,
+      isFetching: false,
+      error: null,
+    };
+    const { createRequire } = await import("node:module");
+    const realZod = createRequire(path.join(process.cwd(), "plugins/antigravity-accounts/package.json"))("zod");
+    runInNewContext(
+      code,
+      {
+        module: mod,
+        exports: mod.exports,
+        require(id: string) {
+          if (id === "zod") {
+            return realZod;
+          }
+          if (id === "react" || id === "react/jsx-runtime") {
+            return {
+              jsx: (type: unknown, props: unknown) => ({ type, props }),
+              jsxs: (type: unknown, props: unknown) => ({ type, props }),
+              Fragment: "Fragment",
+              useEffect: (fn: () => void) => {
+                fn();
+              },
+              useRef: (v: unknown) => ({ current: v }),
+              useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, noop],
+            };
+          }
+          if (id === "react-native") {
+            return {
+              Pressable: "Pressable",
+              ScrollView: "ScrollView",
+              Text: "Text",
+              View: "View",
+              useWindowDimensions: () => ({ width: 520, height: 800 }),
+            };
+          }
+          if (id === "@tanstack/react-query") {
+            return {
+              useQuery: () => ({
+                ...mockQueryState,
+                refetch: async () => ({}),
+              }),
+            };
+          }
+          if (id === "@getpaseo/plugin/client") {
+            return {
+              useAgent: () => "idle",
+              useRpc: () => async () => ({}),
+              useTabState: (_tab: unknown, _schema: unknown, def: unknown) => [def, noop],
+              useTranslation: () => ({ t: (k: string) => k }),
+            };
+          }
+          if (id === "@getpaseo/plugin/client/ui") {
+            return {
+              copyText: async () => {},
+              Icon: "Icon",
+              Markdown: "Markdown",
+              Modal: Object.assign(() => null, { Content: () => null }),
+              Select: "Select",
+              useToast: () => ({ show: noop, error: noop }),
+            };
+          }
+          if (id === "../shared/subagents") return {};
+          if (id === "./messages") return { messages: {} };
+          if (id === "./ui-kit") {
+            return {
+              Badge: noop,
+              Button: MockButton,
+              Card: noop,
+              Divider: noop,
+              Dot: noop,
+              EmptyState: MockEmptyState,
+              HostBadge: noop,
+              IconButton: noop,
+              Notice: MockNotice,
+              POPOVER: {},
+              PanelHeader: noop,
+              PopoverShell: noop,
+              SectionTitle: noop,
+              Skeleton: noop,
+              font: {},
+              kit: () => ({ c: {}, tone: () => ({}) }),
+              mono: () => ({}),
+              motion: () => ({}),
+              radius: {},
+              space: {},
+              tabular: {},
+            };
+          }
+          throw new Error(`Unexpected import: ${id}`);
+        },
       },
-    },
-    { filename: clientFile, timeout: 2_000 },
-  );
+      { filename: clientFile, timeout: 2_000 },
+    );
 
-  const exports = mod.exports as {
-    subagentPanelParams: { safeParse: (value: unknown) => { success: boolean; data?: { childId?: string } } };
-    compactToolSummary: (summary: string | null | undefined, maxPathChars?: number) => string;
-    openSubagentInspector: (options: {
-      client?: {
-        workspaceLayout: (workspaceId: string) => {
-          open: (target: { panelId: string; params?: Record<string, unknown> }, opts?: { placement?: Record<string, unknown> }) => void;
-        };
-      } | null;
-      agentId: string;
-      workspaceId?: string | null;
-      childConversationId?: string | null;
-      placement?: { type: "beside" } | { type: "focused" } | { type: "explorer" };
-    }) => boolean;
-    subagentListRefetchInterval: (options: {
-      agentStatus: string | null | undefined;
-      interactive: boolean;
-      hasData: boolean;
-      anyRunning: boolean;
-    }) => number | false;
-    subagentDetailRefetchInterval: (options: {
-      agentStatus: string | null | undefined;
-      subagentStatus: "running" | "completed" | "failed" | "stopped";
-      hasData: boolean;
-    }) => number | false;
-    SubagentsPanel: (props: Record<string, unknown>) => { type: (props: Record<string, unknown>) => unknown; props: Record<string, unknown> };
-  };
+    const exports = mod.exports as {
+      subagentPanelParams: { safeParse: (value: unknown) => { success: boolean; data?: { childId?: string } } };
+      formatRpcError: (error: unknown, fallback?: string) => string;
+      compactToolSummary: (summary: string | null | undefined, maxPathChars?: number) => string;
+      openSubagentInspector: (options: {
+        client?: {
+          workspaceLayout: (workspaceId: string) => {
+            open: (target: { panelId: string; params?: Record<string, unknown> }, opts?: { placement?: Record<string, unknown> }) => void;
+          };
+        } | null;
+        agentId: string;
+        workspaceId?: string | null;
+        childConversationId?: string | null;
+        placement?: { type: "beside" } | { type: "focused" } | { type: "explorer" };
+      }) => boolean;
+      subagentListRefetchInterval: (options: {
+        agentStatus: string | null | undefined;
+        interactive: boolean;
+        hasData: boolean;
+        anyRunning: boolean;
+        dataStatus?: "ready" | "waiting" | "unavailable" | "unsupported" | null;
+        hasError?: boolean;
+      }) => number | false;
+      subagentDetailRefetchInterval: (options: {
+        agentStatus: string | null | undefined;
+        subagentStatus: "running" | "completed" | "failed" | "stopped";
+        hasData: boolean;
+      }) => number | false;
+      SubagentsPanel: (props: Record<string, unknown>) => { type: (props: Record<string, unknown>) => unknown; props: Record<string, unknown> };
+      SubagentPopover: (props: Record<string, unknown>) => { type: (props: Record<string, unknown>) => unknown; props: Record<string, unknown> } | null;
+    };
 
   // Validate subagentPanelParams Zod schema
   assert.equal(exports.subagentPanelParams.safeParse({}).success, true);
@@ -1640,6 +1668,150 @@ test("compactToolSummary, workspaceLayout beside split, dynamic tab.setTitle, cl
     3_000,
   );
 
+  // Polling stops immediately for unavailable/unsupported sessions and backs off on initial errors
+  assert.equal(
+    exports.subagentListRefetchInterval({
+      agentStatus: "running",
+      interactive: true,
+      hasData: true,
+      anyRunning: false,
+      dataStatus: "unavailable",
+    }),
+    false,
+  );
+  assert.equal(
+    exports.subagentListRefetchInterval({
+      agentStatus: "idle",
+      interactive: true,
+      hasData: true,
+      anyRunning: false,
+      dataStatus: "unsupported",
+    }),
+    false,
+  );
+  assert.equal(
+    exports.subagentListRefetchInterval({
+      agentStatus: "running",
+      interactive: true,
+      hasData: false,
+      anyRunning: false,
+      hasError: true,
+    }),
+    15_000,
+  );
+  assert.equal(
+    exports.subagentListRefetchInterval({
+      agentStatus: "running",
+      interactive: false,
+      hasData: false,
+      anyRunning: false,
+      hasError: true,
+    }),
+    30_000,
+  );
+
+  // formatRpcError strips transport wrapper prefixes and trailing protocol metadata
+  assert.equal(
+    exports.formatRpcError(
+      new Error("Request failed: This Antigravity session is unavailable. requestType=plugin.rpc.invoke.request code=handler_error"),
+    ),
+    "This Antigravity session is unavailable.",
+  );
+  assert.equal(
+    exports.formatRpcError("Request failed: Daemon unreachable requestType=plugin.rpc.invoke.request"),
+    "Daemon unreachable",
+  );
+  assert.equal(
+    exports.formatRpcError("Network timeout code=timeout"),
+    "Network timeout",
+  );
+  assert.equal(
+    exports.formatRpcError("Request failed: requestType=plugin.rpc.invoke.request code=handler_error", "Could not load subagents"),
+    "Could not load subagents",
+  );
+
+  // SubagentPopover tree assertions: zero dual-state overlap, hidden open actions on error/unavailable, cleaned RPC error
+  function collectElements(node: unknown, out: Array<{ type: unknown; props: Record<string, unknown> }> = []) {
+    if (!node) return out;
+    if (Array.isArray(node)) {
+      for (const child of node) collectElements(child, out);
+      return out;
+    }
+    if (typeof node === "object" && "type" in node && "props" in node) {
+      const el = node as { type: unknown; props: Record<string, unknown> };
+      out.push(el);
+      collectElements(el.props.children, out);
+      if (el.props.action) collectElements(el.props.action, out);
+    }
+    return out;
+  }
+
+  const popoverBaseProps = {
+    context: "agent",
+    agentId: "agent-1",
+    workspaceId: "ws-1",
+    theme: { colors: { surface0: "#fff" } },
+    host: { id: "host-1", label: "Host" },
+    layout: { compact: false, platform: "web" },
+    client: mockClient,
+    close: noop,
+    report: noop,
+  };
+
+  // Error state with no data: Notice only (with cleaned message + Retry), ZERO EmptyState, ZERO open-panel buttons
+  mockQueryState = {
+    data: undefined,
+    isPending: false,
+    isFetching: false,
+    error: new Error("Request failed: Daemon offline. requestType=plugin.rpc.invoke.request code=handler_error"),
+  };
+  const errPopover = exports.SubagentPopover(popoverBaseProps)!;
+  const errNodes = collectElements(errPopover.type(errPopover.props));
+  const errNotices = errNodes.filter((n) => n.type === MockNotice);
+  const errEmpties = errNodes.filter((n) => n.type === MockEmptyState);
+  const errButtons = errNodes.filter((n) => n.type === MockButton);
+  assert.equal(errNotices.length, 1);
+  assert.equal(errNotices[0]!.props.body, "Daemon offline.");
+  assert.equal(errEmpties.length, 0);
+  assert.deepEqual(
+    errButtons.map((b) => b.props.label),
+    ["subagentRetry"],
+  );
+
+  // Unavailable state: EmptyState with subagentUnavailable, ZERO Notice, ZERO open-panel buttons
+  mockQueryState = {
+    data: { status: "unavailable", rootConversationId: null, items: [] },
+    isPending: false,
+    isFetching: false,
+    error: null,
+  };
+  const unavailPopover = exports.SubagentPopover(popoverBaseProps)!;
+  const unavailNodes = collectElements(unavailPopover.type(unavailPopover.props));
+  assert.equal(unavailNodes.filter((n) => n.type === MockNotice).length, 0);
+  assert.deepEqual(
+    unavailNodes.filter((n) => n.type === MockEmptyState).map((e) => e.props.title),
+    ["subagentUnavailable"],
+  );
+  assert.equal(unavailNodes.filter((n) => n.type === MockButton).length, 0);
+
+  // Ready empty state: shows open-panel buttons and subagentNoItems EmptyState
+  mockQueryState = {
+    data: { status: "ready", rootConversationId: "root", items: [] },
+    isPending: false,
+    isFetching: false,
+    error: null,
+  };
+  const readyEmptyPopover = exports.SubagentPopover(popoverBaseProps)!;
+  const readyEmptyNodes = collectElements(readyEmptyPopover.type(readyEmptyPopover.props));
+  assert.deepEqual(
+    readyEmptyNodes.filter((n) => n.type === MockEmptyState).map((e) => e.props.title),
+    ["subagentNoItems"],
+  );
+  assert.deepEqual(
+    readyEmptyNodes.filter((n) => n.type === MockButton).map((b) => b.props.label),
+    ["subagentOpenBeside", "subagentOpenTab", "subagentOpenDrawer"],
+  );
+
   // Dynamic tab.setTitle sets "${t('subagents')} · ${activeItem.role}" and resets to null when empty
   const titles: Array<string | null> = [];
   const basePanelProps = {
@@ -1659,30 +1831,454 @@ test("compactToolSummary, workspaceLayout beside split, dynamic tab.setTitle, cl
     },
     openScreen: noop,
   };
-  mockQueryItems = [
-    {
-      conversationId: child1,
-      parentConversationId: "root",
-      depth: 1,
-      kind: "invoke",
-      typeName: "self",
-      role: "Mode A Click-Build Author",
-      model: "gemini-4-neon",
-      status: "completed",
-      stepCount: 3,
-      toolCallCount: 2,
-      outputTokens: 200,
-      promptPreview: "Build",
-      latestActivity: "Done",
+  mockQueryState = {
+    data: {
+      status: "ready",
+      rootConversationId: "root",
+      items: [
+        {
+          conversationId: child1,
+          parentConversationId: "root",
+          depth: 1,
+          kind: "invoke",
+          typeName: "self",
+          role: "Mode A Click-Build Author",
+          model: "gemini-4-neon",
+          status: "completed",
+          stepCount: 3,
+          toolCallCount: 2,
+          outputTokens: 200,
+          promptPreview: "Build",
+          latestActivity: "Done",
+        },
+      ],
     },
-  ];
+    isPending: false,
+    isFetching: false,
+    error: null,
+  };
   const elWithItem = exports.SubagentsPanel({ ...basePanelProps, params: { agentId: "agent-1", childId: child1 } });
   elWithItem.type(elWithItem.props);
   assert.deepEqual(titles, ["subagents · Mode A Click-Build Author"]);
 
   titles.length = 0;
-  mockQueryItems = [];
+  mockQueryState = {
+    data: { status: "ready", rootConversationId: "root", items: [] },
+    isPending: false,
+    isFetching: false,
+    error: null,
+  };
   const elEmpty = exports.SubagentsPanel({ ...basePanelProps, params: { agentId: "agent-1" } });
   elEmpty.type(elEmpty.props);
   assert.deepEqual(titles, [null]);
+});
+
+test(
+  "recognizes Antigravity sessions via persistence.provider or runtimeInfo.provider and returns unavailable on mid-flight session loss",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "paseo-agy-provider-fallback-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const gemini = path.join(root, "gemini");
+    const brain = path.join(gemini, "antigravity-cli", "brain");
+    await mkdir(brain, { recursive: true });
+
+    const convPersist = uuidFor(101);
+    const convRuntime = uuidFor(102);
+    const convVanish = uuidFor(103);
+    const childVanish = uuidFor(104);
+
+    await writeJsonLines(path.join(brain, convVanish, ".system_generated", "logs", "transcript.jsonl"), [
+      {
+        type: "PLANNER_RESPONSE",
+        step_index: 1,
+        status: "DONE",
+        tool_calls: [{ name: "invoke_subagent", args: { Role: '"TransientChild"', TypeName: '"self"', Prompt: '"Go"' } }],
+      },
+      { type: "GENERIC", content: `Created the following subagent:\n{\n  "conversationId": "${childVanish}"\n}` },
+    ]);
+    await writeJsonLines(path.join(brain, childVanish, ".system_generated", "logs", "transcript.jsonl"), [
+      { type: "PLANNER_RESPONSE", step_index: 1, status: "DONE", tool_calls: [], content: "Done." },
+    ]);
+
+    let vanishCalls = 0;
+    const profiles = new Profiles(path.join(root, "data"), gemini);
+    const handlers = new Map<string, (input: unknown, context: PluginHandlerContext) => Promise<unknown>>();
+    const server = {
+      handle: (contract: { name: string }, callback: (input: unknown, context: PluginHandlerContext) => Promise<unknown>) => {
+        handlers.set(contract.name, callback);
+      },
+    } as unknown as PluginServerContext;
+    registerSubagents(server, brain, profiles);
+
+    const snapshots: Record<string, () => unknown> = {
+      viaPersistence: () => ({
+        id: "viaPersistence",
+        provider: "unconfigured-alias",
+        workspaceId: "ws-1",
+        internal: false,
+        title: "viaPersistence",
+        persistence: { provider: "antigravity", sessionId: convPersist },
+        labels: {},
+      }),
+      viaRuntime: () => ({
+        id: "viaRuntime",
+        provider: "unconfigured-alias-2",
+        workspaceId: "ws-1",
+        internal: false,
+        title: "viaRuntime",
+        persistence: { provider: "unconfigured-alias-2", sessionId: convRuntime },
+        runtimeInfo: { provider: "antigravity", sessionId: convRuntime },
+        labels: {},
+      }),
+      internalAgy: () => ({
+        id: "internalAgy",
+        provider: "antigravity",
+        workspaceId: "ws-1",
+        internal: true,
+        title: "internalAgy",
+        persistence: { provider: "antigravity", sessionId: convPersist },
+        labels: {},
+      }),
+      vanishing: () => {
+        vanishCalls++;
+        if (vanishCalls === 1) return mockAgent("vanishing", convVanish);
+        return null;
+      },
+    };
+    const paseo = {
+      agents: {
+        ref: (id: string) => ({
+          refresh: async () => {
+            const snap = snapshots[id]?.();
+            return snap ? { agent: snap } : null;
+          },
+        }),
+      },
+    } as unknown as PluginHandlerContext["paseo"];
+
+    const list = (agentId: string) => handlers.get("subagents.list")!({ agentId }, { paseo }) as Promise<ListOut>;
+
+    assert.deepEqual(await list("viaPersistence"), { status: "ready", rootConversationId: convPersist, items: [] });
+    assert.deepEqual(await list("viaRuntime"), { status: "ready", rootConversationId: convRuntime, items: [] });
+    assert.deepEqual(await list("internalAgy"), { status: "unavailable", rootConversationId: null, items: [] });
+    assert.deepEqual(await list("vanishing"), { status: "unavailable", rootConversationId: null, items: [] });
+  },
+);
+
+test("DraftAccount clears stale antigravity-accounts.account when draft switches to a non-AGY provider", async () => {
+  const accountsFile = path.join(process.cwd(), "plugins/antigravity-accounts/client/accounts.tsx");
+  const source = await readFile(accountsFile, "utf8");
+  const { code } = await transform(source, { loader: "tsx", jsx: "automatic", format: "cjs", target: "es2022" });
+
+  let composerMock = {
+    context: "draft" as "draft" | "agent" | "new-workspace",
+    agent: { provider: "codex" as string | null, model: "gpt-5", metadata: { "antigravity-accounts.account": "default" } as Record<string, unknown> },
+    setMetadata: async (_patch: Record<string, unknown>) => {},
+  };
+  let accountsData: { defaultId: string; providers: string[]; entries: Array<{ id: string; label: string; note: string; availability: string; quota: null }> } | undefined = {
+    defaultId: "default",
+    providers: ["agy-acp"],
+    entries: [{ id: "default", label: "System", note: "", availability: "system", quota: null }],
+  };
+  const sharedAccounts = await import("../plugins/antigravity-accounts/shared/accounts");
+  const mod = { exports: {} as Record<string, unknown> };
+  const noop = () => null;
+  runInNewContext(
+    code,
+    {
+      module: mod,
+      exports: mod.exports,
+      require(id: string) {
+        if (id === "react" || id === "react/jsx-runtime") {
+          return {
+            jsx: (type: unknown, props: unknown) => ({ type, props }),
+            jsxs: (type: unknown, props: unknown) => ({ type, props }),
+            Fragment: "Fragment",
+            useEffect: (fn: () => void) => {
+              fn();
+            },
+            useRef: (v: unknown) => ({ current: v }),
+            useState: (v: unknown) => [v, noop],
+          };
+        }
+        if (id === "react-native") {
+          return { Linking: {}, Pressable: "Pressable", Text: "Text", View: "View", useWindowDimensions: () => ({ width: 800, height: 600 }) };
+        }
+        if (id === "@tanstack/react-query") {
+          return { useMutation: () => ({}), useQuery: () => ({}), useQueryClient: () => ({}) };
+        }
+        if (id === "@getpaseo/plugin/client") {
+          return {
+            useComposer: () => composerMock,
+            useRpc: () => async () => ({}),
+            useSettings: () => ({ status: "ready", values: { showQuotaShortcut: false } }),
+            useTranslation: () => ({ t: (k: string) => k, locale: "en" }),
+          };
+        }
+        if (id === "@getpaseo/plugin/client/ui") {
+          return {
+            copyText: async () => {},
+            Icon: "Icon",
+            ScrollView: "ScrollView",
+            Select: "Select",
+            SettingsAction: "SettingsAction",
+            SettingsCard: "SettingsCard",
+            SettingsSection: "SettingsSection",
+            SettingsSelect: "SettingsSelect",
+            SettingsSwitch: "SettingsSwitch",
+            TextInput: "TextInput",
+            useToast: () => ({ show: noop, error: noop }),
+          };
+        }
+        if (id === "../shared/accounts") return sharedAccounts;
+        if (id === "./quota-windows") return { quotaChoiceLabel: () => "" };
+        if (id === "../shared/models") return { supportsVariant: () => true };
+        if (id === "./messages") return { messages: {} };
+        if (id === "./quotas") {
+          return {
+            AccountHeader: noop,
+            Quotas: noop,
+            RefreshButton: noop,
+            quotaColor: () => "#000",
+            queryKey: () => ["q"],
+            selectable: () => true,
+            useAccounts: () => ({ data: accountsData }),
+            useQuotaPanel: () => ({}),
+          };
+        }
+        if (id === "./ui-kit") {
+          return {
+            Button: noop,
+            Card: noop,
+            EmptyState: noop,
+            FOOTER: {},
+            FooterItem: noop,
+            font: {},
+            HostBadge: noop,
+            IconButton: noop,
+            IconTile: noop,
+            kit: () => ({ c: {}, tone: () => ({}) }),
+            Meter: noop,
+            mix: () => "#000",
+            mono: () => ({}),
+            motion: () => ({}),
+            Notice: noop,
+            POPOVER: {},
+            PanelHeader: noop,
+            PopoverShell: noop,
+            radius: {},
+            Skeleton: noop,
+            space: {},
+            tabular: {},
+          };
+        }
+        throw new Error(`Unexpected import: ${id}`);
+      },
+    },
+    { filename: accountsFile, timeout: 2_000 },
+  );
+
+  const DraftAccount = mod.exports.DraftAccount as (props: { host: { id: string; label: string } }) => unknown;
+  const patches: Array<Record<string, unknown>> = [];
+  composerMock.setMetadata = async (patch) => {
+    patches.push(patch);
+  };
+
+  // Switching to codex while draft still holds antigravity-accounts.account clears it
+  assert.equal(DraftAccount({ host: { id: "h1", label: "H1" } }), null);
+  assert.deepEqual(JSON.parse(JSON.stringify(patches)), [{ "antigravity-accounts.account": null }]);
+
+  // Custom AGY alias preserves metadata and renders Select
+  patches.length = 0;
+  composerMock = {
+    context: "draft",
+    agent: { provider: "agy-acp", model: "gemini-4-neon", metadata: { "antigravity-accounts.account": "default" } },
+    setMetadata: async (patch) => {
+      patches.push(patch);
+    },
+  };
+  const rendered = DraftAccount({ host: { id: "h1", label: "H1" } }) as { type: unknown } | null;
+  assert.equal(rendered?.type, "Select");
+  assert.deepEqual(patches, []);
+
+  // Before accounts state resolves, do not clear metadata prematurely
+  patches.length = 0;
+  accountsData = undefined;
+  composerMock = {
+    context: "draft",
+    agent: { provider: "agy-acp", model: "gemini-4-neon", metadata: { "antigravity-accounts.account": "default" } },
+    setMetadata: async (patch) => {
+      patches.push(patch);
+    },
+  };
+  assert.equal(DraftAccount({ host: { id: "h1", label: "H1" } }), null);
+  assert.deepEqual(patches, []);
+});
+
+test("index.client excludes non-AGY providers with stale metadata, reconciles after alias load, handles workspaceId changes, and guards open-subagents", async () => {
+  const indexClientFile = path.join(process.cwd(), "plugins/antigravity-accounts/index.client.tsx");
+  const source = await readFile(indexClientFile, "utf8");
+  const { code } = await transform(source, { loader: "tsx", jsx: "automatic", format: "cjs", target: "es2022" });
+  const sharedAccounts = await import("../plugins/antigravity-accounts/shared/accounts");
+
+  const mod = { exports: {} as Record<string, unknown> };
+  const noop = () => null;
+  runInNewContext(
+    code,
+    {
+      module: mod,
+      exports: mod.exports,
+      AbortController,
+      Promise,
+      Set,
+      Map,
+      setTimeout,
+      clearTimeout,
+      console,
+      require(id: string) {
+        if (id === "react/jsx-runtime") {
+          return { jsx: (type: unknown, props: unknown) => ({ type, props }), jsxs: (type: unknown, props: unknown) => ({ type, props }) };
+        }
+        if (id === "./client/artifacts/module") return { contributeArtifacts: () => () => {} };
+        if (id === "./client/accounts") {
+          return { AccountPopover: noop, AccountsScreen: noop, AccountsSettingsScreen: noop, DraftAccount: noop, QuotaShortcut: noop };
+        }
+        if (id === "./client/subagents") {
+          return { SubagentPillIcon: noop, SubagentPopover: noop, subagentPanelParams: {}, SubagentsPanel: noop };
+        }
+        if (id === "./client/tools") return { contributeTools: () => () => {}, TaskPopover: noop };
+        if (id === "./client/messages") return { messages: { message: (k: string) => k } };
+        if (id === "./shared/accounts") return sharedAccounts;
+        throw new Error(`Unexpected import: ${id}`);
+      },
+    },
+    { filename: indexClientFile, timeout: 2_000 },
+  );
+
+  const contributeClient = mod.exports.default as (client: Record<string, unknown>) => () => void;
+
+  const activePills = new Map<string, { id: string; agentId: string; workspaceId: string }>();
+  const commands = new Map<string, { onSelect: (ctx: Record<string, unknown>) => Promise<void> | void }>();
+  let subscriber: {
+    snapshot: (payload: { entries: Array<{ agent: Record<string, unknown> }>; pageInfo: { nextCursor: string | null } }) => void;
+    update: (message: { type: string; payload: Record<string, unknown> }) => void;
+  } | null = null;
+  let listCalls = 0;
+  let failFirstList = true;
+
+  const clientMock = {
+    i18n: { locale: "zh-CN", t: (_bundle: unknown, key: string) => `t:${key}` },
+    paseo: {
+      agents: {
+        list: async () => ({
+          subscription: {
+            subscribe(hooks: NonNullable<typeof subscriber>) {
+              subscriber = hooks;
+              return () => {};
+            },
+            release: async () => {},
+          },
+        }),
+      },
+    },
+    rpc: async (contract: { name: string }) => {
+      if (contract.name === "accounts.list") {
+        listCalls++;
+        if (failFirstList && listCalls === 1) {
+          throw new Error("Temporary RPC failure");
+        }
+        return { providers: ["agy-acp"], entries: [], defaultId: "default", canPrepareLogin: true };
+      }
+      return {};
+    },
+    addComposerPill(spec: { id: string; agentId: string; workspaceId: string }) {
+      const key = `${spec.agentId}:${spec.id}:${spec.workspaceId}`;
+      activePills.set(key, { id: spec.id, agentId: spec.agentId, workspaceId: spec.workspaceId });
+      return {
+        update() {},
+        remove() {
+          activePills.delete(key);
+        },
+      };
+    },
+    addAgentPanel: () => () => {},
+    addCommandCenterItem(item: { id: string; onSelect: (ctx: Record<string, unknown>) => Promise<void> | void }) {
+      commands.set(item.id, item);
+      return () => {};
+    },
+    addSettingsScreen: () => () => {},
+    addScreen: () => () => {},
+    addComposerItem: () => () => {},
+    addSidebarFooterItem: () => () => {},
+    addSlashCommand: () => () => {},
+    openScreen: noop,
+  };
+
+  const stop = contributeClient(clientMock);
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(subscriber);
+
+    const pollutedMeta = { "antigravity-accounts.account": "default", "antigravity-accounts.initialRoute": "default" };
+    // Degraded startup (accounts.list failed once): codex/grok/claude must STILL be excluded even with stale metadata
+    subscriber!.snapshot({
+      entries: [
+        { agent: { id: "a-agy", provider: "antigravity", workspaceId: "ws-1", metadata: pollutedMeta } },
+        { agent: { id: "a-codex", provider: "codex/gpt-5", workspaceId: "ws-1", metadata: pollutedMeta } },
+        { agent: { id: "a-grok", provider: "grok", workspaceId: "ws-1", metadata: pollutedMeta } },
+        { agent: { id: "a-claude", provider: "claude", workspaceId: "ws-1", metadata: pollutedMeta } },
+        { agent: { id: "a-alias", provider: "agy-acp", workspaceId: "ws-1", metadata: {} } },
+        { agent: { id: "a-other-custom", provider: "other-acp", workspaceId: "ws-1", metadata: pollutedMeta } },
+      ],
+      pageInfo: { nextCursor: null },
+    });
+
+    const mountedAgents = () => new Set([...activePills.values()].map((p) => p.agentId));
+    // During degraded startup (before accounts.list retry resolves), known non-AGY providers are already excluded
+    assert.equal(mountedAgents().has("a-agy"), true);
+    assert.equal(mountedAgents().has("a-codex"), false);
+    assert.equal(mountedAgents().has("a-grok"), false);
+    assert.equal(mountedAgents().has("a-claude"), false);
+    assert.equal(mountedAgents().has("a-other-custom"), true);
+
+    // Wait for snapshot's retry of accounts.list to resolve and reconcileAll() to run
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.deepEqual(mountedAgents(), new Set(["a-agy", "a-alias"]));
+
+    // Changing workspaceId on an existing AGY agent recreates its pills under the new workspaceId
+    subscriber!.update({
+      type: "agent_update",
+      payload: {
+        kind: "upsert",
+        agent: { id: "a-agy", provider: "antigravity", workspaceId: "ws-2", metadata: {} },
+      },
+    });
+    const agyWorkspaces = new Set([...activePills.values()].filter((p) => p.agentId === "a-agy").map((p) => p.workspaceId));
+    assert.deepEqual(agyWorkspaces, new Set(["ws-2"]));
+
+    // open-subagents blocks non-AGY sessions with localized subagentUnavailable message and opens for AGY aliases
+    const openSubagents = commands.get("open-subagents");
+    assert.ok(openSubagents);
+    const openedPanels: unknown[] = [];
+    const workspaceLayout = {
+      open(target: unknown, opts: unknown) {
+        openedPanels.push({ target, opts });
+      },
+    };
+    await assert.rejects(
+      () => Promise.resolve(openSubagents!.onSelect({ agent: { id: "a-codex", provider: "codex" }, workspaceLayout })),
+      /t:subagentUnavailable/,
+    );
+    assert.equal(openedPanels.length, 0);
+
+    await openSubagents!.onSelect({ agent: { id: "a-alias", provider: "agy-acp" }, workspaceLayout });
+    assert.deepEqual(JSON.parse(JSON.stringify(openedPanels)), [
+      { target: { panelId: "subagents", params: { agentId: "a-alias" } }, opts: { placement: { type: "beside" } } },
+    ]);
+  } finally {
+    stop();
+  }
 });

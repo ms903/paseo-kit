@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [维护指南](docs/maintenance.md) · [更新记录](CHANGELOG.md)
 
-这里是 ms903 维护和发布 Paseo 插件的仓库。当前套件已在 **Paseo 0.21.3** 实测验证；其中 **Token Usage（`0.9.0`）** 支持跨所有已连接 Paseo 主机实时汇总 Token 用量、估算费用、会话性能与请求记录，**Antigravity 工作台（`0.11.1`）** 基于 Paseo `0.21` 布局与生命周期 API（要求 `paseo >= 0.21.0`、`app >= 0.20.0`）提供纯插件原生子代理左右并排分屏检视器（无需旧 `0.18` 宿主补丁），八款主力插件统一采用适配 Paseo `0.21` 裸画布弹窗的浮层留白与下沉卡片规范。通过 Kit 注册表安装即可按各插件的正式 Release 独立更新。[Paseo v0.21.3](https://github.com/getpaseo/paseo/releases/tag/v0.21.3)
+这里是 ms903 维护和发布 Paseo 插件的仓库。当前套件已在 **Paseo 0.21.3** 实测验证；其中 **Token Usage（`0.9.0`）** 支持跨所有已连接 Paseo 主机实时汇总 Token 用量、估算费用、会话性能与请求记录，**Antigravity 工作台（`0.11.2`）** 基于 Paseo `0.21` 布局与生命周期 API（要求 `paseo >= 0.21.0`、`app >= 0.20.0`）提供纯插件原生子代理左右并排分屏检视器（无需旧 `0.18` 宿主补丁），八款主力插件统一采用适配 Paseo `0.21` 裸画布弹窗的浮层留白与下沉卡片规范。通过 Kit 注册表安装即可按各插件的正式 Release 独立更新。[Paseo v0.21.3](https://github.com/getpaseo/paseo/releases/tag/v0.21.3)
 
 | 插件 | 用途 | 使用条件 |
 | --- | --- | --- |

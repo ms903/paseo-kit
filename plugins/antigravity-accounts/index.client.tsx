@@ -6,24 +6,71 @@ import { contributeTools, TaskPopover } from "./client/tools";
 import { messages } from "./client/messages";
 import { ACCOUNT, accountId, INITIAL_ROUTE, isAgy, list, refreshQuotas, sessionAccount, sessionSwitch } from "./shared/accounts";
 
+const KNOWN_NON_AGY_PROVIDERS = new Set([
+  "claude",
+  "codex",
+  "copilot",
+  "cursor",
+  "gemini",
+  "grok",
+  "kimi",
+  "kiro",
+  "minimax",
+  "omp",
+  "opencode",
+  "pi",
+  "zai",
+]);
+
+function isKnownNonAgyProvider(provider: string | null | undefined): boolean {
+  if (!provider) return false;
+  const base = provider.split("/")[0]?.trim().toLowerCase() ?? "";
+  return KNOWN_NON_AGY_PROVIDERS.has(base);
+}
+
+type AgentEntry = {
+  id: string;
+  provider: string;
+  model?: string | null;
+  workspaceId?: string | null;
+  archivedAt?: string | null;
+  metadata?: Readonly<Record<string, unknown>> | null;
+};
+
 export default function contribute(client: PluginClientContext) {
   const lifetime = new AbortController();
-  const pills = new Map<string, ReturnType<PluginClientContext["addComposerPill"]>[]>();
+  const pills = new Map<string, { workspaceId: string; handles: ReturnType<PluginClientContext["addComposerPill"]>[] }>();
+  const knownAgents = new Map<string, AgentEntry>();
   let revision = 0;
   let aliases: readonly string[] = [];
+  let aliasesLoaded = false;
+  let aliasRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  let aliasRequest: Promise<boolean> | undefined;
 
   function remove(id: string) {
-    pills.get(id)?.forEach((pill) => pill.remove());
+    pills.get(id)?.handles.forEach((pill) => pill.remove());
     pills.delete(id);
   }
 
-  function add(agent: { id: string; provider: string; model?: string | null; workspaceId?: string | null; archivedAt?: string | null; metadata?: Readonly<Record<string, unknown>> | null }) {
-    const managed = isAgy(agent.provider, aliases) || accountId.safeParse(agent.metadata?.[ACCOUNT]).success || !!agent.metadata?.[INITIAL_ROUTE];
+  function isManagedAgent(agent: AgentEntry): boolean {
+    if (isAgy(agent.provider, aliases)) return true;
+    if (aliasesLoaded) return false;
+    if (isKnownNonAgyProvider(agent.provider)) return false;
+    return accountId.safeParse(agent.metadata?.[ACCOUNT]).success || !!agent.metadata?.[INITIAL_ROUTE];
+  }
+
+  function add(agent: AgentEntry) {
+    knownAgents.set(agent.id, agent);
+    const managed = isManagedAgent(agent);
     if (!managed || !agent.workspaceId || agent.archivedAt) {
       remove(agent.id);
       return;
     }
-    if (pills.has(agent.id)) return;
+    const existing = pills.get(agent.id);
+    if (existing) {
+      if (existing.workspaceId === agent.workspaceId) return;
+      remove(agent.id);
+    }
     let prevTaskDone = -1;
     let prevTaskTotal = -1;
     const taskPill = client.addComposerPill({
@@ -59,24 +106,70 @@ export default function contribute(client: PluginClientContext) {
             : messages.message("subagentsTotal", { total }),
       });
     }
-    pills.set(agent.id, [client.addComposerPill({
-      id: "agy-account",
-      agentId: agent.id,
+    pills.set(agent.id, {
       workspaceId: agent.workspaceId,
-      button: {
-        title: messages.message("title"), icon: "UserRound", label: messages.message("choose"),
-        behavior: { kind: "popover", Content: AccountPopover },
+      handles: [
+        client.addComposerPill({
+          id: "agy-account",
+          agentId: agent.id,
+          workspaceId: agent.workspaceId,
+          button: {
+            title: messages.message("title"), icon: "UserRound", label: messages.message("choose"),
+            behavior: { kind: "popover", Content: AccountPopover },
+          },
+        }),
+        taskPill,
+        subagentPill,
+      ],
+    });
+  }
+
+  function reconcileAll() {
+    for (const agent of knownAgents.values()) add(agent);
+  }
+
+  function clearAliasRetry() {
+    if (aliasRetryTimer !== undefined) {
+      clearTimeout(aliasRetryTimer);
+      aliasRetryTimer = undefined;
+    }
+  }
+
+  function loadAliases(scheduleRetry = true): Promise<boolean> {
+    if (aliasRequest) return aliasRequest;
+    aliasRequest = client.rpc(list, {}).then(
+      (state) => {
+        if (lifetime.signal.aborted) return false;
+        aliases = state.providers ?? [];
+        aliasesLoaded = true;
+        clearAliasRetry();
+        reconcileAll();
+        return true;
       },
-    }), taskPill, subagentPill]);
+      () => {
+        if (!lifetime.signal.aborted && scheduleRetry && !aliasesLoaded && aliasRetryTimer === undefined) {
+          aliasRetryTimer = setTimeout(() => {
+            aliasRetryTimer = undefined;
+            if (!lifetime.signal.aborted && !aliasesLoaded) {
+              void loadAliases(true);
+            }
+          }, 10_000);
+        }
+        return false;
+      },
+    ).finally(() => {
+      aliasRequest = undefined;
+    });
+    return aliasRequest;
   }
 
   let unsubscribeAgents: (() => void) | undefined;
   let agentSubscription: { release?: () => Promise<unknown> | void } | undefined;
 
-  void Promise.all([client.paseo.agents.list({ subscribe: {}, signal: lifetime.signal }),
-    client.rpc(list, {}).then(state => state.providers ?? []).catch(() => []),
-  ]).then(([{ subscription }, providers]) => {
-    aliases = providers;
+  void Promise.all([
+    client.paseo.agents.list({ subscribe: {}, signal: lifetime.signal }),
+    loadAliases(true),
+  ]).then(([{ subscription }]) => {
     if (lifetime.signal.aborted) {
       void Promise.resolve(subscription.release?.()).catch(() => {});
       return;
@@ -85,12 +178,14 @@ export default function contribute(client: PluginClientContext) {
     let updated: Set<string> | undefined;
     unsubscribeAgents = subscription.subscribe({
       snapshot: ({ entries, pageInfo }) => {
-        for (const id of pills.keys()) remove(id);
+        knownAgents.clear();
+        for (const id of [...pills.keys()]) remove(id);
         for (const { agent } of entries) add(agent);
         const epoch = ++revision;
         const cursor = pageInfo.nextCursor;
         updated = cursor ? new Set() : undefined;
         if (cursor && updated) void page(cursor, epoch, updated);
+        if (!aliasesLoaded) void loadAliases(true);
       },
       update: (message) => {
         if (message.type !== "agent_update") return;
@@ -100,6 +195,7 @@ export default function contribute(client: PluginClientContext) {
           add(event.agent);
         } else {
           updated?.add(event.agentId);
+          knownAgents.delete(event.agentId);
           remove(event.agentId);
         }
       },
@@ -142,7 +238,13 @@ export default function contribute(client: PluginClientContext) {
       title: messages.message("subagentOpenCommand"),
       icon: "GitFork",
       keywords: ["subagents", "swarm", "agent", "trace", "beside", "split", "子代理", "轨迹", "分屏"],
-      onSelect({ agent, workspaceLayout }) {
+      async onSelect({ agent, workspaceLayout }) {
+        if (!aliasesLoaded && !isAgy(agent.provider, aliases)) {
+          await loadAliases(false);
+        }
+        if (!isAgy(agent.provider, aliases)) {
+          throw new Error(client.i18n.t(messages, "subagentUnavailable"));
+        }
         workspaceLayout.open(
           { panelId: "subagents", params: { agentId: agent.id } },
           { placement: { type: "beside" } },
@@ -187,11 +289,13 @@ export default function contribute(client: PluginClientContext) {
   ];
   return () => {
     lifetime.abort();
+    clearAliasRetry();
     if (typeof unsubscribeAgents === "function") unsubscribeAgents();
     unsubscribeAgents = undefined;
     void Promise.resolve(agentSubscription?.release?.()).catch(() => {});
     agentSubscription = undefined;
-    for (const id of pills.keys()) remove(id);
+    knownAgents.clear();
+    for (const id of [...pills.keys()]) remove(id);
     for (const stop of cleanup) stop();
   };
 }

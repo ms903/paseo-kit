@@ -4,6 +4,7 @@ import path from "node:path";
 import type { RpcOutput } from "@getpaseo/plugin";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
+import { isAgy } from "../shared/accounts";
 import { conversation } from "./attribution";
 import type { Profiles } from "./profiles";
 import {
@@ -1175,12 +1176,23 @@ export async function scanSubagentTree(
   return { ordered, byId, resolvedBrain };
 }
 
-async function managedSessionConversation(paseo: Paseo, profiles: Profiles, agentId: string) {
+type ManagedSessionCheck =
+  | { available: false }
+  | { available: true; rootConversationId: string | null };
+
+async function checkManagedSession(paseo: Paseo, profiles: Profiles, agentId: string): Promise<ManagedSessionCheck> {
   const snapshot = (await paseo.agents.ref(agentId).refresh())?.agent;
-  if (!snapshot || snapshot.internal || !await profiles.manages(snapshot.provider)) {
-    throw new Error("This Antigravity session is unavailable.");
+  if (!snapshot || snapshot.internal) {
+    return { available: false };
   }
-  return conversation(snapshot.persistence) ?? null;
+  const managed =
+    await profiles.manages(snapshot.provider) ||
+    isAgy(snapshot.persistence?.provider) ||
+    isAgy(snapshot.runtimeInfo?.provider);
+  if (!managed) {
+    return { available: false };
+  }
+  return { available: true, rootConversationId: conversation(snapshot.persistence) ?? null };
 }
 
 export function registerSubagents(server: PluginServerContext, brain: string, profiles: Profiles) {
@@ -1188,7 +1200,11 @@ export function registerSubagents(server: PluginServerContext, brain: string, pr
     if (process.platform !== "linux") {
       return { status: "unsupported", rootConversationId: null, items: [] };
     }
-    const rootConversationId = await managedSessionConversation(paseo, profiles, agentId);
+    const session = await checkManagedSession(paseo, profiles, agentId);
+    if (!session.available) {
+      return { status: "unavailable", rootConversationId: null, items: [] };
+    }
+    const { rootConversationId } = session;
     if (!rootConversationId) {
       return { status: "waiting", rootConversationId: null, items: [] };
     }
@@ -1216,7 +1232,11 @@ export function registerSubagents(server: PluginServerContext, brain: string, pr
       }
     }));
 
-    if (await managedSessionConversation(paseo, profiles, agentId) !== rootConversationId) {
+    const recheck = await checkManagedSession(paseo, profiles, agentId);
+    if (!recheck.available) {
+      return { status: "unavailable", rootConversationId: null, items: [] };
+    }
+    if (recheck.rootConversationId !== rootConversationId) {
       return { status: "waiting", rootConversationId: null, items: [] };
     }
     return { status: "ready", rootConversationId, items };
@@ -1226,7 +1246,11 @@ export function registerSubagents(server: PluginServerContext, brain: string, pr
     if (process.platform !== "linux") {
       throw new Error("Subagent inspection requires a Linux daemon.");
     }
-    const rootConversationId = await managedSessionConversation(paseo, profiles, agentId);
+    const session = await checkManagedSession(paseo, profiles, agentId);
+    if (!session.available) {
+      throw new Error("This Antigravity session is unavailable.");
+    }
+    const { rootConversationId } = session;
     if (!rootConversationId) {
       throw new Error("This Antigravity session has not started a conversation yet.");
     }
@@ -1247,7 +1271,8 @@ export function registerSubagents(server: PluginServerContext, brain: string, pr
     const slice = await readTranscriptFile(resolvedBrain, childConversationId, true);
     const parsed = parseChildTranscript(seed, slice, true, nowMs);
 
-    if (await managedSessionConversation(paseo, profiles, agentId) !== rootConversationId) {
+    const recheck = await checkManagedSession(paseo, profiles, agentId);
+    if (!recheck.available || recheck.rootConversationId !== rootConversationId) {
       throw new Error("Subagent is outside the current conversation.");
     }
     return parsed;

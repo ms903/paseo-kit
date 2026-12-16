@@ -9,9 +9,49 @@ import { missing, privateDirectory, readObject } from "./files";
 const agySubdir = "antigravity-cli";
 const tokens = new Set(["antigravity-oauth-token", "oauth-token.json", "oauth_token.json", "oauth-tokens.json", "oauth_creds.json", "token.json"]);
 const sharedData = ["conversations", "brain", "implicit"];
+const ENV_OPTIONS_WITH_ARG = new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]);
 const daemonCommand = z.object({
   agents: z.object({ providers: z.object({ antigravity: z.object({ command: z.array(z.string()).min(1) }) }) }),
 });
+
+function commandName(token: string): string {
+  return basename(token.replace(/\\/g, "/")).toLowerCase();
+}
+
+export function isAgyAcpCommand(command: readonly string[] | undefined): boolean {
+  if (!command || command.length === 0) return false;
+  let index = 0;
+  if (commandName(command[0] ?? "") === "env") {
+    index = 1;
+    let optionsEnded = false;
+    while (index < command.length) {
+      const token = command[index]!;
+      if (!optionsEnded && token === "--") {
+        optionsEnded = true;
+        index++;
+        continue;
+      }
+      if (!optionsEnded && token === "-") {
+        index++;
+        continue;
+      }
+      if (!optionsEnded && token.startsWith("-")) {
+        index += ENV_OPTIONS_WITH_ARG.has(token) ? 2 : 1;
+        continue;
+      }
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
+        index++;
+        continue;
+      }
+      break;
+    }
+  }
+  const executable = command[index];
+  if (!executable) return false;
+  const name = commandName(executable);
+  if (name !== "agy" && name !== "agy.exe" && name !== "agy.cmd") return false;
+  return command.slice(index + 1).includes("acp");
+}
 
 export function paths(paseoHome = process.env.PASEO_HOME || join(homedir(), ".paseo"),
   sharedGemini = process.env.GEMINI_DIR || join(homedir(), ".gemini")) {
@@ -111,7 +151,7 @@ export class Profiles {
         seen.add(id);
         const item = definition.safeParse(definitions[id]).data;
         if (!item?.extends) return false;
-        if (item.extends === "acp") return basename(item.command?.[0] ?? "") === "agy" && !!item.command?.includes("acp");
+        if (item.extends === "acp") return isAgyAcpCommand(item.command);
         return managed(item.extends, seen);
       };
       return Object.keys(definitions).filter(id => !isAgy(id) && managed(id, new Set()));

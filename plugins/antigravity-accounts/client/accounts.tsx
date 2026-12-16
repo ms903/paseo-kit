@@ -536,8 +536,24 @@ export function DraftAccount({ host }: PluginHostProps) {
   const { t, locale } = useTranslation(messages);
   const composer = useComposer();
   const state = useAccounts(host.id, composer.context !== "agent").data;
-  if (composer.context === "agent" || !state || !isAgy(composer.agent.provider, state.providers)) return null;
   const selected = composer.agent.metadata[ACCOUNT];
+  const provider = composer.agent.provider;
+  const shouldClearStaleAccount =
+    composer.context !== "agent" &&
+    !!state &&
+    !!provider &&
+    !isAgy(provider, state.providers) &&
+    selected !== undefined &&
+    selected !== null;
+  const setMetadataRef = useRef(composer.setMetadata);
+  setMetadataRef.current = composer.setMetadata;
+
+  useEffect(() => {
+    if (!shouldClearStaleAccount) return;
+    void Promise.resolve(setMetadataRef.current({ [ACCOUNT]: null })).catch(() => {});
+  }, [shouldClearStaleAccount, provider, selected]);
+
+  if (composer.context === "agent" || !state || !isAgy(provider, state.providers)) return null;
   const options = [{ label: t("auto"), value: "auto" }, ...state.entries.filter(selectable).map((entry) => ({
     label: entry.label, value: entry.id, description: [entry.note, quotaChoiceLabel(entry.quota?.windows ?? [], composer.agent.model, locale)].filter(Boolean).join(" · ") || t(entry.availability),
   }))];

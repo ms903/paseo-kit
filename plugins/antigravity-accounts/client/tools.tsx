@@ -16,6 +16,7 @@ import { compactTool, tasks, toolCard, toolKind, type Step, type SubagentToolMet
 import type { SubagentStatus, SubagentSummary } from "../shared/subagents";
 import { messages } from "./messages";
 import {
+  formatRpcError,
   openSubagentInspector,
   shortModelName,
   SubagentInspectorModal,
@@ -606,7 +607,7 @@ function TaskSnapshot({ theme, layout, agentId, host, report }: PluginHostProps 
     queryKey: ["kit-agy-tasks", host.id, agentId],
     queryFn: () => read({ agentId }),
     staleTime: 1_000,
-    refetchInterval: 4_000,
+    refetchInterval: (query) => (query.state.error && !query.state.data ? 15_000 : 4_000),
   });
   const entries = result.data?.steps;
   useEffect(() => {
@@ -617,7 +618,7 @@ function TaskSnapshot({ theme, layout, agentId, host, report }: PluginHostProps 
       {result.data?.steps.length ? (
         <StepList entries={result.data.steps} theme={theme} />
       ) : result.error ? (
-        <Notice theme={theme} tone="danger" body={result.error.message} />
+        <Notice theme={theme} tone="danger" body={formatRpcError(result.error)} />
       ) : result.isPending ? (
         <View style={{ gap: 8 }}>
           <Skeleton theme={theme} height={4} round />
