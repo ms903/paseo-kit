@@ -7,7 +7,7 @@ import { SESSION_PAGE_SIZE, type SessionUsage } from "../shared/usage";
 import { agentSwatch } from "./data";
 import { useFleetSessionList, type CurrentHost, type FleetScope, type FleetSessionUsage, type FleetUsageReport } from "./fleet-data";
 import { agentLabel, formatTokens, formatUsageCost, shortSessionId } from "./format";
-import { useUsageMessages } from "./messages";
+import { formatFleetError, useUsageMessages } from "./messages";
 import { canNavigateToAgent, ProviderGlyph } from "./provider-icon";
 import { SessionSpeed } from "./speed";
 import { Composition, FONT, ModelRows, UsageAmounts, UsageTableHeader, usageColumns } from "./summary";
@@ -201,10 +201,10 @@ export function SessionList({
         </View>
       ) : null}
       {report.sessionRefreshError ? (
-        <Notice theme={theme} tone="warning" body={t("sessionRefreshFailedBanner", { error: report.sessionRefreshError })} />
+        <Notice theme={theme} tone="warning" body={t("sessionRefreshFailedBanner", { error: formatFleetError(report.sessionRefreshError, locale) })} />
       ) : null}
       {partialNotice ? (
-        <Notice theme={theme} testID="session-partial-error" tone="warning" body={t("sessionRefreshFailedBanner", { error: partialNotice })} />
+        <Notice theme={theme} testID="session-partial-error" tone="warning" body={t("sessionRefreshFailedBanner", { error: formatFleetError(partialNotice, locale) })} />
       ) : null}
       {rows.length ? (
         <View style={{ gap: 6 }}>
@@ -394,6 +394,7 @@ export function SessionList({
                       theme={theme}
                       currentHost={host}
                       hostId={rowHostId}
+                      agentId={session.paseoAgentId}
                       target={{ sessionId: session.id, provider: session.agent }}
                       clock={clock}
                     />

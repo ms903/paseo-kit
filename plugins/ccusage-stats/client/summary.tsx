@@ -15,7 +15,7 @@ import {
   formatTokens,
   formatUsageCost,
 } from "./format";
-import { useUsageMessages } from "./messages";
+import { formatFleetError, useUsageMessages } from "./messages";
 import { ProviderGlyph } from "./provider-icon";
 import { font, kit, Skeleton, tabular } from "./ui-kit";
 
@@ -35,7 +35,9 @@ export function TodayUsage({ theme, preview }: { theme: PluginTheme; preview: To
       </Text>
       {!preview.refreshError ? <Skeleton theme={theme} height={4} round /> : null}
       <Text style={{ fontSize: FONT.body, color: preview.refreshError ? kit(theme).tone("warning").fg : kit(theme).c.muted }}>
-        {preview.refreshError ?? (preview.progress ? formatScanProgress(preview.progress, locale) : t("loadingUsageHistory"))}
+        {preview.refreshError
+          ? formatFleetError(preview.refreshError, locale)
+          : (preview.progress ? formatScanProgress(preview.progress, locale) : t("loadingUsageHistory"))}
       </Text>
     </View>
   );

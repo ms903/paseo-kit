@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text, View } from "react-native";
-import type { Usage } from "../shared/usage";
+import { EMPTY_USAGE, type Usage } from "../shared/usage";
 import type { FleetHost, FleetScope } from "./host-peers";
 import { formatPercent, formatTokens, formatUsageCost } from "./format";
 import { useUsageMessages } from "./messages";
@@ -13,6 +13,7 @@ export interface FleetHostUsageEntry {
   hostLabel: string;
   today?: Usage;
   selected?: Usage;
+  selectedAvailable?: boolean;
   todayTokens?: number;
   status: string;
   refreshing: boolean;
@@ -215,13 +216,16 @@ export function HostBreakdown({
 
   const normalized = entries
     .map((entry, index) => {
-      const tokens = entry.selected?.totalTokens ?? entry.todayTokens ?? 0;
-      return { entry, tokens, color: k.series(index) };
+      const resolvedUsage =
+        entry.selected ??
+        ((entry.selectedAvailable ?? (entry.status === "report" && !entry.refreshing)) ? EMPTY_USAGE : undefined);
+      const tokens = resolvedUsage?.totalTokens ?? 0;
+      return { entry, resolvedUsage, tokens, color: k.series(index) };
     })
     .sort((a, b) => b.tokens - a.tokens || a.entry.hostLabel.localeCompare(b.entry.hostLabel));
 
   const totalTokens = Math.max(1, normalized.reduce((acc, item) => acc + item.tokens, 0));
-  const usagesWithSelected = normalized.flatMap(({ entry }) => (entry.selected ? [entry.selected] : []));
+  const usagesWithSelected = normalized.flatMap(({ resolvedUsage }) => (resolvedUsage ? [resolvedUsage] : []));
   const columns = dense
     ? usagesWithSelected.length
       ? usageColumns(usagesWithSelected, { tokens: 60, cost: 68 })
@@ -235,7 +239,7 @@ export function HostBreakdown({
   return (
     <View testID="ccusage-by-host">
       {!dense ? <UsageTableHeader theme={theme} label={t("hostHeader")} columns={columns} trailing={onSelectHost ? 14 : undefined} /> : null}
-      {normalized.map(({ entry, tokens, color }, index) => {
+      {normalized.map(({ entry, resolvedUsage, tokens, color }, index) => {
         const share = tokens / totalTokens;
         const shareText = formatPercent(share);
         const content = (
@@ -286,14 +290,14 @@ export function HostBreakdown({
                     },
                   ]}
                 >
-                  {entry.refreshing && !entry.selected
+                  {entry.refreshing && !resolvedUsage
                     ? `${shareText} · ${t("hostScanning")}`
                     : shareText}
                 </Text>
               </View>
             </View>
-            {entry.selected ? (
-              <UsageAmounts theme={theme} usage={entry.selected} columns={columns} />
+            {resolvedUsage ? (
+              <UsageAmounts theme={theme} usage={resolvedUsage} columns={columns} />
             ) : (
               <View style={columns ? { flexDirection: "row", alignItems: "center", gap: 10 } : { alignItems: "flex-end", gap: 2 }}>
                 <Text style={[tabular, { width: columns?.tokens, textAlign: "right", fontSize: FONT.body, fontWeight: "500", color: k.c.fg }]}>

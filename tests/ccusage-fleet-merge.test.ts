@@ -4,9 +4,16 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { test } from "node:test";
-import { createPeerStore, fleetCoverage, fleetTargets } from "../plugins/ccusage-stats/client/host-peers";
+import {
+  createPeerStore,
+  createSidebarScopeStore,
+  fleetCoverage,
+  fleetTargets,
+  resolveFleetScope,
+} from "../plugins/ccusage-stats/client/host-peers";
 import { mergeUsageReports, mergeRequestPages, mergeSessionLists } from "../plugins/ccusage-stats/client/fleet-merge";
 import { readRequestWindow, readSessionWindow } from "../plugins/ccusage-stats/client/fleet-pages";
+import { formatFleetError } from "../plugins/ccusage-stats/client/messages";
 import {
   EMPTY_USAGE, SESSION_PAGE_SIZE, isCostPartial, usageReportSchema,
   type UsageReport, type Usage, type SessionUsage,
@@ -406,4 +413,107 @@ test("fleet hooks isolate owner caches, route only ready RPCs and invalidate the
   assert.equal(legacy.useFleetHosts(current).totalCount, 1);
   await assert.rejects(legacy.usePeerRpc(current, "b", usageReportRpc)({}), /unavailable/);
   cleanup();
+});
+
+test("cross-timezone local todayPeriod combines each host's own today while selected period never falls back to today", () => {
+  const shanghai: UsageReport = {
+    ...report(usage(10_000, 0.1)),
+    today: "2026-12-16",
+    timezone: "Asia/Shanghai",
+    agents: ["codex"],
+    daily: [period("2026-12-16", usage(10_000, 0.1), "codex")],
+  };
+  const losAngeles: UsageReport = {
+    ...report(usage(30_000, 0.3)),
+    today: "2026-12-15",
+    timezone: "America/Los_Angeles",
+    agents: ["antigravity"],
+    daily: [period("2026-12-15", usage(30_000, 0.3), "antigravity")],
+  };
+
+  const merged = mergeUsageReports(
+    [
+      { hostId: "sh", hostLabel: "Shanghai", report: shanghai },
+      { hostId: "la", hostLabel: "Los Angeles", report: losAngeles },
+    ],
+    { view: "daily", period: "2026-12-16" },
+  );
+
+  assert.equal(merged.todayTokens, 40_000);
+  assert.ok(merged.todayPeriod);
+  assert.equal(merged.todayPeriod.period, "2026-12-16");
+  assert.equal(merged.todayPeriod.usage.totalTokens, 40_000);
+  assert.equal(Math.round((merged.todayPeriod.usage.cost ?? 0) * 100), 40);
+  assert.deepEqual(
+    merged.todayPeriod.agents.map(entry => [entry.agent, entry.usage.totalTokens]),
+    [["antigravity", 30_000], ["codex", 10_000]],
+  );
+
+  // Selected period 2026-12-16 only exists on Shanghai; LA must NOT leak its 2026-12-15 today into selected.
+  assert.equal(merged.byHost[0]!.selected?.totalTokens, 10_000);
+  assert.equal(merged.byHost[0]!.selectedAvailable, true);
+  assert.equal(merged.byHost[1]!.selected, undefined);
+  assert.equal(merged.byHost[1]!.selectedAvailable, true);
+  assert.equal(merged.byHost[1]!.today?.totalTokens, 30_000);
+});
+
+test("mergeUsageReports filters byHost selected usage by the active agent filter", () => {
+  const hostA: UsageReport = {
+    ...report(usage(10_000, 0.1)),
+    agents: ["codex"],
+    daily: [period(today, usage(10_000, 0.1), "codex")],
+  };
+  const hostB: UsageReport = {
+    ...report(usage(30_000, 0.3)),
+    agents: ["antigravity"],
+    daily: [period(today, usage(30_000, 0.3), "antigravity")],
+  };
+
+  const filtered = mergeUsageReports(
+    [{ ...a, report: hostA }, { ...b, report: hostB }],
+    { view: "daily", period: today, agent: "codex" },
+  );
+  assert.equal(filtered.byHost[0]!.selected?.totalTokens, 10_000);
+  assert.equal(filtered.byHost[0]!.selected?.cost, 0.1);
+  assert.equal(filtered.byHost[1]!.selected?.totalTokens, 0);
+  assert.equal(filtered.byHost[1]!.selected?.cost, 0);
+});
+
+test("sidebarScopeStore shares scope across subscribers and resolveFleetScope falls back when host is removed", () => {
+  const store = createSidebarScopeStore();
+  const seen: string[] = [];
+  const unsub = store.subscribe(() => seen.push(store.getSnapshot()));
+  assert.equal(store.getSnapshot(), "all");
+  store.setScope("b");
+  store.setScope("b");
+  assert.deepEqual(seen, ["b"]);
+  assert.equal(resolveFleetScope(store.getSnapshot(), [{ serverId: "a" }, { serverId: "b" }]), "b");
+  assert.equal(resolveFleetScope(store.getSnapshot(), [{ serverId: "a" }]), "all");
+  unsub();
+});
+
+test("formatFleetError localizes peer transport errors in en and zh-CN without leaking bare English codes", () => {
+  const samples = [
+    "Beta: Host reconnected",
+    "Alpha: Host unavailable\nBeta: Host reconnected",
+    "No ready hosts",
+    "Beta: Request failed: Host unavailable requestType=plugin.rpc.invoke.request code=handler_error",
+    "Gamma: Usage report revision mismatch",
+    "Delta: Session read cancelled",
+    "Epsilon: Request read cancelled",
+  ];
+  for (const sample of samples) {
+    const zh = formatFleetError(sample, "zh-CN");
+    assert.ok(zh.length > 0);
+    assert.doesNotMatch(
+      zh,
+      /Host reconnected|Host unavailable|No ready hosts|revision mismatch|read cancelled|Request failed|requestType=/i,
+      `Chinese error leaked raw English phrase: ${zh}`,
+    );
+  }
+  assert.equal(formatFleetError("Beta: Host reconnected", "zh-CN"), "Beta：主机连接已重置，请重试");
+  assert.equal(formatFleetError("Beta: Host unavailable", "zh-CN"), "Beta：主机暂不可用");
+  assert.equal(formatFleetError(new Error("No ready hosts"), "zh-CN"), "当前没有就绪主机");
+  assert.equal(formatFleetError("Beta: Host reconnected", "en-US"), "Beta: Host connection reset, please retry");
+  assert.equal(formatFleetError("NAS Host: SSH tunnel timeout", "en-US"), "NAS Host: SSH tunnel timeout");
 });

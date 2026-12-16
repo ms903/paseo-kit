@@ -7,6 +7,7 @@ import { copyText, Icon, useToast } from "@getpaseo/plugin/client/ui";
 import type { RequestRow } from "../shared/requests";
 import { formatCost, formatTokens } from "./format";
 import { ProviderGlyph } from "./provider-icon";
+import { formatFleetError } from "./messages";
 import { useRequestText, type RequestText } from "./request-messages";
 import { Button, font, HostBadge, kit, mix, mono, motion, tabular } from "./ui-kit";
 
@@ -153,7 +154,7 @@ function Details({ theme, hostId, row, showHost, locale, t, openAgent, onPreview
       {row.agentId && openAgent && <Button theme={theme} testID="request-details-open" size="sm" variant="secondary" icon="ArrowUpRight" label={t("open")} onPress={() => {
         void Promise.resolve()
           .then(() => openAgent(row.agentId!, rowHostId))
-          .catch((error) => toast.show(error instanceof Error && error.message ? error.message : t("unknown")));
+          .catch((error) => toast.show(formatFleetError(error, locale) || t("unknown")));
       }} />}
       <Button theme={theme} size="sm" variant="ghost" icon="Copy" label={t("copy")} onPress={() => { void copyText(JSON.stringify({ ...row, session: row.session }, null, 2))
         .then(() => toast.show(t("copied")), error => toast.error(String(error))); }} />

@@ -5,13 +5,14 @@ import {
   type ReportResponse, type SessionUsage, type TodayPreview, type Usage, type UsagePeriod,
   type UsageReport, type UsageView,
 } from "../shared/usage";
+import { filterPeriod } from "./report-filter";
 
 export type FleetSource = { hostId: string; hostLabel: string };
 export type FleetSessionUsage = SessionUsage & FleetSource;
 export type FleetRequestRow = RequestRow & FleetSource;
 export type FleetUsageReport = Omit<UsageReport, "recentSessions"> & { recentSessions: FleetSessionUsage[] };
 export type FleetReportInput = FleetSource & { report?: ReportResponse; error?: unknown };
-export type FleetPeriod = { view: UsageView; period?: string };
+export type FleetPeriod = { view: UsageView; period?: string; agent?: string | null };
 
 function group<T>(items: readonly T[], key: (item: T) => string) {
   const groups = new Map<string, T[]>();
@@ -76,19 +77,34 @@ export function mergeUsageReports(inputs: readonly FleetReportInput[], selection
   const daily = series(reports.flatMap(r => r.daily));
   const weekly = series(reports.flatMap(r => r.weekly));
   const monthly = series(reports.flatMap(r => r.monthly));
-  const selectedKey = selection.period ?? (selection.view === "total" ? undefined :
-    ({ daily, weekly, monthly })[selection.view].at(-1)?.period);
+  const seriesByView = { daily, weekly, monthly };
+  const effectiveView: UsageView =
+    selection.view === "total" || !reports.length || seriesByView[selection.view].length > 0
+      ? selection.view
+      : "daily";
+  const selectedKey = selection.period ?? (effectiveView === "total" ? undefined :
+    seriesByView[effectiveView].at(-1)?.period);
   const byHost = inputs.map(({ hostId, hostLabel, report, error }) => {
     const data = full(report);
     const partial = report && "status" in report ? report : undefined;
-    const today = data?.daily.find(row => row.period === data.today)?.usage;
-    const selected = selection.view === "total" ? data?.total?.usage :
-      data?.[selection.view].find(row => row.period === selectedKey)?.usage;
+    const rawTodayPeriod = data?.daily.find(row => row.period === data.today);
+    const hostToday = rawTodayPeriod && selection.agent != null
+      ? filterPeriod(rawTodayPeriod, selection.agent)
+      : rawTodayPeriod;
+    const today = hostToday?.usage;
+    const rawSelectedPeriod = effectiveView === "total"
+      ? data?.total
+      : data?.[effectiveView].find(row => row.period === selectedKey);
+    const hostSelected = rawSelectedPeriod && selection.agent != null
+      ? filterPeriod(rawSelectedPeriod, selection.agent)
+      : rawSelectedPeriod;
+    const selected = hostSelected?.usage;
+    const selectedAvailable = Boolean(data && (effectiveView !== "total" || data.total));
     const refreshError = error != null ? (error instanceof Error ? error.message : String(error)) :
       report && "refreshError" in report ? report.refreshError : null;
     return {
-      hostId, hostLabel, today, selected,
-      todayTokens: today?.totalTokens ?? (partial?.status === "today" ? partial.totalTokens : undefined),
+      hostId, hostLabel, today, selected, selectedAvailable,
+      todayTokens: today?.totalTokens ?? (partial?.status === "today" && selection.agent == null ? partial.totalTokens : undefined),
       status: data ? "report" : partial?.status ?? (refreshError ? "error" : "loading"),
       refreshing: data?.refreshing ?? (!data && !refreshError),
       refreshError, sessionRefreshError: data?.sessionRefreshError ?? null,
@@ -102,6 +118,15 @@ export function mergeUsageReports(inputs: readonly FleetReportInput[], selection
   const preview: TodayPreview | undefined = previewDate && byHost.some(h => h.status === "today")
     ? { status: "today", today: previewDate, totalTokens: todayTokens, refreshError, progress } : undefined;
   const latest = reports.reduce<UsageReport | undefined>((last, r) => !last || r.today > last.today ? r : last, undefined);
+  const todayPeriod: UsagePeriod | undefined = latest
+    ? mergePeriod(
+        latest.today,
+        reports.map(r => {
+          const localToday = r.daily.find(row => row.period === r.today) ?? { period: r.today, usage: EMPTY_USAGE, agents: [] };
+          return selection.agent != null ? filterPeriod(localToday, selection.agent) : localToday;
+        }),
+      )
+    : undefined;
   const incomplete = reports.length < inputs.length;
   const totals = reports.flatMap(r => r.total ?? []);
   const weights = new Map<string, number>(reports.flatMap(r => r.agents.map(name => [name, 0] as const)));
@@ -125,7 +150,7 @@ export function mergeUsageReports(inputs: readonly FleetReportInput[], selection
     historyPending: incomplete || (totals.length > 0 && totals.length < reports.length) || reports.some(r => r.historyPending),
     sessionsPending: incomplete || reports.some(r => r.sessionsPending),
   };
-  return { report, byHost, todayTokens, preview, refreshError, sessionRefreshError, progress };
+  return { report, todayPeriod, byHost, todayTokens, preview, refreshError, sessionRefreshError, progress };
 }
 
 export type SessionListInput = RpcInput<typeof sessionListRpc>;

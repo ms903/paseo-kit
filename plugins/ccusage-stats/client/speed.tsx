@@ -63,6 +63,7 @@ type SpeedPanelProps = {
   theme: PluginTheme;
   hostId: string;
   currentHost?: CurrentHost;
+  agentId?: string;
   target: SpeedTarget;
   clock?: Intl.DateTimeFormat;
   readAgentComposer?: ReadAgentComposer;
@@ -88,10 +89,10 @@ function AgentSpeed({ agentId, readAgentComposer, runtime, ...props }: SpeedPane
   const provider = useAgent(agentId, agent => agent.provider);
   const focused = useFocusedAgentComposer(agentId, readAgentComposer, true);
   const observed = useLiveSpeed({ runtime: focused ? runtime : undefined, agentId, windowSeconds: props.windowSeconds });
-  return <SessionSpeedContent {...props} observed={observed} provider={provider} agentRunning={status === null ? undefined : status === "running"} />;
+  return <SessionSpeedContent {...props} agentId={agentId} observed={observed} provider={provider} agentRunning={status === null ? undefined : status === "running"} />;
 }
 
-function SessionSpeedContent({ theme, hostId, currentHost, target, clock, windowSeconds, agentRunning, observed, provider, dense = false, surface = "raised", usageSummary, tokenBreakdown, children }: SpeedPanelProps & {
+function SessionSpeedContent({ theme, hostId, currentHost, agentId, target, clock, windowSeconds, agentRunning, observed, provider, dense = false, surface = "raised", usageSummary, tokenBreakdown, children }: SpeedPanelProps & {
   windowSeconds: number;
   agentRunning?: boolean;
   observed?: ObservedTurn | null;
@@ -175,7 +176,7 @@ function SessionSpeedContent({ theme, hostId, currentHost, target, clock, window
 
   return (
     <View testID="usage-session-speed" style={{ gap: dense ? 6 : 10 }}>
-      <PerformancePanel theme={theme} hostId={hostId} currentHost={peerOrigin} target={target} active={active} observed={observed} dense={dense} surface={surface}
+      <PerformancePanel theme={theme} hostId={hostId} currentHost={peerOrigin} agentId={agentId} target={target} active={active} observed={observed} dense={dense} surface={surface}
         saved={main} basic={diagnostics.data} provider={"provider" in target ? target.provider : provider}
         speed={main ? labelRate(main, copy) : undefined} speedNote={speedNote}>
         {dense && <>{usageSummary}{turnDetails}{tokenBreakdown}</>}

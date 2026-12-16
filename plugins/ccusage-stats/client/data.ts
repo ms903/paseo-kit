@@ -171,11 +171,13 @@ export function typicalDay(daily: readonly UsagePeriod[]): TypicalDay | null {
 }
 
 /** Missing prices or unfinished history cannot remove the current token breakdown. */
-export function sidebarMeter(report: Pick<UsageReport, "daily" | "historyPending">): {
+export function sidebarMeter(
+  report: Pick<UsageReport, "daily" | "historyPending">,
+  today: UsagePeriod | undefined = report.daily.at(-1),
+): {
   measure: "cost" | "totalTokens";
   typical: TypicalDay | null;
 } {
-  const today = report.daily.at(-1);
   const typical = report.historyPending ? null : typicalDay(report.daily);
   const priced = today !== undefined && today.usage.cost !== null && !today.usage.costPending && today.usage.cost > 0;
   return priced && typical && !typical.estimated

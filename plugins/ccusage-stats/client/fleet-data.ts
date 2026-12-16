@@ -9,8 +9,19 @@ import { sessionListRpc, updatePricesRpc, usageReportRpc } from "../shared/usage
 import { invalidateUsagePricingQueries, readUsage, reportRefreshInterval, USAGE_REPORT_KEY } from "./data";
 import { mergeRequestPages, mergeSessionLists, mergeUsageReports, type FleetPeriod, type SessionListInput } from "./fleet-merge";
 import { readRequestWindow, readSessionWindow } from "./fleet-pages";
-import { fleetCoverage, fleetTargets, peerStore, type CurrentHost, type FleetHost, type FleetScope } from "./host-peers";
+import {
+  createSidebarScopeStore,
+  fleetCoverage,
+  fleetTargets,
+  peerStore,
+  resolveFleetScope,
+  sidebarScopeStore,
+  type CurrentHost,
+  type FleetHost,
+  type FleetScope,
+} from "./host-peers";
 
+export { createSidebarScopeStore, resolveFleetScope, sidebarScopeStore };
 export type { FleetHost, FleetScope, CurrentHost } from "./host-peers";
 export type { FleetSessionUsage, FleetRequestRow, FleetUsageReport, FleetSessionList, FleetRequestPage } from "./fleet-merge";
 
@@ -20,6 +31,22 @@ export function useFleetHosts(currentHost: CurrentHost) {
   const configured = useConfiguredHosts();
   const peers = useSyncExternalStore(peerStore.subscribe, peerStore.getSnapshot, peerStore.getSnapshot);
   return fleetCoverage(currentHost, configured, peers);
+}
+
+export function useSidebarFleetScope(currentHost: CurrentHost) {
+  const fleet = useFleetHosts(currentHost);
+  const raw = useSyncExternalStore(
+    sidebarScopeStore.subscribe,
+    sidebarScopeStore.getSnapshot,
+    sidebarScopeStore.getSnapshot,
+  );
+  const resolved = resolveFleetScope(raw, fleet.hosts);
+  if (typeof React.useEffect === "function") {
+    React.useEffect(() => {
+      if (resolved !== raw) sidebarScopeStore.setScope(resolved);
+    }, [raw, resolved]);
+  }
+  return [resolved, sidebarScopeStore.setScope] as const;
 }
 
 function bindRpc<I extends ZodType, O extends ZodType>(host: FleetHost | undefined, contract: PluginRpcContract<I, O>,

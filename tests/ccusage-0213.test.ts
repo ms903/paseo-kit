@@ -1005,8 +1005,528 @@ test("multi-host SessionList + SessionSpeed routes speed/diagnostics RPCs via us
     assert.ok(rpcCalls.includes("peer-remote:usage.session.speed"));
     assert.ok(rpcCalls.includes("peer-remote:usage.session.diagnostics"));
     assert.ok(rpcCalls.every(call => call.startsWith("peer-remote:")), `unexpected non-remote RPC call: ${rpcCalls.join(", ")}`);
+
+    // Agents tab is reachable via session.paseoAgentId and routes rosterRpc to peer-remote!
+    const rosterTab = findAll(sessionsTree, n => n.props.testID === "usage-agent-roster")[0];
+    assert.ok(rosterTab, "expected Agents roster tab when expanded remote session carries paseoAgentId");
+    pendingQueryFns.length = 0;
+    rosterTab.props.onPress();
+    sessionsTree = renderSessions();
+    rpcCalls.length = 0;
+    for (const fn of pendingQueryFns) await fn();
+    assert.ok(rpcCalls.includes("peer-remote:usage.session.agents"), `expected peer-remote:usage.session.agents in ${rpcCalls.join(", ")}`);
+    assert.ok(rpcCalls.every(call => call.startsWith("peer-remote:")), `unexpected non-remote RPC call: ${rpcCalls.join(", ")}`);
   } finally {
     stopLocal();
     stopRemote();
+  }
+});
+
+test("cross-host boundary regressions: cross-timezone footer & HostBreakdown, failed-host coverage, agent-filtered By Host, shared sidebar scope, remote roster without useAgent, and zh-CN error localization", async () => {
+  const result = await build({
+    stdin: {
+      contents: [
+        'export { UsageSidebarItem, UsagePopover } from "./sidebar";',
+        'export { UsageScreen } from "./screen";',
+        'export { RequestRecords } from "./requests";',
+      ].join("\n"),
+      resolveDir: join(pluginRoot, "client"),
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "cjs",
+    platform: "neutral",
+    mainFields: ["module", "main"],
+    jsx: "automatic",
+    external: [
+      "react",
+      "react/jsx-runtime",
+      "react-native",
+      "@tanstack/react-query",
+      "@getpaseo/plugin",
+      "@getpaseo/plugin/client",
+      "@getpaseo/plugin/client/ui",
+    ],
+  });
+
+  const hookStores = new Map<string, any[]>();
+  let activePath = "";
+  let hookIndex = 0;
+  let activeLocale = "en-US";
+  const useAgentCalls: string[] = [];
+
+  const reactMock = {
+    useState(initial: any) {
+      const store = hookStores.get(activePath) ?? [];
+      hookStores.set(activePath, store);
+      const idx = hookIndex++;
+      if (!(idx in store)) store[idx] = typeof initial === "function" ? initial() : initial;
+      const setState = (next: any) => {
+        store[idx] = typeof next === "function" ? next(store[idx]) : next;
+      };
+      return [store[idx], setState];
+    },
+    useRef(initial: any) {
+      const store = hookStores.get(activePath) ?? [];
+      hookStores.set(activePath, store);
+      const idx = hookIndex++;
+      if (!(idx in store)) store[idx] = { current: initial };
+      return store[idx];
+    },
+    useEffect(fn: () => any, deps?: any[]) {
+      const store = hookStores.get(activePath) ?? [];
+      hookStores.set(activePath, store);
+      const idx = hookIndex++;
+      const prev = store[idx] as any[] | undefined;
+      if (!prev || !deps || deps.length !== prev.length || deps.some((d, i) => !Object.is(d, prev[i]))) {
+        store[idx] = deps;
+        fn();
+      }
+    },
+    useMemo(fn: () => any) { return fn(); },
+    useCallback(fn: any) { return fn; },
+    useSyncExternalStore(_sub: any, getSnapshot: () => any) { return getSnapshot(); },
+    memo(comp: any) { return comp; },
+    Fragment: Symbol.for("react.fragment"),
+  };
+
+  const jsx = (type: any, props: any, key?: any) => ({ $$el: true, type, props: props ?? {}, key });
+  const jsxRuntimeMock = { jsx, jsxs: jsx, Fragment: reactMock.Fragment };
+  const hostComponent = (name: string) => {
+    const comp = (props: any) => jsx(name, props);
+    Object.defineProperty(comp, "name", { value: name });
+    return comp;
+  };
+
+  let configuredHosts: Array<{ serverId: string; label: string; status: "online" | "offline" }> = [
+    { serverId: "host-sh", label: "Shanghai", status: "online" },
+    { serverId: "host-la", label: "Los Angeles", status: "online" },
+  ];
+
+  const sampleUsage = (tokens: number, cost: number) => ({
+    inputTokens: tokens / 2,
+    outputTokens: tokens / 2,
+    cacheCreationTokens: 0,
+    cacheReadTokens: 0,
+    totalTokens: tokens,
+    cost,
+  });
+
+  let hostReports: Record<string, any> = {};
+  let hostReportErrors: Record<string, Error | null> = {};
+  let requestErrorByHost: Record<string, Error | null> = {};
+  const rpcPayloads: Array<{ host: string; name: string; input: any }> = [];
+  const pendingQueryFns: Array<() => Promise<unknown>> = [];
+
+  const interpolate = (template: string, options?: Record<string, unknown>) =>
+    options ? template.replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(options[k] ?? "")) : template;
+
+  const localGlobal = Object.create(globalThis);
+  const module = { exports: {} as any };
+
+  runInNewContext(result.outputFiles[0]!.text, {
+    globalThis: localGlobal,
+    module,
+    exports: module.exports,
+    setTimeout,
+    clearTimeout,
+    console,
+    Intl,
+    Date,
+    Math,
+    JSON,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Promise,
+    Set,
+    Map,
+    WeakMap,
+    Symbol,
+    Error,
+    RegExp,
+    require(id: string) {
+      if (id === "react") return reactMock;
+      if (id === "react/jsx-runtime") return jsxRuntimeMock;
+      if (id === "react-native") {
+        return {
+          ActivityIndicator: hostComponent("ActivityIndicator"),
+          Platform: { OS: "web" },
+          Pressable: hostComponent("Pressable"),
+          ScrollView: hostComponent("NativeScrollView"),
+          Text: hostComponent("Text"),
+          TextInput: hostComponent("TextInput"),
+          View: hostComponent("View"),
+        };
+      }
+      if (id === "@tanstack/react-query") {
+        return {
+          useQuery: (opts: any) => {
+            pendingQueryFns.push(opts.queryFn);
+            return { data: undefined, isPending: false, isFetching: false, isError: false, error: null, refetch: opts.queryFn };
+          },
+          useQueries: ({ queries }: { queries: any[] }) =>
+            queries.map((q) => {
+              const kind = q.queryKey[0];
+              const serverId = q.queryKey[1];
+              if (kind === "usage-report") {
+                const err = hostReportErrors[serverId] ?? null;
+                return {
+                  data: err ? undefined : hostReports[serverId],
+                  error: err,
+                  isError: Boolean(err),
+                  isPending: false,
+                  isFetching: false,
+                  refetch: async () => ({}),
+                };
+              }
+              if (kind === "usage-session-list") {
+                return {
+                  data: {
+                    sessions: serverId === "host-la" ? [{
+                      id: "sess-la-1",
+                      agent: "antigravity",
+                      title: "LA agent session",
+                      paseoAgentId: "paseo-la-agent-42",
+                      lastActivity: "2026-12-15T22:00:00Z",
+                      usage: sampleUsage(30_000, 0.3),
+                      models: [{ model: "gemini-4-neon", usage: sampleUsage(30_000, 0.3) }],
+                    }] : [],
+                    agents: ["antigravity", "codex"],
+                    total: serverId === "host-la" ? 1 : 0,
+                    offset: 0,
+                    complete: true,
+                  },
+                  error: null,
+                  isError: false,
+                  isPending: false,
+                  isFetching: false,
+                  refetch: async () => ({}),
+                };
+              }
+              if (kind === "usage-requests") {
+                const err = requestErrorByHost[serverId] ?? null;
+                if (err) {
+                  return { data: undefined, error: err, isError: true, isPending: false, isFetching: false, refetch: async () => ({}) };
+                }
+                return {
+                  data: {
+                    rows: [],
+                    total: 0,
+                    offset: 0,
+                    pageSize: 40,
+                    summary: {
+                      totals: {
+                        requests: 0, inputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 0,
+                        cost: 0, unpricedRequests: 0, avgSpeed: null, avgTtftMs: null, cacheHitRate: null,
+                      },
+                      byAccount: [],
+                    },
+                    providers: [],
+                    models: [],
+                    accounts: [],
+                    sessions: [],
+                    indexing: false,
+                    scanned: 1,
+                    sources: 1,
+                    skipped: 0,
+                    updatedAt: Date.now(),
+                  },
+                  error: null,
+                  isError: false,
+                  isPending: false,
+                  isFetching: false,
+                  refetch: async () => ({}),
+                };
+              }
+              return { data: undefined, error: null, isError: false, isPending: false, isFetching: false, refetch: async () => ({}) };
+            }),
+          useMutation: ({ mutationFn }: any) => ({ mutate: () => {}, mutateAsync: mutationFn, isPending: false }),
+          useIsMutating: () => 0,
+          useQueryClient: () => ({ getQueryData: () => undefined, invalidateQueries: () => {}, cancelQueries: async () => {}, setQueryData: () => {} }),
+        };
+      }
+      if (id === "@getpaseo/plugin") return pluginRequire("@getpaseo/plugin");
+      if (id === "@getpaseo/plugin/client") {
+        return {
+          useHosts: () => configuredHosts,
+          useAgent: (agentId: string) => {
+            useAgentCalls.push(agentId);
+            return null;
+          },
+          useSettings: () => ({ status: "ready", values: { showSessionSpeed: true, speedWindowSeconds: 5 } }),
+          useRpc: (contract: { name: string }) => async (input: any) => {
+            rpcPayloads.push({ host: "local", name: contract.name, input });
+            return {};
+          },
+          defineTranslations: ({ resources }: any) => ({
+            resources,
+            message: (k: string) => resources.en?.[k] ?? k,
+          }),
+          useTranslation: (bundle: any) => {
+            const lang = activeLocale.toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+            const dict = bundle.resources[lang] ?? bundle.resources.en;
+            return {
+              locale: activeLocale,
+              t: (k: string, opts?: Record<string, unknown>) => interpolate(dict[k] ?? k, opts),
+            };
+          },
+        };
+      }
+      if (id === "@getpaseo/plugin/client/ui") {
+        const ModalComp: any = hostComponent("Modal");
+        ModalComp.Content = hostComponent("ModalContent");
+        return {
+          AgentChat: hostComponent("AgentChat"),
+          copyText: async () => {},
+          Icon: hostComponent("Icon"),
+          Modal: ModalComp,
+          ProviderIcon: hostComponent("ProviderIcon"),
+          ScrollView: hostComponent("HostScrollView"),
+          Select: hostComponent("Select"),
+          useToast: () => ({ show: () => {}, error: () => {} }),
+        };
+      }
+      return pluginRequire(id);
+    },
+  });
+
+  const peerStore = localGlobal[Symbol.for("ms903.ccusage-stats.host-peers.v1")];
+  const stopSh = peerStore.register({
+    rpc: async (contract: { name: string }, input: any) => {
+      rpcPayloads.push({ host: "host-sh", name: contract.name, input });
+      return { turns: [], active: false, members: [], partial: false };
+    },
+    paseo: { hosts: { list: async () => ({ self: { serverId: "host-sh", label: "Shanghai" } }) } },
+  });
+  const stopLa = peerStore.register({
+    rpc: async (contract: { name: string }, input: any) => {
+      rpcPayloads.push({ host: "host-la", name: contract.name, input });
+      return { turns: [], active: false, members: [], partial: false };
+    },
+    paseo: { hosts: { list: async () => ({ self: { serverId: "host-la", label: "Los Angeles" } }) } },
+  });
+  await new Promise(resolve => setTimeout(resolve, 0));
+
+  function expand(el: any, path: string): RenderedNode[] {
+    if (el === null || el === undefined || typeof el === "boolean") return [];
+    if (typeof el === "string" || typeof el === "number") {
+      return [{ type: "#text", props: {}, children: [], text: String(el) }];
+    }
+    if (Array.isArray(el)) return el.flatMap((item, i) => expand(item, `${path}[${i}]`));
+    if (!el.$$el) return [];
+    if (el.type === reactMock.Fragment) return expand(el.props.children, `${path}.F`);
+    if (typeof el.type === "function") {
+      const key = el.key != null ? String(el.key) : "";
+      const fnPath = `${path}/${el.type.name || "fn"}#${key}`;
+      const prevPath = activePath;
+      const prevIdx = hookIndex;
+      activePath = fnPath;
+      hookIndex = 0;
+      const rendered = el.type(el.props);
+      activePath = prevPath;
+      hookIndex = prevIdx;
+      return expand(rendered, fnPath);
+    }
+    const childrenProp = typeof el.props.children === "function" ? el.props.children({}) : el.props.children;
+    return [{ type: el.type, props: el.props, children: expand(childrenProp, `${path}.${String(el.type)}`) }];
+  }
+
+  try {
+    const { UsageSidebarItem, UsagePopover, UsageScreen, RequestRecords } = module.exports;
+    const shHost = { id: "host-sh", label: "Shanghai" };
+
+    // Counterexample 1A & 1B: Shanghai is on 2026-12-16 (10K, $0.10, codex); LA is still on 2026-12-15 (30K, $0.30, antigravity).
+    hostReports = {
+      "host-sh": {
+        today: "2026-12-16",
+        timezone: "Asia/Shanghai",
+        generatedAt: Date.now(),
+        usageRefreshedAt: Date.now(),
+        agents: ["codex"],
+        daily: [{ period: "2026-12-16", usage: sampleUsage(10_000, 0.1), agents: [{ agent: "codex", usage: sampleUsage(10_000, 0.1), models: [] }] }],
+        weekly: [],
+        monthly: [],
+        recentSessions: [],
+        refreshError: null,
+      },
+      "host-la": {
+        today: "2026-12-15",
+        timezone: "America/Los_Angeles",
+        generatedAt: Date.now(),
+        usageRefreshedAt: Date.now(),
+        agents: ["antigravity"],
+        daily: [{ period: "2026-12-15", usage: sampleUsage(30_000, 0.3), agents: [{ agent: "antigravity", usage: sampleUsage(30_000, 0.3), models: [] }] }],
+        weekly: [],
+        monthly: [],
+        recentSessions: [],
+        refreshError: null,
+      },
+    };
+
+    const renderFooter = () => expand(jsx(UsageSidebarItem, { theme: DARK_THEME, host: shHost, openPopover: () => {} }), "footer")[0]!;
+    const footerCrossDay = renderFooter();
+    assert.match(textContent(footerCrossDay), /40\.0K/, "footer must sum each host's local today tokens");
+    assert.match(textContent(footerCrossDay), /\$0\.40/, "footer must sum each host's local today cost instead of only latest ISO bucket");
+
+    // On UsageScreen viewing selected date 2026-12-16, HostBreakdown must show Shanghai 10.0K (100%) and LA 0 (0%, $0.00), NEVER LA's 30.0K today!
+    const screenCrossDay = expand(
+      jsx(UsageScreen, {
+        theme: DARK_THEME,
+        host: shHost,
+        layout: { compact: false, platform: "web" },
+        params: { kind: "daily", period: "2026-12-16" },
+      }),
+      "screen-crossday",
+    )[0]!;
+    const shRowCrossDay = findAll(screenCrossDay, n => n.props.testID === "ccusage-by-host-row-host-sh")[0]!;
+    const laRowCrossDay = findAll(screenCrossDay, n => n.props.testID === "ccusage-by-host-row-host-la")[0]!;
+    assert.match(textContent(shRowCrossDay), /10\.0K/);
+    assert.match(textContent(shRowCrossDay), /100%/);
+    assert.doesNotMatch(textContent(laRowCrossDay), /30\.0K/, "HostBreakdown must never fall back to entry.today when selected period is absent");
+    assert.match(textContent(laRowCrossDay), /0%/);
+    assert.match(textContent(laRowCrossDay), /\$0\.00/);
+
+    // Counterexample 1C: When LA (a ready host) fails with an error and no report, footer must show 1/2 warning pill and not claim 2 hosts aggregated.
+    hostReportErrors = { "host-la": new Error("Host reconnected") };
+    const footerErrored = renderFooter();
+    const partialBadge = findAll(footerErrored, n => n.props.testID === "ccusage-fleet-partial")[0];
+    assert.ok(partialBadge, "expected 1/2 partial warning badge when a ready host query fails");
+    assert.equal(textContent(partialBadge), "1/2");
+    assert.match(footerErrored.props.accessibilityLabel, /1 of 2 hosts included \(1 failed\)/);
+    assert.doesNotMatch(footerErrored.props.accessibilityLabel, /2 hosts aggregated/);
+    hostReportErrors = {};
+
+    // Counterexample 2: Same date 2026-12-16 (Shanghai codex 10K, LA antigravity 30K), filtering by agent="codex" updates By Host to 10K (100%) and 0 (0%).
+    hostReports["host-la"] = {
+      ...hostReports["host-la"],
+      today: "2026-12-16",
+      daily: [{ period: "2026-12-16", usage: sampleUsage(30_000, 0.3), agents: [{ agent: "antigravity", usage: sampleUsage(30_000, 0.3), models: [] }] }],
+    };
+    const screenAgentFiltered = expand(
+      jsx(UsageScreen, {
+        theme: DARK_THEME,
+        host: shHost,
+        layout: { compact: false, platform: "web" },
+        params: { kind: "daily", agent: "codex" },
+      }),
+      "screen-agent-filter",
+    )[0]!;
+    const shRowFiltered = findAll(screenAgentFiltered, n => n.props.testID === "ccusage-by-host-row-host-sh")[0]!;
+    const laRowFiltered = findAll(screenAgentFiltered, n => n.props.testID === "ccusage-by-host-row-host-la")[0]!;
+    assert.match(textContent(shRowFiltered), /10\.0K/);
+    assert.match(textContent(shRowFiltered), /100%/);
+    assert.doesNotMatch(textContent(laRowFiltered), /30\.0K/);
+    assert.match(textContent(laRowFiltered), /0%/);
+
+    // Counterexample 3: Selecting LA in UsagePopover updates UsageSidebarItem footer and persists across popover close & reopen; removing LA resets to "all".
+    const renderPopover = (mountKey: string) =>
+      expand(
+        jsx(UsagePopover, {
+          theme: DARK_THEME,
+          host: shHost,
+          layout: { compact: false, platform: "web" },
+          close: () => {},
+          openScreen: () => {},
+        }),
+        mountKey,
+      )[0]!;
+    const pop1 = renderPopover("pop-first");
+    const laScopeTab = findAll(pop1, n => n.props.testID === "ccusage-host-scope-host-la")[0]!;
+    laScopeTab.props.onPress();
+
+    const footerScopedLa = renderFooter();
+    assert.match(textContent(footerScopedLa), /30\.0K/, "footer must reflect selected single host from UsagePopover");
+    assert.match(textContent(footerScopedLa), /\$0\.30/);
+    assert.equal(textContent(findAll(footerScopedLa, n => n.props.testID === "ccusage-footer-host-scope")[0]!), "Los Angeles");
+
+    // Reopening popover under a brand-new mount path retains host-la selection.
+    const popReopened = renderPopover("pop-reopened");
+    const laTabReopened = findAll(popReopened, n => n.props.testID === "ccusage-host-scope-host-la")[0]!;
+    assert.equal(laTabReopened.props.accessibilityState?.selected, true);
+
+    // Removing host-la from configuredHosts automatically resets shared sidebar scope back to "all".
+    const savedHosts = configuredHosts;
+    configuredHosts = [{ serverId: "host-sh", label: "Shanghai", status: "online" }];
+    const footerReset = renderFooter();
+    assert.match(textContent(footerReset), /10\.0K/);
+    configuredHosts = savedHosts;
+
+    // Counterexample 4: Expanding remote LA session on UsageScreen does NOT call local useAgent() and routes rosterRpc to host-la.
+    useAgentCalls.length = 0;
+    const renderFullScreen = () =>
+      expand(
+        jsx(UsageScreen, {
+          theme: DARK_THEME,
+          host: shHost,
+          layout: { compact: false, platform: "web" },
+          params: { kind: "daily" },
+        }),
+        "screen-sessions",
+      )[0]!;
+    let fullScreen = renderFullScreen();
+    const sessionRowExpand = findAll(
+      fullScreen,
+      n => n.props["aria-expanded"] === false && String(n.props.accessibilityLabel ?? "").includes("LA agent session"),
+    )[0]!;
+    sessionRowExpand.props.onPress();
+    fullScreen = renderFullScreen();
+    assert.equal(useAgentCalls.length, 0, "remote SessionList speed view must not query local host useAgent(agentId)");
+    const remoteRosterTab = findAll(fullScreen, n => n.props.testID === "usage-agent-roster")[0];
+    assert.ok(remoteRosterTab, "remote session with paseoAgentId must expose Agents roster tab");
+    pendingQueryFns.length = 0;
+    remoteRosterTab.props.onPress();
+    fullScreen = renderFullScreen();
+    rpcPayloads.length = 0;
+    for (const fn of pendingQueryFns) await fn();
+    const rosterCall = rpcPayloads.find(c => c.name === "usage.session.agents");
+    assert.ok(rosterCall, "expected rosterRpc call");
+    assert.equal(rosterCall.host, "host-la");
+    assert.deepEqual(JSON.parse(JSON.stringify(rosterCall.input)), { agentId: "paseo-la-agent-42", scope: "session" });
+
+    // Counterexample 5: zh-CN UI localizes peer transport errors across UsageScreen, UsagePopover, and RequestRecords without bare English error strings.
+    activeLocale = "zh-CN";
+    hostReports["host-la"] = {
+      ...hostReports["host-la"],
+      refreshError: "Host reconnected",
+      sessionRefreshError: "Host unavailable",
+    };
+    const zhScreen = expand(
+      jsx(UsageScreen, {
+        theme: DARK_THEME,
+        host: shHost,
+        layout: { compact: false, platform: "web" },
+        params: { kind: "daily" },
+      }),
+      "screen-zh",
+    )[0]!;
+    const zhScreenNotice = findAll(zhScreen, n => n.props.testID === "usage-refresh-error-notice")[0]!;
+    assert.match(textContent(zhScreenNotice), /刷新用量失败：Los Angeles：主机连接已重置，请重试/);
+    assert.doesNotMatch(textContent(zhScreen), /Host reconnected|Host unavailable/);
+
+    const zhPop = renderPopover("pop-zh");
+    assert.match(textContent(zhPop), /刷新用量失败：Los Angeles：主机连接已重置，请重试/);
+    assert.doesNotMatch(textContent(zhPop), /Host reconnected|Host unavailable/);
+
+    requestErrorByHost = { "host-la": new Error("Host reconnected") };
+    const zhRequests = expand(
+      jsx(RequestRecords, {
+        theme: DARK_THEME,
+        host: shHost,
+        layout: { compact: false, platform: "web" },
+        params: {},
+        scope: "all",
+      }),
+      "requests-zh",
+    )[0]!;
+    const zhReqNotice = findAll(zhRequests, n => n.props.testID === "request-partial-error")[0]!;
+    assert.match(textContent(zhReqNotice), /部分主机请求记录读取异常：Los Angeles：主机连接已重置，请重试/);
+    assert.doesNotMatch(textContent(zhReqNotice), /Host reconnected/);
+  } finally {
+    stopSh();
+    stopLa();
   }
 });

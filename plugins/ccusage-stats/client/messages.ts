@@ -181,10 +181,20 @@ const en = {
   hostUnavailableOfflineBody: "{{host}} is currently offline. Switch to All hosts or reconnect the daemon.",
   hostUnavailableUnreadyBody: "Token Usage is still starting or not installed on {{host}}.",
   fleetPartialA11y: ", {{ready}} of {{total}} hosts ready",
+  fleetFailedA11y: ", {{ready}} of {{total}} hosts included ({{failed}} failed)",
   fleetReadyA11y: ", {{count}} hosts aggregated",
+  fleetSingleHostA11y: ", host: {{host}}",
+  fleetSingleHostUnavailableA11y: ", host: {{host}} (unavailable)",
   openSession: "Open session",
   hostScanning: "Scanning…",
   filterByHostA11y: "Filter by host {{host}}",
+  peerErrorHostUnavailable: "Host is unavailable",
+  peerErrorHostReconnected: "Host connection reset, please retry",
+  peerErrorNoReadyHosts: "No ready hosts available",
+  peerErrorRevisionMismatch: "Usage cache out of sync, please refresh",
+  peerErrorSessionReadCancelled: "Session request cancelled",
+  peerErrorRequestReadCancelled: "Request query cancelled",
+  peerErrorInvalidPageSize: "Invalid page size",
 };
 
 const zh: Record<keyof typeof en, string> = {
@@ -368,10 +378,20 @@ const zh: Record<keyof typeof en, string> = {
   hostUnavailableOfflineBody: "{{host}} 当前处于离线状态，可切换至「全部主机」或重连该守护进程。",
   hostUnavailableUnreadyBody: "{{host}} 上的 Token 用量插件尚未就绪或未安装。",
   fleetPartialA11y: "，{{ready}}/{{total}} 台主机就绪",
+  fleetFailedA11y: "，已计入 {{ready}}/{{total}} 台主机（{{failed}} 台读取失败）",
   fleetReadyA11y: "，已汇总 {{count}} 台主机",
+  fleetSingleHostA11y: "，主机：{{host}}",
+  fleetSingleHostUnavailableA11y: "，主机：{{host}}（暂不可用）",
   openSession: "打开会话",
   hostScanning: "扫描中…",
   filterByHostA11y: "筛选主机 {{host}}",
+  peerErrorHostUnavailable: "主机暂不可用",
+  peerErrorHostReconnected: "主机连接已重置，请重试",
+  peerErrorNoReadyHosts: "当前没有就绪主机",
+  peerErrorRevisionMismatch: "用量缓存版本不一致，请刷新重试",
+  peerErrorSessionReadCancelled: "会话读取已取消",
+  peerErrorRequestReadCancelled: "请求记录读取已取消",
+  peerErrorInvalidPageSize: "分页大小无效",
 };
 
 export const usageMessages = typeof defineTranslations === "function" && typeof useTranslation === "function"
@@ -404,3 +424,63 @@ export const tokenUsageTitle = usageMessages?.message("tokenUsage") ?? en.tokenU
 export const openTokenUsageTitle = usageMessages?.message("openTokenUsage") ?? en.openTokenUsage;
 export const defaultUsagePillLabel = usageMessages?.message("usagePill") ?? en.usagePill;
 export const defaultUsagePillTitle = usageMessages?.message("sessionTokenUsage") ?? en.sessionTokenUsage;
+
+const PEER_ERROR_KEYS: Readonly<Record<string, UsageMessageKey>> = {
+  "host unavailable": "peerErrorHostUnavailable",
+  "host reconnected": "peerErrorHostReconnected",
+  "no ready hosts": "peerErrorNoReadyHosts",
+  "usage report revision mismatch": "peerErrorRevisionMismatch",
+  "session read cancelled": "peerErrorSessionReadCancelled",
+  "request read cancelled": "peerErrorRequestReadCancelled",
+  "invalid request page size": "peerErrorInvalidPageSize",
+};
+
+function stripRpcEnvelope(text: string): string {
+  return text
+    .replace(/^\s*Request failed:\s*/i, "")
+    .replace(/(?:^|\s+)(?:requestType=[\w.-]+(?:\s+code=[\w.-]+)?|code=[\w.-]+)\s*$/i, "")
+    .trim();
+}
+
+export function formatFleetError(error: unknown, locale = "en-US"): string {
+  if (error == null) return "";
+  const raw =
+    error instanceof Error
+      ? error.message
+      : typeof error === "object" && typeof (error as { message?: unknown }).message === "string"
+        ? (error as { message: string }).message
+        : String(error);
+  const isZh = locale.toLowerCase().startsWith("zh");
+  const dict = isZh ? zh : en;
+  const sep = isZh ? "：" : ": ";
+  const lines = raw
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const cleaned = stripRpcEnvelope(line);
+      const direct = PEER_ERROR_KEYS[cleaned.toLowerCase()];
+      if (direct) return dict[direct];
+
+      let idx = line.indexOf(": ");
+      let firstPrefix: string | null = null;
+      let firstRest: string | null = null;
+      while (idx > 0) {
+        const prefix = line.slice(0, idx).trim();
+        const rest = stripRpcEnvelope(line.slice(idx + 2));
+        if (firstPrefix === null) {
+          firstPrefix = prefix;
+          firstRest = rest;
+        }
+        const key = PEER_ERROR_KEYS[rest.toLowerCase()];
+        if (key) return `${prefix}${sep}${dict[key]}`;
+        idx = line.indexOf(": ", idx + 2);
+      }
+
+      if (firstPrefix !== null && firstRest) {
+        return `${firstPrefix}${sep}${firstRest}`;
+      }
+      return cleaned || line;
+    });
+  return lines.join(isZh ? "；" : "\n");
+}

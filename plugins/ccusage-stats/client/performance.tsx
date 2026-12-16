@@ -160,8 +160,8 @@ function Roster({ hostId, currentHost, agentId, theme, copy, dense, surface = "r
 }
 
 type Section = "overview" | "agents" | "diagnostics";
-export function PerformancePanel({ theme, hostId, currentHost, target, active, observed, saved, provider, basic, speed, speedNote, children, dense = false, surface = "raised" }: {
-  theme: PluginTheme; hostId: string; currentHost?: CurrentHost; target: PerformanceTarget; active: boolean; observed?: ObservedTurn | null;
+export function PerformancePanel({ theme, hostId, currentHost, agentId, target, active, observed, saved, provider, basic, speed, speedNote, children, dense = false, surface = "raised" }: {
+  theme: PluginTheme; hostId: string; currentHost?: CurrentHost; agentId?: string; target: PerformanceTarget; active: boolean; observed?: ObservedTurn | null;
   saved?: SessionSpeedSample; provider?: string | null; speed?: string; speedNote?: string; children?: ReactNode; dense?: boolean;
   surface?: "raised" | "inset";
   basic?: { turn: TurnPerformance | null; baseline: Measures; liveFirst?: { id: string; ms: number } };
@@ -193,8 +193,9 @@ export function PerformancePanel({ theme, hostId, currentHost, target, active, o
   const waiting = active && observed?.phase === "running" && !observed.summary.partial && observed.state.firstTextAt === null;
   const k = kit(theme);
   const muted = { color: k.c.muted, fontSize: 12, lineHeight: 17 };
+  const rosterAgentId = agentId || ("agentId" in target ? target.agentId : undefined);
   const tabs: { key: Section; text: string; id: string }[] = [{ key: "overview", text: t("overviewTab"), id: "usage-overview" }];
-  if ("agentId" in target) tabs.push({ key: "agents", text: t("agentsTab"), id: "usage-agent-roster" });
+  if (rosterAgentId) tabs.push({ key: "agents", text: t("agentsTab"), id: "usage-agent-roster" });
   tabs.push({ key: "diagnostics", text: t("diagnosticsTab"), id: "usage-performance" });
   const requests = !!native.data && (source === "requests" || (!turn && source === null));
   const sample = requests ? native.data : turn;
@@ -211,7 +212,7 @@ export function PerformancePanel({ theme, hostId, currentHost, target, active, o
       </View>
       {children}
     </>}
-    {section === "agents" && "agentId" in target && <Roster agentId={target.agentId} hostId={hostId} currentHost={peerOrigin} theme={theme} copy={copy} dense={dense} surface={surface} />}
+    {section === "agents" && rosterAgentId && <Roster agentId={rosterAgentId} hostId={hostId} currentHost={peerOrigin} theme={theme} copy={copy} dense={dense} surface={surface} />}
     {details && <View style={{ gap: dense ? 8 : 12 }}>
       <Text accessibilityRole="header" style={[font.title, { color: k.c.fg }]}>{t("performance")}</Text>
       {native.data && turn && <Tabs<"turn" | "requests"> theme={theme} label={t("measure")} solid dense={dense} selected={requests ? "requests" : "turn"} onSelect={setSource}

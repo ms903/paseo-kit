@@ -13,10 +13,10 @@ import {
   sidebarMeter,
   type UsageReport,
 } from "./data";
-import { useFleetActions, useFleetUsageReport, type FleetScope } from "./fleet-data";
+import { useFleetActions, useFleetUsageReport, useSidebarFleetScope } from "./fleet-data";
 import { formatAgo, formatCost, formatPercent, formatPeriodLong, formatTokens, formatUsageCost } from "./format";
 import { HostBreakdown, HostScopeBar, HostUnavailableNotice } from "./host-scope";
-import { useUsageMessages } from "./messages";
+import { formatFleetError, useUsageMessages } from "./messages";
 import { RefreshUsageButton, UsageRefreshStatus } from "./refresh";
 import { AgentList, FONT, Headline, TodayUsage } from "./summary";
 import { Button, FOOTER, FooterItem, kit, Notice, PanelHeader, PopoverShell, tabular } from "./ui-kit";
@@ -35,29 +35,37 @@ function todayOf(report: UsageReport) {
 
 export function UsageSidebarItem({ theme, host, openPopover }: PluginSidebarItemProps) {
   const { t, locale } = useUsageMessages();
-  const { data, error, preview, todayTokens, byHost, fleet } = useFleetUsageReport(host, "all");
+  const [scope] = useSidebarFleetScope(host);
+  const { data, todayPeriod, error, preview, todayTokens, byHost, fleet } = useFleetUsageReport(host, scope);
   const [available, setAvailable] = useState<number | null>(null);
   const onLayout = useCallback(
     (event: LayoutChangeEvent) => setAvailable(event.nativeEvent.layout.width),
     [],
   );
 
+  const isAllScope = scope === "all";
+  const selectedHost = isAllScope ? undefined : fleet.hosts.find(h => h.serverId === scope);
+  const unavailableHost = selectedHost && selectedHost.status !== "ready" ? selectedHost : undefined;
   const hasTodayReading = byHost.some(h => h.todayTokens !== undefined);
-  // Like the built-in usage summary: nothing until there is something to show.
-  if (!data && !preview && !error && !hasTodayReading) return null;
+  // Like the built-in usage summary: nothing until there is something to show (keep mounted when scoped to a specific host).
+  if (!data && !preview && !error && !hasTodayReading && !unavailableHost && isAllScope) return null;
 
-  const today = data ? todayOf(data) : undefined;
-  const meter = data ? sidebarMeter(data) : null;
+  const today = todayPeriod ?? (data ? todayOf(data) : undefined);
+  const meter = data ? sidebarMeter(data, today) : null;
   const typical = meter?.typical;
   const effectiveTodayTokens = hasTodayReading
-    ? Math.max(todayTokens, today && data && today.period === data.today ? today.usage.totalTokens : 0)
+    ? Math.max(todayTokens, today?.usage.totalTokens ?? 0)
     : (today?.usage.totalTokens ?? preview?.totalTokens ?? 0);
   const tokens = formatTokens(effectiveTodayTokens);
   const cost = today ? (preview && today.usage.cost !== null ? `~${formatUsageCost(today.usage).replace(/^~/, "")}` : formatUsageCost(today.usage)) : "—";
 
   const multiHost = fleet.totalCount > 1;
-  const partialFleet = multiHost && fleet.readyCount < fleet.totalCount;
-  const badgeReserve = partialFleet ? COVERAGE_BADGE_WIDTH : 0;
+  const failedReadyCount = byHost.filter(h => h.status === "error").length;
+  const healthyReadyCount = Math.max(0, fleet.readyCount - failedReadyCount);
+  const partialFleet = isAllScope && multiHost && healthyReadyCount < fleet.totalCount;
+  const singleWarn = !isAllScope && Boolean(unavailableHost || failedReadyCount > 0 || error);
+  const hasScopePill = !isAllScope && multiHost && Boolean(selectedHost);
+  const badgeReserve = partialFleet || hasScopePill ? COVERAGE_BADGE_WIDTH : 0;
   const labelWidth = tokens.length * DIGIT_WIDTH;
   const costWidth = labelWidth + TEXT_GAP + cost.length * DIGIT_WIDTH + badgeReserve;
   const meterWidth = costWidth + MIN_METER_WIDTH + TEXT_GAP;
@@ -67,11 +75,17 @@ export function UsageSidebarItem({ theme, host, openPopover }: PluginSidebarItem
     today && today.usage.cost !== null && !today.usage.costPending && typical && !typical.estimated
       ? t("paceOfTypicalDay", { percent: formatPercent(today.usage.cost / typical.cost) })
       : "";
-  const fleetA11y = partialFleet
-    ? t("fleetPartialA11y", { ready: fleet.readyCount, total: fleet.totalCount })
-    : multiHost
-      ? t("fleetReadyA11y", { count: fleet.readyCount })
-      : "";
+  const fleetA11y = !isAllScope
+    ? (selectedHost
+        ? t(singleWarn ? "fleetSingleHostUnavailableA11y" : "fleetSingleHostA11y", { host: selectedHost.label })
+        : "")
+    : failedReadyCount > 0
+      ? t("fleetFailedA11y", { ready: healthyReadyCount, total: fleet.totalCount, failed: failedReadyCount })
+      : partialFleet
+        ? t("fleetPartialA11y", { ready: healthyReadyCount, total: fleet.totalCount })
+        : multiHost
+          ? t("fleetReadyA11y", { count: healthyReadyCount })
+          : "";
   const baseLabel = today
     ? `${formatPeriodLong("daily", today.period, undefined, locale)}, ${t("tokensUnit", { value: tokens })}${pace}, ${cost}`
     : preview
@@ -96,14 +110,39 @@ export function UsageSidebarItem({ theme, host, openPopover }: PluginSidebarItem
     >
       <View style={{ width: 5, height: 5, borderRadius: 2.5, backgroundColor: theme.colors.statusWarning }} />
       <Text style={[tabular, { fontSize: 10, fontWeight: "600", color: k.tone("warning").fg }]}>
-        {fleet.readyCount}/{fleet.totalCount}
+        {healthyReadyCount}/{fleet.totalCount}
+      </Text>
+    </View>
+  ) : hasScopePill && selectedHost && width >= labelWidth + COVERAGE_BADGE_WIDTH ? (
+    <View
+      testID="ccusage-footer-host-scope"
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 3,
+        paddingHorizontal: 5,
+        minHeight: 16,
+        maxWidth: 72,
+        borderRadius: 999,
+        backgroundColor: singleWarn ? k.tone("warning").soft : k.tone("accent").soft,
+        flexShrink: 0,
+      }}
+    >
+      {singleWarn ? (
+        <View style={{ width: 5, height: 5, borderRadius: 2.5, backgroundColor: theme.colors.statusWarning }} />
+      ) : null}
+      <Text
+        numberOfLines={1}
+        style={{ fontSize: 10, fontWeight: "600", color: singleWarn ? k.tone("warning").fg : k.tone("accent").fg }}
+      >
+        {selectedHost.label}
       </Text>
     </View>
   ) : null;
 
   return (
     <FooterItem theme={theme} testID="ccusage-footer" icon="Coins" accessibilityLabel={label}
-      iconColor={partialFleet && !coveragePill ? theme.colors.statusWarning : undefined}
+      iconColor={(partialFleet || singleWarn) && !coveragePill ? theme.colors.statusWarning : undefined}
       onPress={() => openPopover(UsagePopover)} onLayout={onLayout}>
       {today && data ? (
         <>
@@ -147,9 +186,9 @@ export function UsageSidebarItem({ theme, host, openPopover }: PluginSidebarItem
 }
 
 export function UsagePopover({ theme, host, layout, openScreen, close }: PluginPopoverProps) {
-  const { t } = useUsageMessages();
+  const { t, locale } = useUsageMessages();
   const toast = useToast();
-  const [scope, setScope] = useState<FleetScope>("all");
+  const [scope, setScope] = useSidebarFleetScope(host);
   const [requestedKind, setKind] = useState<UsageView>("daily");
   const [pickedKey, setPickedKey] = useState<string | null>(null);
   const { data, error, isPending, preview, progress, byHost, fleet, refetch } = useFleetUsageReport(
@@ -180,7 +219,10 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
           if (!data) toast.error(t("refreshErrorToast"));
         }
       })
-      .catch(() => toast.error(t("refreshErrorToast")))
+      .catch((err) => {
+        setActionErrors(err instanceof Error ? err.message : String(err));
+        toast.error(t("refreshErrorToast"));
+      })
       .finally(() => { void refetch(); });
   };
 
@@ -256,7 +298,7 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
         {isPending ? (
           <UsageRefreshStatus theme={theme} progress={progress} surface="inset" />
         ) : (
-          <Notice theme={theme} tone="danger" body={error?.message ?? t("usageIsUnavailable")} />
+          <Notice theme={theme} tone="danger" body={error ? formatFleetError(error, locale) : t("usageIsUnavailable")} />
         )}
       </PopoverShell>
     );
@@ -360,8 +402,8 @@ function Footer({
             style={{ flex: 1, fontSize: FONT.caption, color: kit(theme).tone("warning").fg }}
           >
             {bannerError
-              ? t("refreshFailedBanner", { error: bannerError })
-              : t("sessionRefreshFailedBanner", { error: report.sessionRefreshError ?? "" })}
+              ? t("refreshFailedBanner", { error: formatFleetError(bannerError, locale) })
+              : t("sessionRefreshFailedBanner", { error: formatFleetError(report.sessionRefreshError, locale) })}
           </Text>
         </View>
       ) : null}

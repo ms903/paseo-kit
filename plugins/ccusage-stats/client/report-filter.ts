@@ -14,7 +14,7 @@ export function reportAgentOptions(report: UsageReport, knownSessionAgents: read
   return [...ids];
 }
 
-function filterPeriod(period: UsagePeriod, agent: string): UsagePeriod {
+export function filterPeriod(period: UsagePeriod, agent: string): UsagePeriod {
   const matches = period.agents.filter(row => row.agent === agent);
   if (matches.length < 2) {
     return { period: period.period, usage: matches[0]?.usage ?? EMPTY_USAGE, agents: matches };

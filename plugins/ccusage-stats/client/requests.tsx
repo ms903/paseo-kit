@@ -7,6 +7,7 @@ import { useFleetRequests, type FleetScope } from "./fleet-data";
 import { HostUnavailableNotice } from "./host-scope";
 import { canNavigateToAgent, hasNativeComponent, ProviderGlyph } from "./provider-icon";
 import { REQUEST_TABLE_MIN_WIDTH, RequestTable, requestTime, type RequestTableRow } from "./request-table";
+import { formatFleetError } from "./messages";
 import { useRequestText } from "./request-messages";
 import { Tabs, toneColors } from "./tremor/blocks";
 import { agentLabel, formatCost, formatPercent, formatTokens } from "./format";
@@ -319,7 +320,7 @@ export function RequestRecords({
             theme={theme}
             testID="request-partial-error"
             tone="warning"
-            body={t("partialHostsWarning", { error: query.partialError })}
+            body={t("partialHostsWarning", { error: formatFleetError(query.partialError, locale) })}
           />
         ) : null}
 
@@ -516,7 +517,7 @@ export function RequestRecords({
                       if (!agentId) return;
                       void Promise.resolve()
                         .then(() => openAgent(agentId, targetHostId))
-                        .catch((error) => toast.show(error instanceof Error && error.message ? error.message : t("unknown")));
+                        .catch((error) => toast.show(formatFleetError(error, locale) || t("unknown")));
                     }}
                   />
                 ) : null}

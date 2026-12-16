@@ -66,9 +66,39 @@ export function createPeerStore() {
 
 const key = Symbol.for("ms903.ccusage-stats.host-peers.v1");
 const runtime = globalThis as typeof globalThis & { [key]?: ReturnType<typeof createPeerStore> };
-export const peerStore = runtime[key] ??= createPeerStore();
+export const peerStore = Object.prototype.hasOwnProperty.call(runtime, key) && runtime[key]
+  ? runtime[key]!
+  : (runtime[key] = createPeerStore());
 export const registerHostPeer = peerStore.register;
 export const getPeerRpc = (hostId: string) => peerStore.getSnapshot().get(hostId)?.rpc;
+
+export function createSidebarScopeStore(initial: FleetScope = "all") {
+  let current: FleetScope = initial;
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => current,
+    setScope(next: FleetScope) {
+      if (current === next) return;
+      current = next;
+      listeners.forEach(listener => listener());
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
+
+const scopeKey = Symbol.for("ms903.ccusage-stats.sidebar-scope.v1");
+const scopeRuntime = globalThis as typeof globalThis & { [scopeKey]?: ReturnType<typeof createSidebarScopeStore> };
+export const sidebarScopeStore = Object.prototype.hasOwnProperty.call(scopeRuntime, scopeKey) && scopeRuntime[scopeKey]
+  ? scopeRuntime[scopeKey]!
+  : (scopeRuntime[scopeKey] = createSidebarScopeStore());
+
+export function resolveFleetScope(scope: FleetScope, hosts: readonly Pick<FleetHost, "serverId">[]): FleetScope {
+  if (scope === "all") return "all";
+  return hosts.some(host => host.serverId === scope) ? scope : "all";
+}
 
 /** A mounted surface supplies its own RPC while discovery is pending, including on legacy apps. */
 export function fleetCoverage(current: CurrentHost, configured: readonly PluginHostSummary[] | undefined,

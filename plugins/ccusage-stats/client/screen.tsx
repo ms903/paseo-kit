@@ -10,7 +10,9 @@ import { Legend, PERIOD_LABEL_KEYS, PERIOD_OPTIONS, PeriodBars, Segmented } from
 import { ActivityCalendar, MetricCards, ModelBreakdown } from "./dashboard";
 import type { UsageMetric } from "./dashboard-data";
 import {
+  resolveFleetScope,
   useFleetActions,
+  useFleetHosts,
   useFleetUsageReport,
   type CurrentHost,
   type FleetScope,
@@ -20,7 +22,7 @@ import {
   agentLabel, formatPeriodLong, formatPeriodRange, periodDateBounds, reportTimeFormatter,
 } from "./format";
 import { HostBreakdown, HostScopeBar, HostUnavailableNotice, type FleetHostUsageEntry } from "./host-scope";
-import { useUsageMessages, type UsageMessageKey } from "./messages";
+import { formatFleetError, useUsageMessages, type UsageMessageKey } from "./messages";
 import { filterUsageReport, reportAgentOptions } from "./report-filter";
 import { AgentList, Composition, FONT, TodayUsage } from "./summary";
 import { RefreshUsageButton, UsageRefreshStatus } from "./refresh";
@@ -232,7 +234,7 @@ function Body({
         agent={agent} onSelect={selectAgent} /> : null}
       {report.refreshing ? <UsageRefreshStatus theme={theme} progress={report.progress} /> : null}
       {bannerError && !report.refreshing ? (
-        <Notice theme={theme} testID="usage-refresh-error-notice" tone="warning" body={t("refreshFailedBanner", { error: bannerError })} />
+        <Notice theme={theme} testID="usage-refresh-error-notice" tone="warning" body={t("refreshFailedBanner", { error: formatFleetError(bannerError, locale) })} />
       ) : null}
 
       {period ? (
@@ -370,11 +372,11 @@ export function UsageScreen(props: UsageScreenComponentProps) {
 
 function HostUsageScreen(props: UsageScreenComponentProps) {
   const { theme, host, layout, navigation, params, onOpenSettings } = props;
-  const { t } = useUsageMessages();
+  const { t, locale } = useUsageMessages();
   const toast = useToast();
   const initialKind = PERIOD_OPTIONS.find(({ value }) => value === params.kind)?.value ?? "daily";
   const [view, setView] = useState<"overview" | "requests">(params.view === "requests" ? "requests" : "overview");
-  const [scope, setScope] = useState<FleetScope>(() => params.host || "all");
+  const [rawScope, setScope] = useState<FleetScope>(() => params.host || "all");
   const [agent, setAgent] = useState<string | null>(params.agent ? params.agent : null);
   const [requestedKind, setRequestedKind] = useState<UsageView>(initialKind);
   const [pickedKey, setPickedKey] = useState<string | null>(params.period ?? null);
@@ -385,10 +387,16 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
     if (params.host) setScope(params.host);
   }, [params.host]);
 
+  const fleetSnapshot = useFleetHosts(host);
+  const scope = resolveFleetScope(rawScope, fleetSnapshot.hosts);
+  useEffect(() => {
+    if (scope !== rawScope) setScope(scope);
+  }, [rawScope, scope]);
+
   const { data, error, isPending, preview, progress, byHost, fleet, refetch } = useFleetUsageReport(
     host,
     scope,
-    { view: requestedKind, period: pickedKey ?? undefined },
+    { view: requestedKind, period: pickedKey ?? undefined, agent },
     view === "overview",
   );
   const fleetActions = useFleetActions(host, scope);
@@ -406,7 +414,10 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
           if (!data) toast.error(t("refreshErrorToast"));
         }
       })
-      .catch(() => toast.error(t("refreshErrorToast")))
+      .catch((err) => {
+        setActionErrors(err instanceof Error ? err.message : String(err));
+        toast.error(t("refreshErrorToast"));
+      })
       .finally(() => { void refetch(); });
   };
 
@@ -420,7 +431,10 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
           if (errors.length >= Math.max(1, fleet.readyCount)) toast.error(t("updatePricesFailed"));
         }
       })
-      .catch(() => toast.error(t("updatePricesFailed")))
+      .catch((err) => {
+        setActionErrors(err instanceof Error ? err.message : String(err));
+        toast.error(t("updatePricesFailed"));
+      })
       .finally(() => {
         setUpdatingPrices(false);
         void refetch();
@@ -556,7 +570,7 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
         ) : preview ? (
           <>
             {actions}
-            {actionErrors ? <Notice theme={theme} tone="warning" body={t("refreshFailedBanner", { error: actionErrors })} /> : null}
+            {actionErrors ? <Notice theme={theme} tone="warning" body={t("refreshFailedBanner", { error: formatFleetError(actionErrors, locale) })} /> : null}
             <Panel theme={theme}><TodayUsage theme={theme} preview={preview} /></Panel>
           </>
         ) : (
@@ -565,7 +579,7 @@ function HostUsageScreen(props: UsageScreenComponentProps) {
             {isPending ? (
               <UsageRefreshStatus theme={theme} progress={progress} />
             ) : (
-              <EmptyState theme={theme} icon="CircleAlert" title={t("readUsageFailed")} body={actionErrors ?? error?.message ?? null} />
+              <EmptyState theme={theme} icon="CircleAlert" title={t("readUsageFailed")} body={formatFleetError(actionErrors ?? error, locale) || null} />
             )}
           </>
         )}
