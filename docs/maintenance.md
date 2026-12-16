@@ -27,9 +27,9 @@ npm run smoke:host
 需要试用改动时，在隔离的 Paseo 主机中按绝对路径安装相应目录。修改已安装的本地源码后，可单独重新加载插件并查看状态。
 
 ```sh
-paseo plugin reload heartbeat-status
+paseo plugin reload host-monitor
 paseo plugin ls
-paseo plugin logs heartbeat-status
+paseo plugin logs host-monitor
 ```
 
 对公式插件的源码修改还需要在其目录执行 `npm run build`，同时提交重新生成的 `index.client.ts`。Git 安装直接加载这个入口。[构建说明](../plugins/paseo-latex-companion/README.md)
@@ -39,26 +39,28 @@ paseo plugin logs heartbeat-status
 1. 对照官方 GitHub 稳定版及 npm 的 `@getpaseo/cli`、`@getpaseo/plugin` 的 `latest`。区分实际验证的主机版本和每个 manifest 声明的最低版本。[官方 Release](https://github.com/getpaseo/paseo/releases/latest)
 2. 检查该版本的插件 SDK、daemon 和 app 中与此次改动相关的 API。升级各受影响插件的开发依赖和锁文件。保留兼容路径的插件可继续声明较早的最低版本。
 3. 跑通仓库检查，在独立 daemon 上从 Git 或本地目录安装候选版本。记录 CLI 和 app 版本，分别检查激活状态、实际操作结果、重新加载后的状态。仅观察到 `running` 时，记录为启动验证。
-4. 记录复现条件、修复及实际验证过的平台。使用以下操作作为三个主要插件的回归入口。
+4. 记录复现条件、修复及实际验证过的平台。使用以下操作作为主力插件和旧版兼容性的回归示例。
 
 | 插件 | 验证操作 |
 | --- | --- |
-| heartbeat-status | 在隔离工作区归档一个可恢复的顶层 agent，从 **Closed sessions** 重新打开，确认 agent 和工作区正确。重复点击时只应恢复一次。 |
+| heartbeat-status（存量兼容） | 在隔离工作区归档一个可恢复的顶层 agent，从 **Closed sessions** 重新打开，确认 agent 和工作区正确。重复点击时只应恢复一次。 |
 | media-studio | 在 Media 面板打开一段本地素材并播放或定位；上传并重新下载一个跨分块大小的文件，比较原始内容。单独记录 SSH、硬件编码和原生端覆盖情况。 |
 | file-download | 在网页文件预览中按保存快捷键，核对下载名和内容；在编辑器内检查正常保存。多主机连接要核对下载来自当前主机。 |
 
+Paseo `0.21+` 已原生显示子 Agent 和心跳计数，`heartbeat-status` 已退役归档。上表中的会话恢复检查仅适用于存量安装。仓库保留全部 10 个插件目录、manifest 的 `id` 和历史发布标签，以兼容已有安装。
+
 ## 发布和回退
 
-插件独立发布。在修改了运行时代码的插件里更新 `package.json` 版本及其锁文件根条目，并在仓库更新记录写明影响与验证范围。验证合并后的提交后，给该插件建立形如 `heartbeat-status-v0.3.0` 的标签。Release 说明中写入安装命令、依赖和用户能观察到的变化。
+插件独立发布。在修改了运行时代码的插件里更新 `package.json` 版本及其锁文件根条目，并在仓库更新记录写明影响与验证范围。验证合并后的提交后，给该插件建立形如 `host-monitor-v0.2.0` 的标签。Release 说明中写入安装命令、依赖和用户能观察到的变化。
 
 发布正式 GitHub Release 后，**Publish plugin registry** 根据各插件的发布标签更新 `plugin-registry` 分支。注册表安装使用对应插件的提交，普通 Git 安装使用仓库默认分支。[注册表发布和迁移](plugin-registry.md)
 
-下面以会话管理为例。Git 的 `--ref` 可选择分支、标签或提交。安装时选择某个标签只影响这次选择；以后运行普通的 `update` 仍会检查远端默认分支。
+下面以主机监控为例。Git 的 `--ref` 可选择分支、标签或提交。安装时选择某个标签只影响这次选择；以后运行普通的 `update` 仍会检查远端默认分支。
 
 ```sh
-paseo plugin install git:ms903/paseo-kit:plugins/heartbeat-status --ref heartbeat-status-v0.3.0
-paseo plugin update heartbeat-status --check
-paseo plugin update heartbeat-status --ref heartbeat-status-v0.3.0
+paseo plugin install git:ms903/paseo-kit:plugins/host-monitor --ref host-monitor-v0.2.0
+paseo plugin update host-monitor --check
+paseo plugin update host-monitor --ref host-monitor-v0.2.0
 ```
 
 ## 来源与历史

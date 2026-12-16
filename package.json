@@ -1,7 +1,7 @@
 {
   "name": "paseo-kit",
   "private": true,
-  "description": "Paseo plugins for workspace sessions, Antigravity Workbench, Colab Status, token usage, host metrics, file downloads, media review, and LaTeX replies.",
+  "description": "Seven active Paseo plugins for token usage, Antigravity accounts, Colab status, host monitoring, file downloads, media review, and LaTeX rendering.",
   "author": "ms903",
   "license": "Apache-2.0",
   "homepage": "https://github.com/ms903/paseo-kit#readme",

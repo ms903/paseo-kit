@@ -2,11 +2,10 @@
 
 [English](README.en.md) · [维护指南](docs/maintenance.md) · [更新记录](CHANGELOG.md)
 
-这里是 ms903 维护和发布 Paseo 插件的仓库。当前套件已在 **Paseo 0.21.3** 实测验证；其中 **Token Usage（`0.9.0`）** 支持跨所有已连接 Paseo 主机实时汇总 Token 用量、估算费用、会话性能与请求记录，**Antigravity 工作台（`0.11.2`）** 基于 Paseo `0.21` 布局与生命周期 API（要求 `paseo >= 0.21.0`、`app >= 0.20.0`）提供纯插件原生子代理左右并排分屏检视器（无需旧 `0.18` 宿主补丁），八款主力插件统一采用适配 Paseo `0.21` 裸画布弹窗的浮层留白与下沉卡片规范。通过 Kit 注册表安装即可按各插件的正式 Release 独立更新。[Paseo v0.21.3](https://github.com/getpaseo/paseo/releases/tag/v0.21.3)
+本仓库由 ms903 维护，7 款主力插件均已在 **Paseo 0.21.3** 实测。 **Token Usage（`0.9.0`）** 支持跨所有已连接 Paseo 主机实时汇总 Token 用量、估算费用、会话性能与请求记录。**Antigravity 工作台（`0.11.2`）** 基于 Paseo `0.21` 布局与生命周期 API（要求 `paseo >= 0.21.0`、`app >= 0.20.0`）提供纯插件原生子代理左右并排分屏检视器（无需旧 `0.18` 宿主补丁）。这些插件统一采用适配 Paseo `0.21` 裸画布弹窗的浮层留白与下沉卡片规范。通过 Kit 注册表安装即可按各插件的正式 Release 独立更新。[Paseo v0.21.3](https://github.com/getpaseo/paseo/releases/tag/v0.21.3)
 
 | 插件 | 用途 | 使用条件 |
 | --- | --- | --- |
-| [会话管理 · Workspace Sessions](plugins/heartbeat-status) | 自定义工作区侧栏，查看子 Agent 与心跳，找回已关闭会话 | 侧栏视图选择「会话管理」。外观按设备保存 |
 | [media-studio](plugins/media-studio) | 在会话中审阅图片、视频和音频，发送带时间码的批注，传输媒体文件 | 播放和上传使用网页或桌面端；预览和转码需要 daemon 主机上的 FFmpeg |
 | [file-download](plugins/file-download) | 用 Ctrl+S 或 Cmd+S 下载当前预览的文件，包括工作区外的预览 | 网页或桌面端；光标位于文件编辑器时继续保存编辑 |
 | [paseo-latex-companion](plugins/paseo-latex-companion) | 在 Better Paseo 接管的 Markdown 正文及表格中排版公式 | 网页或桌面端，同时启用官方 Better Paseo 及其 Markdown 设置 |
@@ -15,7 +14,11 @@
 | [ccusage-stats](plugins/ccusage-stats) | 跨已连接主机实时汇总或按单机筛选各 Agent 用量趋势、「按主机」分布、首 token 延迟、子 Agent 状态与 14 天性能对比；查询跨机 Antigravity、Codex、Grok 请求记录、只读预览与缓存异常 | Paseo 0.21.0+（App 0.20.0+）；各 daemon 使用 npm 安装锁定的 ccusage 运行时依赖 |
 | [Antigravity 工作台](plugins/antigravity-accounts) | 多账号、实时额度、自动换号、任务、原生子代理并排分屏检视器、会话产物和附件 | Ubuntu daemon，Paseo 0.21.0 及以上（App 0.20.0+）；可运行 `paseo plugin require antigravity-accounts` 启用必选插件保护 |
 
-原 Heartbeat Status 与 Antigravity accounts 分别沿用安装 ID `heartbeat-status` 和 `antigravity-accounts`。升级后可停用独立的 `tab-recovery` 和 `antigravity-artifacts`。[旧面板与设置迁移](docs/plugin-registry.md#两个合并插件的交接)
+## 退役归档与兼容
+
+[会话管理 · Workspace Sessions](plugins/heartbeat-status)（`heartbeat-status`）、`tab-recovery` 和 `antigravity-artifacts` 均已退役归档。三个目录仅为兼容存量安装和历史发布标签保留，新环境无需安装。
+
+Paseo `0.21+` 的侧栏已原生显示子 Agent（`◌`）和定时心跳（`♡`）计数。点击输入框上方的心跳胶囊即可打开「管理心跳」弹窗。已安装会话管理的用户可运行 `paseo plugin remove heartbeat-status` 卸载，或在插件设置中停用。Antigravity 工作台沿用 `antigravity-accounts`，已接管产物面板。[旧面板与设置迁移](docs/plugin-registry.md#两个合并插件的交接)
 
 [查看插件界面、预览和设计来源](docs/plugin-interfaces.md)
 
@@ -26,7 +29,6 @@
 在目标 daemon 的 **Settings → Plugins** 启用插件。以下 Git 来源可用于安装，安装后运行上述迁移即可使用独立更新。
 
 ```sh
-paseo plugin install git:ms903/paseo-kit:plugins/heartbeat-status
 paseo plugin install git:ms903/paseo-kit:plugins/media-studio
 paseo plugin install git:ms903/paseo-kit:plugins/file-download
 paseo plugin install git:ms903/paseo-kit:plugins/paseo-latex-companion
@@ -36,19 +38,19 @@ paseo plugin install git:ms903/paseo-kit:plugins/ccusage-stats
 paseo plugin install git:ms903/paseo-kit:plugins/antigravity-accounts
 ```
 
-已从本仓库安装的插件可以原地更新。以会话管理为例，先查看更新，再应用并确认当前版本。
+已从本仓库安装的插件可以原地更新。以 Token Usage（`ccusage-stats`）为例，先查看更新，再应用并确认当前版本。
 
 ```sh
-paseo plugin update heartbeat-status --check
-paseo plugin update heartbeat-status
+paseo plugin update ccusage-stats --check
+paseo plugin update ccusage-stats
 paseo plugin ls
 ```
 
-Windows PowerShell 下，下面这段可以一次处理六个通用插件。它会安装缺少的插件，更新来自本仓库的 Git 安装，并列出其他来源的同名安装。
+Windows PowerShell 下，下面这段可以一次处理五个通用插件。它会安装缺少的插件，更新来自本仓库的 Git 安装，并列出其他来源的同名安装。
 
 ```powershell
 $installed = @(paseo plugin ls --json | Out-String | ConvertFrom-Json)
-$plugins = 'ccusage-stats', 'heartbeat-status', 'media-studio',
+$plugins = 'ccusage-stats', 'media-studio',
            'file-download', 'host-monitor', 'paseo-latex-companion'
 foreach ($id in $plugins) {
     $item = $installed | Where-Object { $_.id -eq $id }
@@ -74,7 +76,6 @@ Git 安装跟随记录的来源。若某个插件仍显示其他仓库为来源�
 
 | 插件 | 可调内容 | 默认值 |
 | --- | --- | --- |
-| 会话管理 | 三种密度预设、项目组和工作区间距、字号、文字行距、标题行数、排序、七项行内信息、恢复入口和历史条数 | 标准布局，恢复最近 50 条 |
 | Antigravity 工作台 | 账号选择和额度策略、会话产物与附件入口 | 产物启用，继承原独立插件的启用偏好 |
 | Token Usage（ccusage-stats） | 会话速度开关、输入区显示口径（首 token 延迟／实时／解码均速／整轮）、实时统计窗口 | 开启，实时，5 秒 |
 | Download file（file-download） | Ctrl+S / Cmd+S 下载预览文件 | 开启。关闭后仍可从命令面板下载 |

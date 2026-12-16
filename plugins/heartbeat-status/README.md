@@ -1,12 +1,14 @@
 # 会话管理 · Workspace Sessions
 
-Paseo 0.18.1 及以上。在 Ubuntu daemon 安装，可在网页、桌面和原生手机使用。
+> **退役归档 · 仅供存量安装兼容**
+>
+> Paseo `0.21+` 的侧栏已原生显示子 Agent（`◌`）和定时心跳（`♡`）计数。点击输入框上方的心跳胶囊即可打开「管理心跳」弹窗。新环境无需安装本插件。已安装用户可运行 `paseo plugin remove heartbeat-status` 卸载。
+>
+> **Retired and archived for existing installations only**
+>
+> Paseo `0.21+` shows subagent (`◌`) and scheduled heartbeat (`♡`) counts in the sidebar. The heartbeat pill above the composer opens **Manage heartbeats**. Skip this plugin on new hosts. To uninstall it, run `paseo plugin remove heartbeat-status`.
 
-```sh
-paseo plugin install git:ms903/paseo-kit:plugins/heartbeat-status
-```
-
-注册表来源为 `ms903/heartbeat-status`。已从同一来源安装 Heartbeat Status 的用户可原地更新。
+## 存量安装的侧栏行为
 
 ![Paseo 侧栏中的蓝色机器人和「1 个子 Agent 运行中」](preview.png)
 

@@ -2,11 +2,10 @@
 
 [中文](README.md) · [Maintainer guide (Chinese)](docs/maintenance.md) · [Changelog](CHANGELOG.md)
 
-ms903 maintains this collection against **Paseo 0.21.3**. **Token Usage (`0.9.0`)** aggregates live token usage, cost estimates, session performance and request records across all connected Paseo hosts (`paseo >= 0.21.0`, `app >= 0.20.0`), **Antigravity Workbench (`0.11.2`)** uses Paseo `0.21` workspace layout and lifecycle hooks (`paseo >= 0.21.0`, `app >= 0.20.0`) with a pure-plugin native subagent inspector supporting side-by-side split views (`beside`, retiring the obsolete `0.18` host monkey patch), and all eight active plugins share unified Paseo `0.21` popover breathing margins and borderless inset cards. Plugins installed through the Kit registry follow their individual published releases. [Host release](https://github.com/getpaseo/paseo/releases/tag/v0.21.3)
+ms903 maintains seven active plugins for **Paseo 0.21.3**. **Token Usage (`0.9.0`)** aggregates live token usage, cost estimates, session performance and request records across all connected Paseo hosts (`paseo >= 0.21.0`, `app >= 0.20.0`). **Antigravity Workbench (`0.11.2`)** uses Paseo `0.21` workspace layout and lifecycle hooks (`paseo >= 0.21.0`, `app >= 0.20.0`) with a pure-plugin native subagent inspector supporting side-by-side split views (`beside`, retiring the obsolete `0.18` host monkey patch). All seven share consistent Paseo `0.21` popover spacing and borderless inset cards. Plugins installed through the Kit registry follow their individual published releases. [Host release](https://github.com/getpaseo/paseo/releases/tag/v0.21.3)
 
 | Plugin | Purpose |
 | --- | --- |
-| [Workspace Sessions](plugins/heartbeat-status) | Customize the sidebar on each device, see running subagents and scheduled heartbeats, and reopen closed sessions. |
 | [media-studio](plugins/media-studio) | Review video, audio and images in chat, send timecoded notes, and transfer media. Previews use FFmpeg on the daemon host. Playback and uploads use the web or desktop client. |
 | [file-download](plugins/file-download) | Download the focused file preview on web and desktop with Ctrl+S or Cmd+S. The shortcut still saves edits inside the editor. |
 | [paseo-latex-companion](plugins/paseo-latex-companion) | Render inline, display and table formulas on web and desktop alongside official Better Paseo with its Markdown renderer enabled. |
@@ -15,7 +14,11 @@ ms903 maintains this collection against **Paseo 0.21.3**. **Token Usage (`0.9.0`
 | [ccusage-stats](plugins/ccusage-stats) | Aggregate token and cost trends, per-host and per-model breakdowns, session speed/diagnostics and native Antigravity, Codex and Grok request records across all connected Paseo hosts or filter to a single host (`paseo >= 0.21.0`, `app >= 0.20.0`). Installation runs npm on each daemon host. |
 | [Antigravity Workbench](plugins/antigravity-accounts) | Accounts, live quotas, routing, tasks, native subagent & swarm inspector (with side-by-side split view), artifact previews and attachments on an Ubuntu daemon (`paseo >= 0.21.0`, `app >= 0.20.0`). |
 
-Workspace Sessions retains the `heartbeat-status` install ID. Workbench retains `antigravity-accounts`. After upgrading, disable the standalone `tab-recovery` and `antigravity-artifacts` to hand over their panels. [Migration](docs/plugin-registry.md#两个合并插件的交接)
+## Retired plugins and compatibility
+
+[Workspace Sessions (会话管理)](plugins/heartbeat-status) (`heartbeat-status`), `tab-recovery` and `antigravity-artifacts` are retired. Their directories remain in the archive solely for compatibility with existing installations and historical release tags. New installations can skip all three.
+
+In Paseo `0.21+`, the sidebar shows native counts for subagents (`◌`) and scheduled heartbeats (`♡`). Select the heartbeat pill above the composer to open **Manage heartbeats**. If you already have Workspace Sessions, run `paseo plugin remove heartbeat-status` or disable it in plugin settings. Antigravity Workbench retains the `antigravity-accounts` ID and now provides the artifacts panel. [Migration](docs/plugin-registry.md#两个合并插件的交接)
 
 ## Install and update
 
@@ -30,12 +33,12 @@ Append `--service paseo.service` to select the original user service, or `--home
 
 If an older script left a user-managed `paseo.service` stopped, run `systemctl --user start paseo.service` to restore it. The updated tool records a recovery command, attempts recovery after stop errors or interruption, and verifies the daemon's connection, identity and listen address before reporting completion.
 
-Enable plugins in **Settings → Plugins** on the target daemon. Choose a plugin ID from the table and substitute it for `heartbeat-status` in these commands. Run the migration above after a direct Git install to enable independent updates.
+Enable plugins in **Settings → Plugins** on the target daemon. The example uses `ccusage-stats`. For another plugin, use its directory name from the table above. Run the migration above after a direct Git install to enable independent updates.
 
 ```sh
-paseo plugin install git:ms903/paseo-kit:plugins/heartbeat-status
-paseo plugin update heartbeat-status --check
-paseo plugin update heartbeat-status
+paseo plugin install git:ms903/paseo-kit:plugins/ccusage-stats
+paseo plugin update ccusage-stats --check
+paseo plugin update ccusage-stats
 paseo plugin ls
 ```
 
@@ -51,7 +54,6 @@ Open **Settings → the host → Plugins** and choose an installed plugin. Its h
 
 | Plugin | Settings |
 | --- | --- |
-| Workspace Sessions | Choose a density preset, project and row gaps, typography, title wrapping, sorting, visible metadata and recovery history. |
 | Antigravity Workbench | Configure accounts, quota routing and session artifacts. |
 | Token Usage | Show session speed, choose the composer reading (first-token latency, live output, average decode or whole turn), and set the live window. Defaults to on, live, 5 seconds. |
 | Download file | Enable the Ctrl+S / Cmd+S download shortcut. The command center action is always available. |

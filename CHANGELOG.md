@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-17 会话管理 (heartbeat-status) 退役归档
+
+Paseo `0.21+` 已在侧栏原生显示子 Agent（`◌`）与定时心跳（`♡`）计数，点击输入框上方的心跳胶囊即可打开「管理心跳」弹窗。会话管理（`heartbeat-status`）退役归档，已安装用户可停用插件或运行 `paseo plugin remove heartbeat-status`。
+
+- 目前维护 7 款主力插件，包括 `ccusage-stats`、`antigravity-accounts`、`colab-status`、`host-monitor`、`file-download`、`media-studio` 和 `paseo-latex-companion`。
+- 为兼容存量安装和历史发布标签，仓库保留 `heartbeat-status`、`tab-recovery` 和 `antigravity-artifacts` 的目录、源码和 manifest ID。全部 10 个插件的版本号保持不变。
+
 ## 2026-12-16 跨主机 Token 汇总与 Paseo 0.21 浮层界面精修（8 个主力插件更新）
 
 本轮完成 Token Usage 跨多台已连接 Paseo 主机的全界面合并汇总，并针对 Paseo 0.21+ 裸画布弹窗机制统一精修 8 款主力活跃插件的浮层外壳与卡片描边层级（已并入退役的两个兼容旧包 `antigravity-artifacts` `0.2.3` 与 `tab-recovery` `0.2.2` 未改动运行时代码，保持原版本号）：

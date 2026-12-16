@@ -1,27 +1,14 @@
 # tab-recovery
 
-> **已合并提示 / Merged into `heartbeat-status`**：本插件功能已并入 [会话管理 · Workspace Sessions (`heartbeat-status`)](../heartbeat-status/README.md)，本目录仅作存量安装升级兼容保留。新安装请直接使用 `heartbeat-status`；已安装用户升级 `heartbeat-status` 后可停用本插件，详见[两个合并插件的交接](../../docs/plugin-registry.md#两个合并插件的交接)。
+> **退役归档** · `tab-recovery` 的功能曾并入[会话管理](../heartbeat-status/README.md)（`heartbeat-status`）。在 Paseo `0.21+` 下，两者均已退役归档，仅作存量兼容保留，新环境无需安装。[旧面板交接](../../docs/plugin-registry.md#两个合并插件的交接)
 >
-> This plugin has been merged into [Workspace Sessions (`heartbeat-status`)](../heartbeat-status/README.md) and is kept here only for upgrade compatibility with existing installations.
+> **Retired and archived** · Workspace Sessions (`heartbeat-status`) previously incorporated `tab-recovery`. Both plugins are retired on Paseo `0.21+` and remain only for compatibility with existing installations. New hosts need neither plugin.
 
 Reopen agent tabs that were closed by accident.
 
 See [OVERVIEW.md](OVERVIEW.md) for what it does, how it works and its limits.
 
-## Install
-
-```bash
-paseo plugin install git:ms903/paseo-kit:plugins/tab-recovery
-```
-
-Or from a local clone of [paseo-kit](../../README.md):
-
-```bash
-cd plugins/tab-recovery && npm install
-paseo plugin install "$PWD"
-```
-
-Supports Paseo 0.11.1 or later with plugins enabled on the daemon. On Paseo 0.18.1, the plugin restores agents using the connected daemon's SDK. Older hosts that lack the SDK reload method need the matching `paseo` CLI on the daemon's PATH.
+The archived version requires Paseo 0.21.0 or later and app 0.20.0 or later.
 
 ## Settings
 

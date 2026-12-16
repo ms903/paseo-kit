@@ -1,7 +1,7 @@
 {
   "id": "heartbeat-status",
-  "name": "Workspace Sessions",
-  "description": "Customize workspace lists, track subagents and heartbeats, and reopen closed sessions.",
+  "name": "Workspace Sessions (retired archive)",
+  "description": "Retired on Paseo 0.21+, which shows subagent and heartbeat counts and manages heartbeats natively. Archived for existing installations only.",
   "media": ["preview.png"],
   "requirements": {
     "paseo": ">=0.21.0",
@@ -9,8 +9,8 @@
   },
   "translations": {
     "zh-CN": {
-      "name": "会话管理",
-      "description": "自定义工作区列表，查看子 Agent 和心跳，找回已关闭的会话。"
+      "name": "会话管理（退役归档 · 兼容保留）",
+      "description": "Paseo 0.21+ 已原生显示子 Agent 和心跳计数，并提供心跳管理弹窗。本插件已退役归档，仅为兼容存量安装保留。"
     }
   }
 }
