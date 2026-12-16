@@ -3,6 +3,7 @@ import { Pressable, ScrollView, Text, TextInput, View, type PressableStateCallba
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { AgentChat, Icon, Modal, Select, useToast } from "@getpaseo/plugin/client/ui";
 import { canonicalRequestSession, type RequestFilters, type RequestPage } from "../shared/requests";
+import { fleetHostError } from "./fleet-error";
 import { useFleetRequests, type FleetScope } from "./fleet-data";
 import { HostUnavailableNotice } from "./host-scope";
 import { canNavigateToAgent, hasNativeComponent, ProviderGlyph } from "./provider-icon";
@@ -134,7 +135,8 @@ export function RequestRecords({
   const data = unavailableHost ? undefined : query.data;
   const compact = layout.compact || width < 720;
   const k = kit(theme);
-  const showHost = (effectiveScope === "all" && query.fleet.totalCount > 1) ||
+  const attributeHostErrors = effectiveScope === "all" && query.fleet.totalCount > 1;
+  const showHost = attributeHostErrors ||
     Boolean(data?.rows.some(r => r.hostId && r.hostId !== host.id));
 
   const activeFilters = [
@@ -475,10 +477,10 @@ export function RequestRecords({
         </View>}
         {query.isPending && !data ? <View style={{ gap: 8 }}>{[0, 1, 2, 3, 4].map(i => <Skeleton key={i} theme={theme} height={compact ? 54 : 34} />)}</View> :
           data?.rows.length ? compact ? <RequestTable key={effectiveScope + ":" + JSON.stringify(filters)} theme={theme} hostId={host.id} rows={data.rows} compact
-            showHost={showHost} openAgent={openAgent} onPreview={canPreview ? setPreviewRow : undefined} /> :
+            showHost={showHost} attributeHostErrors={attributeHostErrors} openAgent={openAgent} onPreview={canPreview ? setPreviewRow : undefined} /> :
             <ScrollView horizontal contentContainerStyle={{ flexGrow: 1 }} style={{ maxWidth: "100%" }}>
               <View style={{ flex: 1, minWidth: Math.max(width, REQUEST_TABLE_MIN_WIDTH) }}><RequestTable key={effectiveScope + ":" + JSON.stringify(filters)} theme={theme} hostId={host.id} rows={data.rows}
-                compact={false} showHost={showHost} openAgent={openAgent} onPreview={canPreview ? setPreviewRow : undefined} /></View>
+                compact={false} showHost={showHost} attributeHostErrors={attributeHostErrors} openAgent={openAgent} onPreview={canPreview ? setPreviewRow : undefined} /></View>
             </ScrollView> : data && !data.indexing ? <EmptyState theme={theme} icon="ListFilter" title={t("empty")} body={t("noSource")} /> : null}
         {data && data.total > data.pageSize && <View style={{ alignItems: "flex-end" }}>{controls(data)}</View>}
       </>
@@ -543,11 +545,15 @@ export function RequestRecords({
                     onPress={() => {
                       const agentId = previewRow.agentId;
                       const targetHostId = previewHostId;
+                      const targetHostLabel = previewRow.hostLabel;
                       setPreviewRow(null);
                       if (!agentId) return;
                       void Promise.resolve()
                         .then(() => openAgent(agentId, targetHostId))
-                        .catch((error) => toast.show(formatFleetError(error, locale) || t("unknown")));
+                        .catch((error) => toast.show(formatFleetError(
+                          attributeHostErrors && targetHostLabel ? fleetHostError(targetHostLabel, error) : error,
+                          locale,
+                        ) || t("unknown")));
                     }}
                   />
                 ) : null}

@@ -14,6 +14,7 @@ export type FleetRequestRow = RequestRow & FleetSource;
 export type FleetUsageReport = Omit<UsageReport, "recentSessions"> & { recentSessions: FleetSessionUsage[] };
 export type FleetReportInput = FleetSource & { report?: ReportResponse; error?: unknown };
 export type FleetPeriod = { view: UsageView; period?: string; agent?: string | null };
+export type FleetMergeOptions = { attributeHosts?: boolean };
 
 function group<T>(items: readonly T[], key: (item: T) => string) {
   const groups = new Map<string, T[]>();
@@ -39,8 +40,8 @@ const recentFirst = (a: FleetSessionUsage, b: FleetSessionUsage) =>
 function sourced<T>(rows: T[], { hostId, hostLabel }: FleetSource) {
   return rows.map(row => ({ ...row, hostId, hostLabel }));
 }
-function errors(inputs: readonly (FleetSource & { error?: unknown })[]) {
-  return fleetHostErrors(inputs).join("\n") || null;
+function errors(inputs: readonly (FleetSource & { error?: unknown })[], attributeHosts = true) {
+  return fleetHostErrors(inputs, attributeHosts).join("\n") || null;
 }
 
 function mergePeriod(period: string, rows: UsagePeriod[]): UsagePeriod {
@@ -72,7 +73,12 @@ function full(response?: ReportResponse) {
 
 /** Inputs are the current scope's ready hosts only. ISO buckets use daemon-local dates.
  * todayTokens sums each host's local today, even across midnight or during a partial scan. */
-export function mergeUsageReports(inputs: readonly FleetReportInput[], selection: FleetPeriod = { view: "daily" }) {
+export function mergeUsageReports(
+  inputs: readonly FleetReportInput[],
+  selection: FleetPeriod = { view: "daily" },
+  options: FleetMergeOptions = {},
+) {
+  const attributeHosts = options.attributeHosts ?? true;
   const reports = inputs.flatMap(input => full(input.report) ?? []);
   const daily = series(reports.flatMap(r => r.daily));
   const weekly = series(reports.flatMap(r => r.weekly));
@@ -82,8 +88,12 @@ export function mergeUsageReports(inputs: readonly FleetReportInput[], selection
     selection.view === "total" || !reports.length || seriesByView[selection.view].length > 0
       ? selection.view
       : "daily";
-  const selectedKey = selection.period ?? (effectiveView === "total" ? undefined :
-    seriesByView[effectiveView].at(-1)?.period);
+  const activeSeries = effectiveView === "total" ? [] : seriesByView[effectiveView];
+  const selectedKey = effectiveView === "total"
+    ? undefined
+    : (selection.period && activeSeries.some(row => row.period === selection.period)
+      ? selection.period
+      : activeSeries.at(-1)?.period);
   const byHost = inputs.map(({ hostId, hostLabel, report, error }) => {
     const data = full(report);
     const partial = report && "status" in report ? report : undefined;
@@ -111,8 +121,8 @@ export function mergeUsageReports(inputs: readonly FleetReportInput[], selection
     };
   });
   const todayTokens = sum(byHost, host => host.todayTokens ?? 0);
-  const refreshError = errors(byHost.map(host => ({ ...host, error: host.refreshError })));
-  const sessionRefreshError = errors(byHost.map(host => ({ ...host, error: host.sessionRefreshError })));
+  const refreshError = errors(byHost.map(host => ({ ...host, error: host.refreshError })), attributeHosts);
+  const sessionRefreshError = errors(byHost.map(host => ({ ...host, error: host.sessionRefreshError })), attributeHosts);
   const progress = inputs.find(input => input.report?.progress)?.report?.progress;
   const previewDate = inputs.flatMap(({ report }) => report && "today" in report ? [report.today] : []).sort().at(-1);
   const preview: TodayPreview | undefined = previewDate && byHost.some(h => h.status === "today")
@@ -171,7 +181,12 @@ function pageOffset(total: number, requested: number, size: number) {
 }
 
 /** One prefix per source for global pagination, or the requested page for a single source. */
-export function mergeSessionLists(inputs: readonly FleetPageInput<SessionList>[], filters: SessionListInput = {}): FleetSessionList {
+export function mergeSessionLists(
+  inputs: readonly FleetPageInput<SessionList>[],
+  filters: SessionListInput = {},
+  options: FleetMergeOptions = {},
+): FleetSessionList {
+  const attributeHosts = options.attributeHosts ?? true;
   const results = pages(inputs);
   const total = sum(results, r => r.page.total);
   const offset = pageOffset(total, filters.offset ?? 0, SESSION_PAGE_SIZE);
@@ -179,7 +194,7 @@ export function mergeSessionLists(inputs: readonly FleetPageInput<SessionList>[]
   const tokens = (row: SessionUsage) => (filters.hierarchy === "tree" ? row.treeUsage ?? row.usage : row.usage).totalTokens;
   const sessions = results.flatMap(r => sourced(r.page.sessions, r)).sort((a, b) =>
     (filters.sort === "tokens" ? tokens(b) - tokens(a) : 0) || recentFirst(a, b));
-  const partialError = errors(inputs);
+  const partialError = errors(inputs, attributeHosts);
   return {
     total, offset, sessions: sessions.slice(start, start + SESSION_PAGE_SIZE),
     agents: unique(results.flatMap(r => r.page.agents)),
@@ -259,8 +274,12 @@ function mergeSummaries(windows: RequestWindow[]): RequestPage["summary"] {
   };
 }
 
-export function mergeRequestPages(inputs: readonly FleetPageInput<RequestWindow>[],
-  filters: Partial<Pick<RequestFilters, "offset" | "order">> = {}): FleetRequestPage {
+export function mergeRequestPages(
+  inputs: readonly FleetPageInput<RequestWindow>[],
+  filters: Partial<Pick<RequestFilters, "offset" | "order">> = {},
+  options: FleetMergeOptions = {},
+): FleetRequestPage {
+  const attributeHosts = options.attributeHosts ?? true;
   const results = pages(inputs);
   const windows = results.map(r => r.page);
   const pageSize = windows[0]?.pageSize ?? 40;
@@ -274,7 +293,7 @@ export function mergeRequestPages(inputs: readonly FleetPageInput<RequestWindow>
   });
   const dates = windows.flatMap(p => p.updatedAt == null ? [] : [p.updatedAt]);
   return {
-    total, offset, pageSize, rows: rows.slice(start, start + pageSize), partialError: errors(inputs),
+    total, offset, pageSize, rows: rows.slice(start, start + pageSize), partialError: errors(inputs, attributeHosts),
     summary: mergeSummaries(windows),
     tree: windows.length === 1 ? windows[0].tree : undefined,
     providers: unique(windows.flatMap(p => p.providers)),

@@ -75,12 +75,16 @@ function fleetKey(key: string, host: FleetHost) {
   return [key, host.serverId, "fleet", host.peer?.owner ?? 0] as const;
 }
 
-function queryStatus<T>(queries: UseQueryResult<T>[], mergedError: string | null) {
+function shouldAttributeHosts(fleet: { totalCount: number }, scope: FleetScope) {
+  return scope === "all" && fleet.totalCount > 1;
+}
+
+function queryStatus<T>(queries: UseQueryResult<T>[], mergedError: string | null, attributeHosts: boolean) {
   const allFailed = queries.length > 0 && queries.every(q => q.isError);
   return {
     isPending: queries.some(q => q.isPending),
     isFetching: queries.some(q => q.isFetching),
-    error: allFailed ? (queries.length > 1 && mergedError ? mergedError : queries[0].error) : null,
+    error: allFailed ? (attributeHosts && mergedError ? mergedError : queries[0].error) : null,
     refetch: () => Promise.all(queries.map(q => q.refetch())),
   };
 }
@@ -98,9 +102,10 @@ export function useFleetUsageReport(currentHost: CurrentHost, scope: FleetScope 
       queryFn: () => readUsage(client, host.serverId, queryKey, bindRpc(host, usageReportRpc, local)),
     };
   }) });
+  const attributeHosts = shouldAttributeHosts(fleet, scope);
   const merged = mergeUsageReports(targets.map((host, i) => ({
     ...source(host), report: queries[i].data, error: queries[i].error,
-  })), selection);
+  })), selection, { attributeHosts });
   const failedHostIds = targets
     .filter((_, i) =>
       merged.byHost[i]?.status === "error" ||
@@ -108,7 +113,7 @@ export function useFleetUsageReport(currentHost: CurrentHost, scope: FleetScope 
     )
     .map(host => host.serverId);
   const healthyReadyCount = Math.max(0, fleet.readyCount - failedHostIds.length);
-  const status = queryStatus(queries, merged.refreshError);
+  const status = queryStatus(queries, merged.refreshError, attributeHosts);
   return {
     ...status,
     ...merged,
@@ -132,15 +137,16 @@ export function useFleetSessionList(currentHost: CurrentHost, scope: FleetScope,
     enabled, retry: false, gcTime: 0, staleTime: 20_000,
     refetchInterval: ({ state }: { state: { data?: { complete: boolean } } }) => state.data?.complete === false ? 10_000 : 60_000,
   })) });
+  const attributeHosts = shouldAttributeHosts(fleet, scope);
   const data = mergeSessionLists(targets.map((host, i) => ({
     ...source(host), page: queries[i].data, error: queries[i].error,
-  })), input);
+  })), input, { attributeHosts });
   const failedHostIds = targets
     .filter((_, i) => !queries[i]?.data && (queries[i]?.isError || Boolean(queries[i]?.error) || (queries[i]?.errorUpdateCount ?? 0) > 0))
     .map(host => host.serverId);
   const healthyReadyCount = Math.max(0, fleet.readyCount - failedHostIds.length);
   return {
-    ...queryStatus(queries, data.partialError),
+    ...queryStatus(queries, data.partialError, attributeHosts),
     fleet,
     failedHostIds,
     healthyReadyCount,
@@ -168,14 +174,15 @@ export function useFleetRequests(currentHost: CurrentHost, scope: FleetScope, fi
     enabled, retry: false, gcTime: 0, staleTime: 20_000,
     refetchInterval: ({ state }: { state: { data?: { indexing: boolean } } }) => state.data?.indexing ? 2_000 : 30_000,
   })) });
+  const attributeHosts = shouldAttributeHosts(fleet, scope);
   const data = mergeRequestPages(targets.map((host, i) => ({
     ...source(host), page: queries[i].data, error: queries[i].error,
-  })), filters);
+  })), filters, { attributeHosts });
   const failedHostIds = targets
     .filter((_, i) => !queries[i]?.data && (queries[i]?.isError || Boolean(queries[i]?.error) || (queries[i]?.errorUpdateCount ?? 0) > 0))
     .map(host => host.serverId);
   const healthyReadyCount = Math.max(0, fleet.readyCount - failedHostIds.length);
-  const status = queryStatus(queries, data.partialError);
+  const status = queryStatus(queries, data.partialError, attributeHosts);
   return {
     ...status,
     fleet,
@@ -197,7 +204,7 @@ export function useFleetActions(currentHost: CurrentHost, scope: FleetScope = "a
   const client = useQueryClient();
   const action = useMutation({
     retry: false,
-    mutationFn: async ({ hosts, update }: { hosts: FleetHost[]; update: boolean }) => {
+    mutationFn: async ({ hosts, update, attributeHosts }: { hosts: FleetHost[]; update: boolean; attributeHosts: boolean }) => {
       if (!hosts.length) throw new Error("No ready hosts");
       const results = await Promise.all(hosts.map(async host => {
         try {
@@ -209,12 +216,20 @@ export function useFleetActions(currentHost: CurrentHost, scope: FleetScope = "a
           return { ...source(host), error: extractFleetError(error) };
         }
       }));
-      return { results, errors: fleetHostErrors(results) };
+      return { results, errors: fleetHostErrors(results, attributeHosts) };
     },
   });
   return {
     ...action,
-    refreshFleetUsage: (target = scope) => action.mutateAsync({ hosts: fleetTargets(fleet, target), update: false }),
-    updateFleetPrices: (target = scope) => action.mutateAsync({ hosts: fleetTargets(fleet, target), update: true }),
+    refreshFleetUsage: (target = scope) => action.mutateAsync({
+      hosts: fleetTargets(fleet, target),
+      update: false,
+      attributeHosts: shouldAttributeHosts(fleet, target),
+    }),
+    updateFleetPrices: (target = scope) => action.mutateAsync({
+      hosts: fleetTargets(fleet, target),
+      update: true,
+      attributeHosts: shouldAttributeHosts(fleet, target),
+    }),
   };
 }

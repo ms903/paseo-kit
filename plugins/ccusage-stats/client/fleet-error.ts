@@ -157,10 +157,20 @@ export function extractFleetError(error: unknown): string {
 // host and its entire error on one line, even when either contains colons or newlines.
 const HOST_ERROR_PREFIX = "@fleet-host/1 ";
 
-export function fleetHostErrors(inputs: readonly { hostLabel: string; error?: unknown }[]): string[] {
+export function fleetHostError(hostLabel: string | undefined, error: unknown): string {
+  const detail = extractFleetError(error);
+  if (!detail.trim()) return "";
+  if (!hostLabel || detail.startsWith(HOST_ERROR_PREFIX)) return detail;
+  return HOST_ERROR_PREFIX + JSON.stringify({ hostLabel, detail });
+}
+
+export function fleetHostErrors(
+  inputs: readonly { hostLabel: string; error?: unknown }[],
+  attributeHosts = true,
+): string[] {
   return inputs.flatMap(({ hostLabel, error }) => {
-    const detail = extractFleetError(error);
-    return detail ? [HOST_ERROR_PREFIX + JSON.stringify({ hostLabel, detail })] : [];
+    const entry = fleetHostError(attributeHosts ? hostLabel : undefined, error);
+    return entry ? [entry] : [];
   });
 }
 

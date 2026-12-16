@@ -7,6 +7,7 @@ import { copyText, Icon, useToast } from "@getpaseo/plugin/client/ui";
 import type { RequestRow } from "../shared/requests";
 import { formatCost, formatTokens } from "./format";
 import { ProviderGlyph } from "./provider-icon";
+import { fleetHostError } from "./fleet-error";
 import { formatFleetError } from "./messages";
 import { useRequestText, type RequestText } from "./request-messages";
 import { Button, font, HostBadge, kit, mix, mono, motion, tabular } from "./ui-kit";
@@ -113,8 +114,8 @@ function PreviewIconButton({ theme, label, onPress, compact }: {
     <Icon name="Eye" size={14} color={k.c.fg} />
   </Pressable>;
 }
-function Details({ theme, hostId, row, showHost, locale, t, openAgent, onPreview }: {
-  theme: PluginTheme; hostId: string; row: RequestTableRow; showHost?: boolean; locale: string; t: RequestText;
+function Details({ theme, hostId, row, showHost, attributeHostErrors, locale, t, openAgent, onPreview }: {
+  theme: PluginTheme; hostId: string; row: RequestTableRow; showHost?: boolean; attributeHostErrors?: boolean; locale: string; t: RequestText;
   openAgent?: (id: string, targetHostId?: string) => void | Promise<unknown>;
   onPreview?: (row: RequestTableRow) => void;
 }) {
@@ -154,7 +155,10 @@ function Details({ theme, hostId, row, showHost, locale, t, openAgent, onPreview
       {row.agentId && openAgent && <Button theme={theme} testID="request-details-open" size="sm" variant="secondary" icon="ArrowUpRight" label={t("open")} onPress={() => {
         void Promise.resolve()
           .then(() => openAgent(row.agentId!, rowHostId))
-          .catch((error) => toast.show(formatFleetError(error, locale) || t("unknown")));
+          .catch((error) => toast.show(formatFleetError(
+            attributeHostErrors && row.hostLabel ? fleetHostError(row.hostLabel, error) : error,
+            locale,
+          ) || t("unknown")));
       }} />}
       <Button theme={theme} size="sm" variant="ghost" icon="Copy" label={t("copy")} onPress={() => { void copyText(JSON.stringify({ ...row, session: row.session }, null, 2))
         .then(() => toast.show(t("copied")), error => toast.error(formatFleetError(error, locale) || t("unknown"))); }} />
@@ -162,8 +166,8 @@ function Details({ theme, hostId, row, showHost, locale, t, openAgent, onPreview
   </View>;
 }
 
-export function RequestTable({ theme, hostId, rows, compact, showHost = false, openAgent, onPreview }: {
-  theme: PluginTheme; hostId: string; rows: RequestTableRow[]; compact: boolean; showHost?: boolean;
+export function RequestTable({ theme, hostId, rows, compact, showHost = false, attributeHostErrors = showHost, openAgent, onPreview }: {
+  theme: PluginTheme; hostId: string; rows: RequestTableRow[]; compact: boolean; showHost?: boolean; attributeHostErrors?: boolean;
   openAgent?: (id: string, targetHostId?: string) => void | Promise<unknown>;
   onPreview?: (row: RequestTableRow) => void;
 }) {
@@ -257,7 +261,7 @@ export function RequestTable({ theme, hostId, rows, compact, showHost = false, o
             </View>
           ) : null}
         </View>
-        {open && <Details theme={theme} hostId={hostId} row={row} showHost={showHost} t={t} locale={locale} openAgent={openAgent} onPreview={onPreview} />}
+        {open && <Details theme={theme} hostId={hostId} row={row} showHost={showHost} attributeHostErrors={attributeHostErrors} t={t} locale={locale} openAgent={openAgent} onPreview={onPreview} />}
       </View>;
     })}
   </View>;

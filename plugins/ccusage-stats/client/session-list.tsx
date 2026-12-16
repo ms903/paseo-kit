@@ -133,7 +133,14 @@ export function SessionList({
   const peakTokens = Math.max(1, ...rows.map((session) => rowUsageOf(session).totalTokens));
   const canJump = canNavigateToAgent(navigation);
   const showHostBadges = multiHost || rows.some(row => row.hostId && row.hostId !== host.id);
-  const partialNotice = !query.error && query.partialError !== report.sessionRefreshError ? query.partialError : null;
+  const showLoadError = Boolean(query.error && ready);
+  const reportSessionErrorText = !showLoadError && report.sessionRefreshError
+    ? formatFleetError(report.sessionRefreshError, locale)
+    : "";
+  const partialErrorText = !query.error && query.partialError
+    ? formatFleetError(query.partialError, locale)
+    : "";
+  const showPartialNotice = Boolean(partialErrorText && partialErrorText !== reportSessionErrorText);
   const pageTo = (next: number) => {
     setPage({ filter, offset: next });
     setExpanded(null);
@@ -200,11 +207,11 @@ export function SessionList({
           ))}
         </View>
       ) : null}
-      {report.sessionRefreshError ? (
-        <Notice theme={theme} tone="warning" body={t("sessionRefreshFailedBanner", { error: formatFleetError(report.sessionRefreshError, locale) })} />
+      {reportSessionErrorText ? (
+        <Notice theme={theme} tone="warning" body={t("sessionRefreshFailedBanner", { error: reportSessionErrorText })} />
       ) : null}
-      {partialNotice ? (
-        <Notice theme={theme} testID="session-partial-error" tone="warning" body={t("sessionRefreshFailedBanner", { error: formatFleetError(partialNotice, locale) })} />
+      {showPartialNotice ? (
+        <Notice theme={theme} testID="session-partial-error" tone="warning" body={t("sessionRefreshFailedBanner", { error: partialErrorText })} />
       ) : null}
       {rows.length ? (
         <View style={{ gap: 6 }}>
@@ -415,7 +422,7 @@ export function SessionList({
           })}
         </View>
       ) : null}
-      {query.error && ready ? (
+      {showLoadError ? (
         <Notice
           theme={theme}
           tone="danger"

@@ -637,7 +637,7 @@ function QuotaPopover({ theme, host, layout, close, openScreen }: PluginPopoverP
       const isDefault = state.defaultId === account.id;
       return <Card key={account.id} theme={theme} variant="inset" padding={14} style={{
         gap: 12,
-        ...(isDefault ? { borderWidth: 1, borderColor: mix(k.c.accent, k.c.raised, 0.5) } : null),
+        ...(isDefault ? { backgroundColor: mix(k.c.accent, k.c.inset, k.dark ? 0.1 : 0.06) } : null),
       }}>
         <AccountHeader entry={account} theme={theme} current={isDefault} surface="inset" />
         <Quotas entry={account} theme={theme} checking={panel.checkingAccount(account.id)} surface="inset" />

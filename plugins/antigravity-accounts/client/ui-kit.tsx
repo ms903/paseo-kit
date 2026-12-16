@@ -232,10 +232,10 @@ export function Card({ theme, children, style, tone, variant = "raised", padding
 }) {
   const k = kit(theme);
   const toned = tone ? k.tone(tone) : null;
-  const borderless = !toned && (variant === "well" || variant === "inset");
+  const borderless = variant === "inset" || (!toned && variant === "well");
   return <View testID={testID} style={[{
     borderRadius: radius.lg, padding, gap: space.md, borderWidth: borderless ? 0 : 1,
-    borderColor: toned ? toned.line : borderless ? "transparent" : k.c.lineSoft,
+    borderColor: borderless ? "transparent" : toned ? toned.line : k.c.lineSoft,
     backgroundColor: toned ? toned.soft : variant === "inset" ? k.c.inset : variant === "well" ? k.c.well : variant === "outline" ? "transparent" : k.c.raised,
   }, style]}>{children}</View>;
 }

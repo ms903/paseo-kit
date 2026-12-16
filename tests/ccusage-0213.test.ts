@@ -1711,6 +1711,11 @@ test("real TanStack QueryClient + DaemonConnectionError integration: bilingual t
   let locale = "zh-CN";
   let betaErrorFactory: () => Error = () =>
     new DaemonConnectionError("Transport not connected", "DAEMON_CONNECTION_LOST");
+  let alphaErrorFactory: (() => Error) | null = null;
+  let betaReportOverrides: Record<string, unknown> | null = null;
+  let betaSessionError: (() => Error) | null = null;
+  let alphaSessionError: (() => Error) | null = null;
+  let betaActionOnlyError: (() => Error) | null = null;
 
   const interpolate = (template: string, options?: Record<string, unknown>) =>
     options ? template.replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(options[k] ?? "")) : template;
@@ -1817,6 +1822,8 @@ test("real TanStack QueryClient + DaemonConnectionError integration: bilingual t
           useAgent: () => null,
           useSettings: () => ({ status: "ready", values: { showSessionSpeed: true, speedWindowSeconds: 5 } }),
           useRpc: (contract: { name: string }) => async () => {
+            if (contract.name === "usage.sessions.list" && alphaSessionError) throw alphaSessionError();
+            if (alphaErrorFactory) throw alphaErrorFactory();
             if (contract.name === "usage.report") return alphaReport;
             if (contract.name === "usage.requests") return alphaRequests;
             if (contract.name === "usage.sessions.list") return alphaSessions;
@@ -1846,7 +1853,10 @@ test("real TanStack QueryClient + DaemonConnectionError integration: bilingual t
           ProviderIcon: hostComponent("ProviderIcon"),
           ScrollView: hostComponent("HostScrollView"),
           Select: hostComponent("Select"),
-          useToast: () => ({ show: () => {}, error: (message: string) => toasts.push(message) }),
+          useToast: () => ({
+            show: (message: string) => toasts.push(message),
+            error: (message: string) => toasts.push(message),
+          }),
         };
       }
       return pluginRequire(id);
@@ -1856,6 +1866,8 @@ test("real TanStack QueryClient + DaemonConnectionError integration: bilingual t
   const peerStore = localGlobal[Symbol.for("ms903.ccusage-stats.host-peers.v1")];
   const stopAlpha = peerStore.register({
     rpc: async (contract: { name: string }) => {
+      if (contract.name === "usage.sessions.list" && alphaSessionError) throw alphaSessionError();
+      if (alphaErrorFactory) throw alphaErrorFactory();
       if (contract.name === "usage.report") return alphaReport;
       if (contract.name === "usage.requests") return alphaRequests;
       if (contract.name === "usage.sessions.list") return alphaSessions;
@@ -1865,7 +1877,20 @@ test("real TanStack QueryClient + DaemonConnectionError integration: bilingual t
     paseo: { hosts: { list: async () => ({ self: { serverId: "host-a", label: "Alpha" } }) } },
   });
   const stopBeta = peerStore.register({
-    rpc: async () => {
+    rpc: async (contract: { name: string }, input?: any) => {
+      if (contract.name === "usage.sessions.list" && betaSessionError) throw betaSessionError();
+      if (betaActionOnlyError) {
+        if (contract.name === "usage.prices.update" || (contract.name === "usage.report" && input?.refresh)) {
+          throw betaActionOnlyError();
+        }
+        if (contract.name === "usage.report") return { ...alphaReport, ...(betaReportOverrides ?? {}) };
+        if (contract.name === "usage.requests") return alphaRequests;
+        if (contract.name === "usage.sessions.list") return alphaSessions;
+        return {};
+      }
+      if (betaReportOverrides && contract.name === "usage.report") {
+        return { ...alphaReport, ...betaReportOverrides };
+      }
       throw betaErrorFactory();
     },
     paseo: { hosts: { list: async () => ({ self: { serverId: "host-b", label: "Beta" } }) } },
@@ -2030,8 +2055,7 @@ test("real TanStack QueryClient + DaemonConnectionError integration: bilingual t
     overviewTree = renderOverviewScreen();
     assert.match(textContent(overviewTree), /刷新用量失败：Beta：该主机上的 Token 用量插件尚未就绪/);
     assert.doesNotMatch(textContent(overviewTree), forbiddenEnglish);
-    // A selected host has no usable data. Both actions must emit a localized toast
-    // and retain the full label in the error detail, even when the query has no label.
+    // F1: A selected host omits the redundant host prefix in both query errors and refresh/price actions.
     configuredHosts[1].label = "Dev: Box";
     betaErrorFactory = () => new Error("Daemon client closed");
     for (const [language, detail, prefix, refreshToast, priceToast] of [
@@ -2055,14 +2079,303 @@ test("real TanStack QueryClient + DaemonConnectionError integration: bilingual t
         await settle();
         assert.deepEqual(toasts, [expected]);
         const body = textContent(renderSelected());
-        assert.ok(body.includes(prefix + detail), body);
+        assert.ok(body.includes(detail) && !body.includes(prefix + detail), body);
         assert.doesNotMatch(body, forbiddenEnglish);
       }
     }
+
+    // F1 (when selected host has data and refresh / price update fails): banner must omit host prefix.
+    locale = "zh-CN";
+    betaActionOnlyError = () => new Error("Daemon client closed");
+    queryClient.clear();
+    const renderSelectedLoaded = () => expand(jsx(UsageScreen, {
+      theme: DARK_THEME, host: alphaHost, layout: { compact: false, platform: "web" }, params: { host: "host-b" },
+    }), "rq-selected-loaded")[0]!;
+    renderSelectedLoaded();
+    await settle();
+    for (const button of ["ccusage-refresh-button", "ccusage-update-prices-button"]) {
+      findAll(renderSelectedLoaded(), n => n.props.testID === button)[0]!.props.onPress();
+      await settle();
+      const notice = findAll(renderSelectedLoaded(), n => n.props.testID === "usage-refresh-error-notice")[0]!;
+      assert.equal(textContent(notice), "刷新用量失败：主机连接已断开，请稍后重试");
+    }
+
+    // F2 (navigation openAgent toast attribution): multi-host "all" includes host label; selected host omits it.
+    betaActionOnlyError = () => new Error("Daemon client closed");
+    for (const [scopeParam, expectAttributed] of [["all", true], ["host-b", false]] as const) {
+      queryClient.clear();
+      toasts.length = 0;
+      const renderNav = () => expand(jsx(UsageScreen, {
+        theme: DARK_THEME,
+        host: alphaHost,
+        layout: { compact: false, platform: "web" },
+        params: { view: "requests", host: scopeParam },
+        navigation: { openAgent: () => Promise.reject(new Error("Daemon client closed")) },
+      }), "rq-nav-" + scopeParam)[0]!;
+      renderNav();
+      await settle();
+      let navTree = renderNav();
+      const previewBtns = findAll(navTree, n => n.props.testID === "request-preview-chat");
+      previewBtns[0]!.props.onPress();
+      navTree = renderNav();
+      const previewHostId = findAll(navTree, n => n.props.testID === "request-preview-agent-chat")[0]!.props.hostId;
+      const expectedHostLabel = previewHostId === "host-b" ? "Dev: Box" : "Alpha";
+      findAll(navTree, n => n.props.testID === "request-preview-open-agent")[0]!.props.onPress();
+      await settle();
+      navTree = renderNav();
+      findAll(navTree, n => n.props.testID === "request-row")[0]!.props.onPress();
+      navTree = renderNav();
+      findAll(navTree, n => n.props.testID === "request-details-open")[0]!.props.onPress();
+      await settle();
+      const expectedToast = expectAttributed
+        ? `${expectedHostLabel}：主机连接已断开，请稍后重试`
+        : "主机连接已断开，请稍后重试";
+      assert.deepEqual(toasts, [expectedToast, expectedToast]);
+    }
+    betaActionOnlyError = null;
+
+    // F3: When report carries sessionRefreshError and 100% of session queries fail, SessionList renders only the single load-error notice with Retry.
+    queryClient.clear();
+    betaReportOverrides = { sessionRefreshError: "Daemon client closed" };
+    alphaSessionError = () => new Error("Daemon client closed");
+    betaSessionError = () => new Error("Daemon client closed");
+    const renderDualSessionFail = () => expand(jsx(UsageScreen, {
+      theme: DARK_THEME, host: alphaHost, layout: { compact: false, platform: "web" }, params: { kind: "daily" },
+    }), "rq-f3-sessions")[0]!;
+    renderDualSessionFail();
+    await settle();
+    renderDualSessionFail();
+    await settle();
+    const f3Tree = renderDualSessionFail();
+    const f3Text = textContent(f3Tree);
+    assert.match(f3Text, /无法加载会话列表。 Alpha：主机连接已断开，请稍后重试；Dev: Box：主机连接已断开，请稍后重试/);
+    assert.doesNotMatch(f3Text, /刷新会话失败：/);
+    assert.equal(findAll(f3Tree, n => n.props.testID === "session-partial-error").length, 0);
+    assert.equal(findAll(f3Tree, n => n.props.accessibilityRole === "button" && textContent(n) === "重试").length, 1);
+    betaReportOverrides = null;
+    alphaSessionError = null;
+    betaSessionError = null;
+
+    // F2 (multi-host "all" with 1 ready host + 1 offline host): failing ready host keeps host attribution across overview, requests, and popover.
+    queryClient.clear();
+    configuredHosts[1].status = "offline" as any;
+    alphaErrorFactory = () => new DaemonConnectionError("Unexpected server response: 502", "DAEMON_CONNECTION_LOST");
+    for (const [labelKey, comp, extraProps] of [
+      ["f2-overview", UsageScreen, { params: {} }],
+      ["f2-requests", UsageScreen, { params: { view: "requests" } }],
+      ["f2-popover", UsagePopover, { close: () => {}, openScreen: () => {} }],
+    ] as const) {
+      const renderOneReady = () => expand(jsx(comp, {
+        theme: DARK_THEME,
+        host: alphaHost,
+        layout: { compact: false, platform: "web" },
+        ...extraProps,
+      }), labelKey)[0]!;
+      renderOneReady();
+      await settle();
+      const tree = renderOneReady();
+      const badge = findAll(tree, n => n.props.testID === "ccusage-host-coverage-badge")[0]!;
+      assert.match(textContent(badge), /0\/2/);
+      const bodyText = textContent(tree);
+      assert.ok(bodyText.includes("Alpha：主机连接已断开，请稍后重试"), `${labelKey} missing host attribution: ${bodyText}`);
+    }
+    alphaErrorFactory = null;
+    configuredHosts[1].status = "online";
   } finally {
     for (const unsub of observerCleanups) unsub();
     queryClient.clear();
     stopAlpha();
     stopBeta();
   }
+});
+
+test("Card variant='inset' remains borderless even with semantic tone and QuotaPopover default card avoids outer border", async () => {
+  const result = await build({
+    stdin: {
+      contents: [
+        'export { Card, kit, mix } from "./ui-kit";',
+        'export { QuotaShortcut } from "../../antigravity-accounts/client/accounts";',
+      ].join("\n"),
+      resolveDir: join(pluginRoot, "client"),
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "cjs",
+    platform: "neutral",
+    mainFields: ["module", "main"],
+    jsx: "automatic",
+    external: [
+      "react",
+      "react/jsx-runtime",
+      "react-native",
+      "@tanstack/react-query",
+      "@getpaseo/plugin",
+      "@getpaseo/plugin/client",
+      "@getpaseo/plugin/client/ui",
+    ],
+  });
+
+  const jsx = (type: any, props: any, key?: any) => ({ $$el: true, type, props: props ?? {}, key });
+  const jsxRuntimeMock = { jsx, jsxs: jsx, Fragment: Symbol.for("react.fragment") };
+  const hostComponent = (name: string) => {
+    const comp = (props: any) => jsx(name, props);
+    Object.defineProperty(comp, "name", { value: name });
+    return comp;
+  };
+  const accountsState = {
+    defaultId: "default",
+    canPrepareLogin: false,
+    entries: [
+      { id: "default", availability: "system", label: "System", note: "", quota: null },
+      { id: "a2", availability: "ready", label: "Second", note: "", quota: null },
+    ],
+  };
+  const module = { exports: {} as any };
+  runInNewContext(result.outputFiles[0]!.text, {
+    module,
+    exports: module.exports,
+    console,
+    Intl,
+    Date,
+    Math,
+    JSON,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Promise,
+    Set,
+    Map,
+    WeakMap,
+    Symbol,
+    Error,
+    RegExp,
+    require(id: string) {
+      if (id === "react") {
+        return {
+          useState: (v: any) => [typeof v === "function" ? v() : v, () => {}],
+          useRef: (v: any) => ({ current: v }),
+          useEffect: () => {},
+          useMemo: (fn: any) => fn(),
+          useCallback: (fn: any) => fn,
+          Fragment: jsxRuntimeMock.Fragment,
+        };
+      }
+      if (id === "react/jsx-runtime") return jsxRuntimeMock;
+      if (id === "react-native") {
+        return {
+          ActivityIndicator: hostComponent("ActivityIndicator"),
+          Linking: { openURL: async () => {} },
+          Platform: { OS: "web" },
+          Pressable: hostComponent("Pressable"),
+          ScrollView: hostComponent("ScrollView"),
+          Text: hostComponent("Text"),
+          View: hostComponent("View"),
+          useWindowDimensions: () => ({ width: 1024, height: 768 }),
+        };
+      }
+      if (id === "@tanstack/react-query") {
+        return {
+          useQuery: () => ({ data: accountsState, isPending: false, isError: false, error: null, refetch: async () => {} }),
+          useQueries: ({ queries }: { queries: any[] }) => queries.map(() => ({ data: false, isFetching: false, error: null, refetch: async () => {} })),
+          useMutation: () => ({ mutate: () => {}, mutateAsync: async () => {}, isPending: false }),
+          useQueryClient: () => ({ getQueryData: () => undefined, setQueryData: () => {} }),
+        };
+      }
+      if (id === "@getpaseo/plugin") return pluginRequire("@getpaseo/plugin");
+      if (id === "@getpaseo/plugin/client") {
+        return {
+          useRpc: () => async () => accountsState,
+          useComposer: () => ({ context: "draft", agent: { metadata: {}, provider: "" }, setMetadata: () => {} }),
+          useSettings: () => ({ status: "ready", values: { showQuotaShortcut: true } }),
+          useTranslation: () => ({ t: (k: string) => k, locale: "en-US" }),
+          defineTranslations: ({ resources }: any) => ({ resources, message: (k: string) => k }),
+        };
+      }
+      if (id === "@getpaseo/plugin/client/ui") {
+        return {
+          copyText: async () => {},
+          Icon: hostComponent("Icon"),
+          ScrollView: hostComponent("HostScrollView"),
+          Select: hostComponent("Select"),
+          SettingsAction: hostComponent("SettingsAction"),
+          SettingsCard: hostComponent("SettingsCard"),
+          SettingsSection: hostComponent("SettingsSection"),
+          SettingsSelect: hostComponent("SettingsSelect"),
+          SettingsSwitch: hostComponent("SettingsSwitch"),
+          TextInput: hostComponent("TextInput"),
+          useToast: () => ({ show: () => {}, error: () => {} }),
+        };
+      }
+      return pluginRequire(id);
+    },
+  });
+
+  const { Card, kit, mix, QuotaShortcut } = module.exports;
+  const flattenStyle = (style: any): Record<string, any> =>
+    Array.isArray(style) ? Object.assign({}, ...style.filter(Boolean).map(flattenStyle)) : (style ?? {});
+
+  const insetPlain = flattenStyle(Card({ theme: DARK_THEME, variant: "inset" }).props.style);
+  assert.equal(insetPlain.borderWidth, 0);
+  assert.equal(insetPlain.borderColor, "transparent");
+
+  const insetWarn = flattenStyle(Card({ theme: DARK_THEME, variant: "inset", tone: "warning" }).props.style);
+  assert.equal(insetWarn.borderWidth, 0);
+  assert.equal(insetWarn.borderColor, "transparent");
+  assert.equal(insetWarn.backgroundColor, kit(DARK_THEME).tone("warning").soft);
+
+  const raisedWarn = flattenStyle(Card({ theme: DARK_THEME, variant: "raised", tone: "warning" }).props.style);
+  assert.equal(raisedWarn.borderWidth, 1);
+  assert.equal(raisedWarn.borderColor, kit(DARK_THEME).tone("warning").line);
+
+  const outlineCard = flattenStyle(Card({ theme: DARK_THEME, variant: "outline" }).props.style);
+  assert.equal(outlineCard.borderWidth, 1);
+
+  let openedPopover: any = null;
+  function expand(el: any): RenderedNode[] {
+    if (el == null || typeof el === "boolean") return [];
+    if (typeof el === "string" || typeof el === "number") return [{ type: "#text", props: {}, children: [], text: String(el) }];
+    if (Array.isArray(el)) return el.flatMap(expand);
+    if (!el.$$el) return [];
+    if (el.type === jsxRuntimeMock.Fragment) return expand(el.props.children);
+    if (typeof el.type === "function") return expand(el.type(el.props));
+    const children = typeof el.props.children === "function" ? el.props.children({}) : el.props.children;
+    return [{ type: el.type, props: el.props, children: expand(children) }];
+  }
+  const shortcutTree = expand(jsx(QuotaShortcut, {
+    theme: DARK_THEME,
+    host: { id: "host-a", label: "Alpha" },
+    openPopover: (comp: any) => { openedPopover = comp; },
+  }))[0]!;
+  findAll(shortcutTree, n => n.props.testID === "agy-quota-footer")[0]!.props.onPress();
+  assert.equal(typeof openedPopover, "function");
+
+  const popoverEl = openedPopover({
+    theme: DARK_THEME,
+    host: { id: "host-a", label: "Alpha" },
+    layout: { compact: false, platform: "web" },
+    close: () => {},
+    openScreen: () => {},
+  });
+  const insetCards: Record<string, any>[] = [];
+  (function walk(el: any) {
+    if (!el || typeof el !== "object") return;
+    if (Array.isArray(el)) { el.forEach(walk); return; }
+    if (el.$$el && typeof el.type === "function" && /^Card\d*$/.test(el.type.name) && el.props.variant === "inset") {
+      insetCards.push(flattenStyle(el.type(el.props).props.style));
+    }
+    if (el.$$el && typeof el.type === "function") walk(el.type(el.props));
+    else if (el.$$el) walk(typeof el.props.children === "function" ? el.props.children({}) : el.props.children);
+  })(popoverEl);
+
+  assert.equal(insetCards.length, 2);
+  for (const style of insetCards) {
+    assert.equal(style.borderWidth, 0);
+    assert.equal(style.borderColor, "transparent");
+  }
+  const k = kit(DARK_THEME);
+  assert.equal(insetCards[0]!.backgroundColor, mix(k.c.accent, k.c.inset, 0.1));
+  assert.equal(insetCards[1]!.backgroundColor, k.c.inset);
 });

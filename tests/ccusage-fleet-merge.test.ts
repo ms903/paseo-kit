@@ -428,14 +428,34 @@ test("fleet hooks isolate owner caches, route only ready RPCs and invalidate the
         const { errors, results } = await act(scope);
         assert.equal(results.length, scope === "b" ? 1 : 2);
         assert.equal(errors.length, 1);
-        assert.equal(formatFleetError(errors.join("\n"), "zh-CN"), "Dev: Box：主机连接已断开，请稍后重试");
-        assert.equal(formatFleetError(errors.join("\n"), "en-US"), "Dev: Box: Host disconnected, please retry");
+        const expectZh = scope === "all"
+          ? "Dev: Box：主机连接已断开，请稍后重试"
+          : "主机连接已断开，请稍后重试";
+        const expectEn = scope === "all"
+          ? "Dev: Box: Host disconnected, please retry"
+          : "Host disconnected, please retry";
+        assert.equal(formatFleetError(errors.join("\n"), "zh-CN"), expectZh);
+        assert.equal(formatFleetError(errors.join("\n"), "en-US"), expectEn);
       }
     }
   }
   remoteFailure = undefined;
   configured[0].status = "offline";
   assert.equal(api.useFleetUsageReport(current).todayTokens, 3);
+  // Multi-host "all" scope with only 1 ready host still preserves failing host attribution,
+  // while explicitly selecting that single host omits the redundant host prefix.
+  failures.set("a", gateway);
+  for (const query of [
+    (scope: string) => api.useFleetUsageReport(current, scope),
+    (scope: string) => api.useFleetSessionList(current, scope, {}),
+    (scope: string) => api.useFleetRequests(current, scope, filters),
+  ]) {
+    assert.equal(formatFleetError(query("all").error, "zh-CN"), "Alpha：主机连接已断开，请稍后重试");
+    assert.equal(formatFleetError(query("all").error, "en-US"), "Alpha: Host disconnected, please retry");
+    assert.equal(query("a").error, gateway);
+    assert.equal(formatFleetError(query("a").error, "zh-CN"), "主机连接已断开，请稍后重试");
+  }
+  failures.clear();
   await assert.rejects(api.usePeerRpc(current, "b", usageReportRpc)({}), /unavailable/);
   configured[0].status = "online";
   stop();
@@ -448,6 +468,11 @@ test("fleet hooks isolate owner caches, route only ready RPCs and invalidate the
   const cleanup = legacy.registerHostPeer(remote);
   await flush();
   assert.equal(legacy.useFleetHosts(current).totalCount, 1);
+  // Single-host environment ("all" with totalCount === 1) never prefixes errors with host labels.
+  failures.set("a", gateway);
+  assert.equal(legacy.useFleetUsageReport(current, "all").error, gateway);
+  assert.equal(formatFleetError(legacy.useFleetUsageReport(current, "all").refreshError, "zh-CN"), "主机连接已断开，请稍后重试");
+  failures.clear();
   await assert.rejects(legacy.usePeerRpc(current, "b", usageReportRpc)({}), /unavailable/);
   cleanup();
 });
@@ -705,4 +730,72 @@ test("fleet errors localize SDK lifecycle, transport, timeout and RPC wrappers i
       }
     }
   }
+});
+
+test("merge helpers omit host prefixes when attributeHosts is false while keeping default attribution", () => {
+  const errReport: UsageReport = {
+    ...report(usage(10, 1)),
+    refreshError: "Daemon client closed",
+    sessionRefreshError: "Daemon client closed",
+  };
+  const unattributedReport = mergeUsageReports([{ ...b, report: errReport }], { view: "daily" }, { attributeHosts: false });
+  assert.equal(formatFleetError(unattributedReport.refreshError, "zh-CN"), "主机连接已断开，请稍后重试");
+  assert.equal(formatFleetError(unattributedReport.sessionRefreshError, "zh-CN"), "主机连接已断开，请稍后重试");
+  assert.equal(formatFleetError(unattributedReport.report?.refreshError, "en-US"), "Host disconnected, please retry");
+  assert.equal(formatFleetError(unattributedReport.report?.sessionRefreshError, "en-US"), "Host disconnected, please retry");
+
+  const unattributedSessions = mergeSessionLists([{ ...b, error: new Error("Daemon client closed") }], {}, { attributeHosts: false });
+  assert.equal(formatFleetError(unattributedSessions.partialError, "zh-CN"), "主机连接已断开，请稍后重试");
+
+  const unattributedRequests = mergeRequestPages([{ ...b, error: new Error("Daemon client closed") }], {}, { attributeHosts: false });
+  assert.equal(formatFleetError(unattributedRequests.partialError, "en-US"), "Host disconnected, please retry");
+
+  const attributedDefault = mergeUsageReports([{ ...b, report: errReport }], { view: "daily" });
+  assert.equal(formatFleetError(attributedDefault.refreshError, "zh-CN"), "Beta：主机连接已断开，请稍后重试");
+});
+
+test("mergeUsageReports falls back to the latest merged period when selection.period ages out after refresh", () => {
+  const hostA: UsageReport = {
+    ...report(usage(120, 3)),
+    today: "2026-12-16",
+    agents: ["codex", "claude"],
+    daily: [
+      { period: "2026-12-15", usage: usage(120, 3), agents: [
+        { agent: "codex", usage: usage(100, 2), models: [{ model: "m", usage: usage(100, 2) }] },
+        { agent: "claude", usage: usage(20, 1), models: [{ model: "c", usage: usage(20, 1) }] },
+      ] },
+      { period: "2026-12-16", usage: usage(40, 1), agents: [
+        { agent: "codex", usage: usage(30, 0.75), models: [{ model: "m", usage: usage(30, 0.75) }] },
+        { agent: "claude", usage: usage(10, 0.25), models: [{ model: "c", usage: usage(10, 0.25) }] },
+      ] },
+    ],
+  };
+  const hostB: UsageReport = {
+    ...report(usage(280, 7)),
+    today: "2026-12-17",
+    agents: ["codex", "claude"],
+    daily: [
+      { period: "2026-12-15", usage: usage(100, 3), agents: [
+        { agent: "codex", usage: usage(35, 1), models: [{ model: "m", usage: usage(35, 1) }] },
+        { agent: "claude", usage: usage(65, 2), models: [{ model: "c", usage: usage(65, 2) }] },
+      ] },
+      { period: "2026-12-17", usage: usage(280, 7), agents: [
+        { agent: "codex", usage: usage(80, 4), models: [{ model: "m", usage: usage(80, 4) }] },
+        { agent: "claude", usage: usage(200, 3), models: [{ model: "c", usage: usage(200, 3) }] },
+      ] },
+    ],
+  };
+
+  // 2026-12-14 aged out of both reports; merged daily ends at 2026-12-17 (codex = 80 on hostB, 0 on hostA).
+  const merged = mergeUsageReports(
+    [{ ...a, report: hostA }, { ...b, report: hostB }],
+    { view: "daily", period: "2026-12-14", agent: "codex" },
+  );
+  const latestMergedCodex = merged.report!.daily.at(-1)!.agents.find(entry => entry.agent === "codex")!.usage.totalTokens;
+  const hostSelectedSum = merged.byHost.reduce((total, entry) => total + (entry.selected?.totalTokens ?? 0), 0);
+  assert.equal(merged.report!.daily.at(-1)!.period, "2026-12-17");
+  assert.equal(latestMergedCodex, 80);
+  assert.equal(merged.byHost[0]!.selected, undefined);
+  assert.equal(merged.byHost[1]!.selected?.totalTokens, 80);
+  assert.equal(hostSelectedSum, latestMergedCodex);
 });
