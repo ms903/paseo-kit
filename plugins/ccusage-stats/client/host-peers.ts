@@ -74,11 +74,14 @@ export const getPeerRpc = (hostId: string) => peerStore.getSnapshot().get(hostId
 
 export function createSidebarScopeStore(initial: FleetScope = "all") {
   let current: FleetScope = initial;
+  let epoch = 0;
   const listeners = new Set<() => void>();
   return {
     getSnapshot: () => current,
+    getEpoch: () => epoch,
     setScope(next: FleetScope) {
       if (current === next) return;
+      epoch += 1;
       current = next;
       listeners.forEach(listener => listener());
     },
@@ -89,10 +92,44 @@ export function createSidebarScopeStore(initial: FleetScope = "all") {
   };
 }
 
+export type SidebarScopeStore = ReturnType<typeof createSidebarScopeStore>;
+
+type LegacySidebarScopeStore = {
+  getSnapshot: () => FleetScope;
+  setScope: (next: FleetScope) => void;
+  subscribe: (listener: () => void) => () => void;
+  getEpoch?: () => number;
+};
+
+function ensureSidebarScopeStore(existing: LegacySidebarScopeStore): SidebarScopeStore {
+  if (typeof existing.getEpoch === "function") return existing as SidebarScopeStore;
+  let epoch = 0;
+  let last = existing.getSnapshot();
+  existing.subscribe(() => {
+    const next = existing.getSnapshot();
+    if (next !== last) {
+      last = next;
+      epoch += 1;
+    }
+  });
+  const getEpoch = () => epoch;
+  try {
+    Object.defineProperty(existing, "getEpoch", { value: getEpoch, configurable: true });
+    return existing as SidebarScopeStore;
+  } catch {
+    return {
+      getSnapshot: existing.getSnapshot,
+      getEpoch,
+      setScope: existing.setScope,
+      subscribe: existing.subscribe,
+    };
+  }
+}
+
 const scopeKey = Symbol.for("ms903.ccusage-stats.sidebar-scope.v1");
-const scopeRuntime = globalThis as typeof globalThis & { [scopeKey]?: ReturnType<typeof createSidebarScopeStore> };
-export const sidebarScopeStore = Object.prototype.hasOwnProperty.call(scopeRuntime, scopeKey) && scopeRuntime[scopeKey]
-  ? scopeRuntime[scopeKey]!
+const scopeRuntime = globalThis as typeof globalThis & { [scopeKey]?: LegacySidebarScopeStore };
+export const sidebarScopeStore: SidebarScopeStore = Object.prototype.hasOwnProperty.call(scopeRuntime, scopeKey) && scopeRuntime[scopeKey]
+  ? ensureSidebarScopeStore(scopeRuntime[scopeKey]!)
   : (scopeRuntime[scopeKey] = createSidebarScopeStore());
 
 export function resolveFleetScope(scope: FleetScope, hosts: readonly Pick<FleetHost, "serverId">[]): FleetScope {

@@ -2928,3 +2928,532 @@ test("state transitions: scope switches clear/isolate actionErrors and in-flight
     stopBeta();
   }
 });
+
+test("UsagePopover same-turn scope roundtrip invalidates settled error and in-flight refresh via monotonic epoch while preserving idempotent writes", async () => {
+  const { QueryClient, QueriesObserver, MutationObserver } = pluginRequire("@tanstack/react-query");
+
+  const result = await build({
+    stdin: {
+      contents: [
+        'export { UsagePopover } from "./sidebar";',
+        'export { sidebarScopeStore } from "./fleet-data";',
+      ].join("\n"),
+      resolveDir: join(pluginRoot, "client"),
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "cjs",
+    platform: "neutral",
+    mainFields: ["module", "main"],
+    jsx: "automatic",
+    external: [
+      "react",
+      "react/jsx-runtime",
+      "react-native",
+      "@tanstack/react-query",
+      "@getpaseo/plugin",
+      "@getpaseo/plugin/client",
+      "@getpaseo/plugin/client/ui",
+    ],
+  });
+
+  // 1. Verify globalThis backward-compatibility guard upgrades a pre-existing legacy store without getEpoch.
+  for (const frozen of [false, true]) {
+    let legacyCurrent = "host-b";
+    const legacyListeners = new Set<() => void>();
+    const legacyStore = {
+      getSnapshot: () => legacyCurrent,
+      setScope(next: string) {
+        if (legacyCurrent === next) return;
+        legacyCurrent = next;
+        legacyListeners.forEach(fn => fn());
+      },
+      subscribe(fn: () => void) {
+        legacyListeners.add(fn);
+        return () => { legacyListeners.delete(fn); };
+      },
+    };
+    if (frozen) Object.freeze(legacyStore);
+
+    const compatGlobal = Object.create(globalThis);
+    compatGlobal[Symbol.for("ms903.ccusage-stats.sidebar-scope.v1")] = legacyStore;
+    const compatModule = { exports: {} as any };
+    runInNewContext(result.outputFiles[0]!.text, {
+      globalThis: compatGlobal,
+      module: compatModule,
+      exports: compatModule.exports,
+      setTimeout,
+      clearTimeout,
+      console,
+      Intl,
+      Date,
+      Math,
+      JSON,
+      Number,
+      String,
+      Boolean,
+      Array,
+      Object,
+      Promise,
+      Set,
+      Map,
+      WeakMap,
+      Symbol,
+      Error,
+      RegExp,
+      require(id: string) {
+        if (id === "react") {
+          return {
+            useState: (v: any) => [typeof v === "function" ? v() : v, () => {}],
+            useRef: (v: any) => ({ current: v }),
+            useEffect: () => {},
+            useMemo: (fn: any) => fn(),
+            useCallback: (fn: any) => fn,
+            useSyncExternalStore: (_sub: any, snap: () => any) => snap(),
+            memo: (c: any) => c,
+            Fragment: Symbol.for("react.fragment"),
+          };
+        }
+        if (id === "react/jsx-runtime") return { jsx: () => null, jsxs: () => null, Fragment: Symbol.for("react.fragment") };
+        if (id === "react-native") return { ActivityIndicator: "ActivityIndicator", Platform: { OS: "web" }, Pressable: "Pressable", ScrollView: "ScrollView", Text: "Text", TextInput: "TextInput", View: "View" };
+        if (id === "@tanstack/react-query") return { useQueryClient: () => ({}), useQueries: () => [], useMutation: () => ({ mutateAsync: async () => ({}) }) };
+        if (id === "@getpaseo/plugin") return pluginRequire("@getpaseo/plugin");
+        if (id === "@getpaseo/plugin/client") return { useHosts: () => [], useRpc: () => async () => ({}), defineTranslations: ({ resources }: any) => ({ resources, message: (k: string) => k }), useTranslation: () => ({ locale: "zh-CN", t: (k: string) => k }) };
+        if (id === "@getpaseo/plugin/client/ui") return { Icon: "Icon", useToast: () => ({ show: () => {}, error: () => {} }) };
+        return pluginRequire(id);
+      },
+    });
+    const upgraded = compatModule.exports.sidebarScopeStore;
+    assert.equal(upgraded.getSnapshot(), "host-b");
+    assert.equal(upgraded.getEpoch(), 0);
+    upgraded.setScope("host-b");
+    assert.equal(upgraded.getEpoch(), 0);
+    upgraded.setScope("host-a");
+    upgraded.setScope("host-b");
+    assert.equal(upgraded.getSnapshot(), "host-b");
+    assert.equal(upgraded.getEpoch(), 2);
+  }
+
+  // 2. React 19-style microtask-scheduled useSyncExternalStore harness: only re-renders when at least one snapshot changes.
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, gcTime: 0 },
+      mutations: { retry: false },
+    },
+  });
+  const observerCleanups: Array<() => void> = [];
+  const hookStores = new Map<string, any[]>();
+  const externalStoreEntries = new Map<string, { value: unknown; getSnapshot: () => unknown; subscribe: (cb: () => void) => () => void; unsub?: () => void }>();
+  let pendingEffects: Array<() => void> = [];
+  let activePath = "";
+  let hookIndex = 0;
+  let commitCount = 0;
+  let lastTree: RenderedNode | null = null;
+  let scheduled = false;
+  let renderRoot: (() => RenderedNode) | null = null;
+
+  const scheduleCommit = () => {
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      if (renderRoot) lastTree = renderRoot();
+    });
+  };
+
+  const reactMock = {
+    useState(initial: any) {
+      const store = hookStores.get(activePath) ?? [];
+      hookStores.set(activePath, store);
+      const idx = hookIndex++;
+      if (!(idx in store)) store[idx] = typeof initial === "function" ? initial() : initial;
+      const setState = (next: any) => {
+        const value = typeof next === "function" ? next(store[idx]) : next;
+        if (!Object.is(store[idx], value)) {
+          store[idx] = value;
+          scheduleCommit();
+        }
+      };
+      return [store[idx], setState];
+    },
+    useRef(initial: any) {
+      const store = hookStores.get(activePath) ?? [];
+      hookStores.set(activePath, store);
+      const idx = hookIndex++;
+      if (!(idx in store)) store[idx] = { current: initial };
+      return store[idx];
+    },
+    useEffect(fn: () => any, deps?: any[]) {
+      const store = hookStores.get(activePath) ?? [];
+      hookStores.set(activePath, store);
+      const idx = hookIndex++;
+      const prev = store[idx] as { deps?: any[]; cleanup?: () => void } | undefined;
+      if (!prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((d, i) => !Object.is(d, prev.deps![i]))) {
+        pendingEffects.push(() => {
+          prev?.cleanup?.();
+          const cleanup = fn();
+          store[idx] = { deps, cleanup: typeof cleanup === "function" ? cleanup : undefined };
+        });
+      }
+    },
+    useMemo(fn: () => any) { return fn(); },
+    useCallback(fn: any) { return fn; },
+    useSyncExternalStore(subscribe: (cb: () => void) => () => void, getSnapshot: () => unknown) {
+      const key = `${activePath}#sync#${hookIndex++}`;
+      const value = getSnapshot();
+      const existing = externalStoreEntries.get(key);
+      if (!existing) {
+        const entry: { value: unknown; getSnapshot: () => unknown; subscribe: (cb: () => void) => () => void; unsub?: () => void } = {
+          value,
+          getSnapshot,
+          subscribe,
+        };
+        externalStoreEntries.set(key, entry);
+        pendingEffects.push(() => {
+          entry.unsub = subscribe(() => {
+            // Microtask check mirrors React 19 bailout when a same-turn roundtrip restores identical snapshots.
+            queueMicrotask(() => {
+              if (!Object.is(entry.getSnapshot(), entry.value)) scheduleCommit();
+            });
+          });
+        });
+      } else {
+        existing.value = value;
+        existing.getSnapshot = getSnapshot;
+      }
+      return value;
+    },
+    memo(comp: any) { return comp; },
+    Fragment: Symbol.for("react.fragment"),
+  };
+
+  const jsx = (type: any, props: any, key?: any) => ({ $$el: true, type, props: props ?? {}, key });
+  const jsxRuntimeMock = { jsx, jsxs: jsx, Fragment: reactMock.Fragment };
+  const hostComponent = (name: string) => {
+    const comp = (props: any) => jsx(name, props);
+    Object.defineProperty(comp, "name", { value: name });
+    return comp;
+  };
+
+  const configuredHosts = [
+    { serverId: "host-a", label: "Alpha", status: "online" as const },
+    { serverId: "host-b", label: "Beta", status: "online" as const },
+  ];
+  const sampleUsage = { inputTokens: 200, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0, totalTokens: 200, cost: 2 };
+  const sampleReport = {
+    today: "2026-12-16",
+    timezone: "UTC",
+    generatedAt: Date.parse("2026-12-16T12:00:00Z"),
+    usageRefreshedAt: Date.parse("2026-12-16T12:00:00Z"),
+    agents: ["codex"],
+    daily: [{ period: "2026-12-16", usage: sampleUsage, agents: [{ agent: "codex", usage: sampleUsage, models: [{ model: "m", usage: sampleUsage }] }] }],
+    weekly: [],
+    monthly: [],
+    total: { period: "total", usage: sampleUsage, agents: [{ agent: "codex", usage: sampleUsage, models: [{ model: "m", usage: sampleUsage }] }] },
+    recentSessions: [],
+    refreshError: null,
+    refreshing: false,
+  };
+
+  let rpcHandler: (hostId: string, method: string, input?: any) => Promise<any> = async () => sampleReport;
+  const rpcCalls: Array<{ hostId: string; method: string; refresh?: boolean }> = [];
+  const toasts: string[] = [];
+  const interpolate = (template: string, options?: Record<string, unknown>) =>
+    options ? template.replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(options[k] ?? "")) : template;
+
+  const localGlobal = Object.create(globalThis);
+  const module = { exports: {} as any };
+
+  runInNewContext(result.outputFiles[0]!.text, {
+    globalThis: localGlobal,
+    module,
+    exports: module.exports,
+    setTimeout,
+    clearTimeout,
+    queueMicrotask,
+    console,
+    Intl,
+    Date,
+    Math,
+    JSON,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Promise,
+    Set,
+    Map,
+    WeakMap,
+    Symbol,
+    Error,
+    RegExp,
+    require(id: string) {
+      if (id === "react") return reactMock;
+      if (id === "react/jsx-runtime") return jsxRuntimeMock;
+      if (id === "react-native") {
+        return {
+          ActivityIndicator: hostComponent("ActivityIndicator"),
+          Platform: { OS: "web" },
+          Pressable: hostComponent("Pressable"),
+          ScrollView: hostComponent("NativeScrollView"),
+          Text: hostComponent("Text"),
+          TextInput: hostComponent("TextInput"),
+          View: hostComponent("View"),
+        };
+      }
+      if (id === "@tanstack/react-query") {
+        return {
+          useQueryClient: () => queryClient,
+          useIsMutating: (filters?: any) => queryClient.isMutating(filters),
+          useQueries({ queries }: { queries: any[] }) {
+            const normalized = queries.map((q) => ({ ...q, refetchInterval: false }));
+            const store = hookStores.get(activePath) ?? [];
+            hookStores.set(activePath, store);
+            const idx = hookIndex++;
+            let obs = store[idx] as InstanceType<typeof QueriesObserver> | undefined;
+            if (!obs) {
+              obs = new QueriesObserver(queryClient, normalized);
+              store[idx] = obs;
+              observerCleanups.push(obs.subscribe(() => scheduleCommit()));
+            } else {
+              obs.setQueries(normalized);
+            }
+            return obs.getCurrentResult();
+          },
+          useMutation(options: any) {
+            const store = hookStores.get(activePath) ?? [];
+            hookStores.set(activePath, store);
+            const idx = hookIndex++;
+            let obs = store[idx] as InstanceType<typeof MutationObserver> | undefined;
+            if (!obs) {
+              obs = new MutationObserver(queryClient, options);
+              store[idx] = obs;
+              observerCleanups.push(obs.subscribe(() => scheduleCommit()));
+            } else {
+              obs.setOptions(options);
+            }
+            const current = obs.getCurrentResult();
+            return {
+              ...current,
+              mutate: (vars: any, mutateOpts?: any) => { void obs!.mutate(vars, mutateOpts).catch(() => {}); },
+              mutateAsync: (vars: any, mutateOpts?: any) => obs!.mutate(vars, mutateOpts),
+            };
+          },
+        };
+      }
+      if (id === "@getpaseo/plugin") return pluginRequire("@getpaseo/plugin");
+      if (id === "@getpaseo/plugin/client") {
+        return {
+          useHosts: () => configuredHosts,
+          useRpc: (contract: { name: string }) => (input?: any) => {
+            rpcCalls.push({ hostId: "host-a", method: contract.name, refresh: input?.refresh });
+            return rpcHandler("host-a", contract.name, input);
+          },
+          defineTranslations: ({ resources }: any) => ({
+            resources,
+            message: (k: string) => resources["zh-CN"]?.[k] ?? resources.en?.[k] ?? k,
+          }),
+          useTranslation: (bundle: any) => ({
+            locale: "zh-CN",
+            t: (k: string, opts?: Record<string, unknown>) => interpolate(bundle.resources["zh-CN"][k] ?? k, opts),
+          }),
+        };
+      }
+      if (id === "@getpaseo/plugin/client/ui") {
+        return {
+          Icon: hostComponent("Icon"),
+          useToast: () => ({
+            show: (message: string) => toasts.push(message),
+            error: (message: string) => toasts.push(message),
+          }),
+        };
+      }
+      return pluginRequire(id);
+    },
+  });
+
+  const peerStore = localGlobal[Symbol.for("ms903.ccusage-stats.host-peers.v1")];
+  const stopAlpha = peerStore.register({
+    rpc: (contract: { name: string }, input?: any) => {
+      rpcCalls.push({ hostId: "host-a", method: contract.name, refresh: input?.refresh });
+      return rpcHandler("host-a", contract.name, input);
+    },
+    paseo: { hosts: { list: async () => ({ self: { serverId: "host-a", label: "Alpha" } }) } },
+  });
+  const stopBeta = peerStore.register({
+    rpc: (contract: { name: string }, input?: any) => {
+      rpcCalls.push({ hostId: "host-b", method: contract.name, refresh: input?.refresh });
+      return rpcHandler("host-b", contract.name, input);
+    },
+    paseo: { hosts: { list: async () => ({ self: { serverId: "host-b", label: "Beta" } }) } },
+  });
+
+  const { UsagePopover, sidebarScopeStore } = module.exports;
+  const alphaHost = { id: "host-a", label: "Alpha" };
+
+  function expand(el: any, path: string): RenderedNode[] {
+    if (el === null || el === undefined || typeof el === "boolean") return [];
+    if (typeof el === "string" || typeof el === "number") return [{ type: "#text", props: {}, children: [], text: String(el) }];
+    if (Array.isArray(el)) return el.flatMap((item, i) => expand(item, `${path}[${i}]`));
+    if (!el.$$el) return [];
+    if (el.type === reactMock.Fragment) return expand(el.props.children, `${path}.F`);
+    if (typeof el.type === "function") {
+      const key = el.key != null ? String(el.key) : "";
+      const fnPath = `${path}/${el.type.name || "fn"}#${key}`;
+      const prevPath = activePath;
+      const prevIdx = hookIndex;
+      activePath = fnPath;
+      hookIndex = 0;
+      const rendered = el.type(el.props);
+      activePath = prevPath;
+      hookIndex = prevIdx;
+      return expand(rendered, fnPath);
+    }
+    const childrenProp = typeof el.props.children === "function" ? el.props.children({}) : el.props.children;
+    return [{ type: el.type, props: el.props, children: expand(childrenProp, `${path}.${String(el.type)}`) }];
+  }
+
+  const mountPopover = (mountKey: string) => {
+    hookStores.clear();
+    for (const entry of externalStoreEntries.values()) entry.unsub?.();
+    externalStoreEntries.clear();
+    for (const unsub of observerCleanups.splice(0)) unsub();
+    queryClient.clear();
+    toasts.length = 0;
+    rpcCalls.length = 0;
+    commitCount = 0;
+    renderRoot = () => {
+      pendingEffects = [];
+      const tree = expand(jsx(UsagePopover, {
+        theme: DARK_THEME,
+        host: alphaHost,
+        layout: { compact: false, platform: "web" },
+        close: () => {},
+        openScreen: () => {},
+      }), mountKey)[0]!;
+      commitCount += 1;
+      const effects = pendingEffects;
+      pendingEffects = [];
+      for (const fn of effects) fn();
+      return tree;
+    };
+    lastTree = renderRoot();
+  };
+
+  const settle = () => new Promise(resolve => setTimeout(resolve, 25));
+  await settle();
+
+  try {
+    // A. Settled error on host-b: idempotent setScope("host-b") preserves it, same-turn setScope("host-a"); setScope("host-b") clears it automatically.
+    rpcHandler = async (hostId, method, input) => {
+      if (hostId === "host-b" && method === "usage.report" && input?.refresh) {
+        throw new Error("Daemon client closed");
+      }
+      return sampleReport;
+    };
+    sidebarScopeStore.setScope("host-b");
+    mountPopover("same-turn-settled");
+    await settle();
+    findAll(lastTree, n => n.props.testID === "ccusage-refresh-button")[0]!.props.onPress();
+    await settle();
+    assert.match(textContent(lastTree), /刷新用量失败：主机连接已断开，请稍后重试/);
+
+    const commitsBeforeIdempotent = commitCount;
+    const epochBeforeIdempotent = sidebarScopeStore.getEpoch();
+    sidebarScopeStore.setScope("host-b");
+    await settle();
+    assert.equal(sidebarScopeStore.getEpoch(), epochBeforeIdempotent);
+    assert.equal(commitCount, commitsBeforeIdempotent);
+    assert.match(textContent(lastTree), /刷新用量失败：主机连接已断开，请稍后重试/);
+
+    const commitsBeforeRoundtrip = commitCount;
+    sidebarScopeStore.setScope("host-a");
+    sidebarScopeStore.setScope("host-b");
+    await settle();
+    assert.equal(sidebarScopeStore.getSnapshot(), "host-b");
+    assert.equal(sidebarScopeStore.getEpoch(), epochBeforeIdempotent + 2);
+    assert.ok(commitCount > commitsBeforeRoundtrip, "same-turn roundtrip must schedule a re-render via epoch subscription");
+    assert.doesNotMatch(textContent(lastTree), /主机连接已断开/);
+
+    // B. In-flight refresh on host-b (no data -> toast path): same-turn roundtrip resets busy state and discards late error, toast, and stale refetch.
+    let releaseStale!: () => void;
+    const staleGate = new Promise<void>(resolve => { releaseStale = resolve; });
+    rpcHandler = async (hostId, method, input) => {
+      if (hostId === "host-b" && method === "usage.report") {
+        if (input?.refresh) {
+          await staleGate;
+          throw new Error("Daemon client closed");
+        }
+        throw new Error("Timeout waiting for message (30000ms)");
+      }
+      return sampleReport;
+    };
+    sidebarScopeStore.setScope("host-b");
+    mountPopover("same-turn-inflight");
+    await settle();
+    assert.match(textContent(lastTree), /主机连接响应超时/);
+    findAll(lastTree, n => n.props.testID === "ccusage-refresh-button")[0]!.props.onPress();
+    await settle();
+    assert.equal(findAll(lastTree, n => n.props.testID === "ccusage-refresh-button")[0]!.props.accessibilityState.busy, true);
+    const nonRefreshCallsBeforeRoundtrip = rpcCalls.filter(c => c.hostId === "host-b" && !c.refresh).length;
+
+    const inflightCommitsBefore = commitCount;
+    sidebarScopeStore.setScope("host-a");
+    sidebarScopeStore.setScope("host-b");
+    await settle();
+    assert.ok(commitCount > inflightCommitsBefore);
+    assert.equal(findAll(lastTree, n => n.props.testID === "ccusage-refresh-button")[0]!.props.accessibilityState.busy, false);
+
+    releaseStale();
+    await settle();
+    assert.equal(findAll(lastTree, n => n.props.testID === "ccusage-refresh-button")[0]!.props.accessibilityState.busy, false);
+    assert.doesNotMatch(textContent(lastTree), /主机连接已断开/);
+    assert.match(textContent(lastTree), /主机连接响应超时/);
+    assert.deepEqual(toasts, []);
+    assert.equal(
+      rpcCalls.filter(c => c.hostId === "host-b" && !c.refresh).length,
+      nonRefreshCallsBeforeRoundtrip,
+      "stale rejected refresh must not trigger refetch",
+    );
+
+    // C. Control with idempotent setScope("host-b") during in-flight refresh keeps busy state and surfaces error + toast on rejection.
+    let releaseControl!: () => void;
+    const controlGate = new Promise<void>(resolve => { releaseControl = resolve; });
+    rpcHandler = async (hostId, method, input) => {
+      if (hostId === "host-b" && method === "usage.report") {
+        if (input?.refresh) {
+          await controlGate;
+          throw new Error("Daemon client closed");
+        }
+        throw new Error("Timeout waiting for message (30000ms)");
+      }
+      return sampleReport;
+    };
+    sidebarScopeStore.setScope("host-b");
+    mountPopover("idempotent-inflight-control");
+    await settle();
+    findAll(lastTree, n => n.props.testID === "ccusage-refresh-button")[0]!.props.onPress();
+    await settle();
+    assert.equal(findAll(lastTree, n => n.props.testID === "ccusage-refresh-button")[0]!.props.accessibilityState.busy, true);
+
+    sidebarScopeStore.setScope("host-b");
+    await settle();
+    assert.equal(findAll(lastTree, n => n.props.testID === "ccusage-refresh-button")[0]!.props.accessibilityState.busy, true);
+
+    releaseControl();
+    await settle();
+    assert.equal(findAll(lastTree, n => n.props.testID === "ccusage-refresh-button")[0]!.props.accessibilityState.busy, false);
+    assert.match(textContent(lastTree), /主机连接已断开/);
+    assert.deepEqual(toasts, ["刷新用量失败"]);
+  } finally {
+    renderRoot = null;
+    for (const entry of externalStoreEntries.values()) entry.unsub?.();
+    for (const unsub of observerCleanups) unsub();
+    queryClient.clear();
+    sidebarScopeStore.setScope("all");
+    stopAlpha();
+    stopBeta();
+  }
+});

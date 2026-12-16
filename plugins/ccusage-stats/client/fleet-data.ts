@@ -41,13 +41,19 @@ export function useSidebarFleetScope(currentHost: CurrentHost) {
     sidebarScopeStore.getSnapshot,
     sidebarScopeStore.getSnapshot,
   );
+  const syncedEpoch = useSyncExternalStore(
+    sidebarScopeStore.subscribe,
+    sidebarScopeStore.getEpoch,
+    sidebarScopeStore.getEpoch,
+  );
   const resolved = resolveFleetScope(raw, fleet.hosts);
   if (typeof React.useEffect === "function") {
     React.useEffect(() => {
       if (resolved !== raw) sidebarScopeStore.setScope(resolved);
     }, [raw, resolved]);
   }
-  return [resolved, sidebarScopeStore.setScope] as const;
+  const scopeEpoch = resolved !== raw ? sidebarScopeStore.getEpoch() : syncedEpoch;
+  return [resolved, sidebarScopeStore.setScope, scopeEpoch] as const;
 }
 
 function bindRpc<I extends ZodType, O extends ZodType>(host: FleetHost | undefined, contract: PluginRpcContract<I, O>,

@@ -194,7 +194,7 @@ export function UsageSidebarItem({ theme, host, openPopover }: PluginSidebarItem
 export function UsagePopover({ theme, host, layout, openScreen, close }: PluginPopoverProps) {
   const { t, locale } = useUsageMessages();
   const toast = useToast();
-  const [scope, setScope] = useSidebarFleetScope(host);
+  const [scope, setScope, scopeEpoch] = useSidebarFleetScope(host);
   const [requestedKind, setKind] = useState<UsageView>("daily");
   const [pickedKey, setPickedKey] = useState<string | null>(null);
   const { data, error, isPending, preview, progress, byHost, fleet, failedHostIds, healthyReadyCount, refetch } = useFleetUsageReport(
@@ -205,15 +205,17 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
   const actions = useFleetActions(host, scope);
   const mountedRef = useRef(true);
   const scopeRef = useRef<FleetScope>(scope);
+  const scopeEpochRef = useRef<number>(scopeEpoch);
   const fleetHostsRef = useRef(fleet.hosts);
   fleetHostsRef.current = fleet.hosts;
   const actionSeqRef = useRef(0);
   const refreshSeqRef = useRef(0);
-  const [actionErrorState, setActionErrorState] = useState<{ scope: FleetScope; seq: number; message: string } | null>(null);
-  const [refreshActionState, setRefreshActionState] = useState<{ scope: FleetScope; seq: number } | null>(null);
+  const [actionErrorState, setActionErrorState] = useState<{ scope: FleetScope; epoch: number; seq: number; message: string } | null>(null);
+  const [refreshActionState, setRefreshActionState] = useState<{ scope: FleetScope; epoch: number; seq: number } | null>(null);
 
-  if (scopeRef.current !== scope) {
+  if (scopeRef.current !== scope || scopeEpochRef.current !== scopeEpoch) {
     scopeRef.current = scope;
+    scopeEpochRef.current = scopeEpoch;
     actionSeqRef.current += 1;
     refreshSeqRef.current += 1;
   }
@@ -226,16 +228,26 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
   }, []);
 
   useEffect(() => {
-    setActionErrorState(prev => (prev && (prev.scope !== scope || prev.seq !== actionSeqRef.current) ? null : prev));
-    setRefreshActionState(prev => (prev && (prev.scope !== scope || prev.seq !== refreshSeqRef.current) ? null : prev));
-  }, [scope]);
+    setActionErrorState(prev =>
+      prev && (prev.scope !== scope || prev.epoch !== scopeEpoch || prev.seq !== actionSeqRef.current) ? null : prev,
+    );
+    setRefreshActionState(prev =>
+      prev && (prev.scope !== scope || prev.epoch !== scopeEpoch || prev.seq !== refreshSeqRef.current) ? null : prev,
+    );
+  }, [scope, scopeEpoch]);
 
   const actionErrors =
-    actionErrorState && actionErrorState.scope === scope && actionErrorState.seq === actionSeqRef.current
+    actionErrorState &&
+    actionErrorState.scope === scope &&
+    actionErrorState.epoch === scopeEpoch &&
+    actionErrorState.seq === actionSeqRef.current
       ? actionErrorState.message
       : null;
   const refreshingAction =
-    refreshActionState !== null && refreshActionState.scope === scope && refreshActionState.seq === refreshSeqRef.current;
+    refreshActionState !== null &&
+    refreshActionState.scope === scope &&
+    refreshActionState.epoch === scopeEpoch &&
+    refreshActionState.seq === refreshSeqRef.current;
 
   const effectiveKind: UsageView = data
     ? (requestedKind === "total" || data[requestedKind].length > 0 ? requestedKind : "daily")
@@ -269,43 +281,48 @@ export function UsagePopover({ theme, host, layout, openScreen, close }: PluginP
 
   const selectScope = (next: FleetScope) => {
     const resolvedNext = resolveFleetScope(next, fleetHostsRef.current);
-    if (resolvedNext !== scopeRef.current) {
+    setScope(resolvedNext);
+    const nextEpoch = sidebarScopeStore.getEpoch();
+    if (resolvedNext !== scopeRef.current || nextEpoch !== scopeEpochRef.current) {
       scopeRef.current = resolvedNext;
+      scopeEpochRef.current = nextEpoch;
       actionSeqRef.current += 1;
       refreshSeqRef.current += 1;
       setActionErrorState(null);
       setRefreshActionState(null);
     }
-    setScope(resolvedNext);
   };
 
   const triggerRefresh = () => {
     const targetScope = scope;
+    const targetEpoch = scopeEpoch;
     const actionSeq = ++actionSeqRef.current;
     const refreshSeq = ++refreshSeqRef.current;
     const isCurrent = () =>
       mountedRef.current &&
       scopeRef.current === targetScope &&
+      scopeEpochRef.current === targetEpoch &&
       actionSeqRef.current === actionSeq &&
+      sidebarScopeStore.getEpoch() === targetEpoch &&
       resolveFleetScope(sidebarScopeStore.getSnapshot(), fleetHostsRef.current) === targetScope;
     setActionErrorState(null);
-    setRefreshActionState({ scope: targetScope, seq: refreshSeq });
+    setRefreshActionState({ scope: targetScope, epoch: targetEpoch, seq: refreshSeq });
     void actions.refreshFleetUsage(targetScope)
       .then(({ errors }) => {
         if (!isCurrent()) return;
         if (errors.length) {
-          setActionErrorState({ scope: targetScope, seq: actionSeq, message: errors.join("\n") });
+          setActionErrorState({ scope: targetScope, epoch: targetEpoch, seq: actionSeq, message: errors.join("\n") });
           if (!data) toast.error(t("refreshErrorToast"));
         }
       })
       .catch((err) => {
         if (!isCurrent()) return;
-        setActionErrorState({ scope: targetScope, seq: actionSeq, message: extractFleetError(err) });
+        setActionErrorState({ scope: targetScope, epoch: targetEpoch, seq: actionSeq, message: extractFleetError(err) });
         toast.error(t("refreshErrorToast"));
       })
       .finally(() => {
         if (!mountedRef.current) return;
-        setRefreshActionState(prev => (prev?.seq === refreshSeq ? null : prev));
+        setRefreshActionState(prev => (prev?.seq === refreshSeq && prev.epoch === targetEpoch ? null : prev));
         if (isCurrent()) void refetch();
       });
   };

@@ -541,14 +541,23 @@ test("mergeUsageReports filters byHost selected usage by the active agent filter
   assert.equal(filtered.byHost[1]!.selected?.cost, 0);
 });
 
-test("sidebarScopeStore shares scope across subscribers and resolveFleetScope falls back when host is removed", () => {
+test("sidebarScopeStore shares scope across subscribers, tracks monotonic epoch, and resolveFleetScope falls back when host is removed", () => {
   const store = createSidebarScopeStore();
-  const seen: string[] = [];
-  const unsub = store.subscribe(() => seen.push(store.getSnapshot()));
+  const seen: Array<[string, number]> = [];
+  const unsub = store.subscribe(() => seen.push([store.getSnapshot(), store.getEpoch()]));
   assert.equal(store.getSnapshot(), "all");
+  assert.equal(store.getEpoch(), 0);
   store.setScope("b");
   store.setScope("b");
-  assert.deepEqual(seen, ["b"]);
+  assert.equal(store.getSnapshot(), "b");
+  assert.equal(store.getEpoch(), 1);
+  assert.deepEqual(seen, [["b", 1]]);
+  // Synchronous roundtrip increments epoch even when start/end scope strings match.
+  store.setScope("a");
+  store.setScope("b");
+  assert.equal(store.getSnapshot(), "b");
+  assert.equal(store.getEpoch(), 3);
+  assert.deepEqual(seen, [["b", 1], ["a", 2], ["b", 3]]);
   assert.equal(resolveFleetScope(store.getSnapshot(), [{ serverId: "a" }, { serverId: "b" }]), "b");
   assert.equal(resolveFleetScope(store.getSnapshot(), [{ serverId: "a" }]), "all");
   unsub();
