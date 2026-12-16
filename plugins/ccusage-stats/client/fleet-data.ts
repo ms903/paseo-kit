@@ -7,7 +7,7 @@ import type { ZodType } from "zod";
 import { requestsRpc, type RequestFilters } from "../shared/requests";
 import { sessionListRpc, updatePricesRpc, usageReportRpc } from "../shared/usage";
 import { invalidateUsagePricingQueries, readUsage, reportRefreshInterval, USAGE_REPORT_KEY } from "./data";
-import { extractFleetError } from "./fleet-error";
+import { extractFleetError, fleetHostErrors } from "./fleet-error";
 import { mergeRequestPages, mergeSessionLists, mergeUsageReports, type FleetPeriod, type SessionListInput } from "./fleet-merge";
 import { readRequestWindow, readSessionWindow } from "./fleet-pages";
 import {
@@ -75,12 +75,12 @@ function fleetKey(key: string, host: FleetHost) {
   return [key, host.serverId, "fleet", host.peer?.owner ?? 0] as const;
 }
 
-function queryStatus<T>(queries: UseQueryResult<T>[]) {
-  const failures = queries.filter(q => q.isError);
+function queryStatus<T>(queries: UseQueryResult<T>[], mergedError: string | null) {
+  const allFailed = queries.length > 0 && queries.every(q => q.isError);
   return {
     isPending: queries.some(q => q.isPending),
     isFetching: queries.some(q => q.isFetching),
-    error: failures.length && failures.length === queries.length ? failures[0].error : null,
+    error: allFailed ? (queries.length > 1 && mergedError ? mergedError : queries[0].error) : null,
     refetch: () => Promise.all(queries.map(q => q.refetch())),
   };
 }
@@ -108,7 +108,7 @@ export function useFleetUsageReport(currentHost: CurrentHost, scope: FleetScope 
     )
     .map(host => host.serverId);
   const healthyReadyCount = Math.max(0, fleet.readyCount - failedHostIds.length);
-  const status = queryStatus(queries);
+  const status = queryStatus(queries, merged.refreshError);
   return {
     ...status,
     ...merged,
@@ -140,7 +140,7 @@ export function useFleetSessionList(currentHost: CurrentHost, scope: FleetScope,
     .map(host => host.serverId);
   const healthyReadyCount = Math.max(0, fleet.readyCount - failedHostIds.length);
   return {
-    ...queryStatus(queries),
+    ...queryStatus(queries, data.partialError),
     fleet,
     failedHostIds,
     healthyReadyCount,
@@ -175,7 +175,7 @@ export function useFleetRequests(currentHost: CurrentHost, scope: FleetScope, fi
     .filter((_, i) => !queries[i]?.data && (queries[i]?.isError || Boolean(queries[i]?.error) || (queries[i]?.errorUpdateCount ?? 0) > 0))
     .map(host => host.serverId);
   const healthyReadyCount = Math.max(0, fleet.readyCount - failedHostIds.length);
-  const status = queryStatus(queries);
+  const status = queryStatus(queries, data.partialError);
   return {
     ...status,
     fleet,
@@ -209,7 +209,7 @@ export function useFleetActions(currentHost: CurrentHost, scope: FleetScope = "a
           return { ...source(host), error: extractFleetError(error) };
         }
       }));
-      return { results, errors: results.filter(r => r.error).map(r => r.hostLabel + ": " + r.error) };
+      return { results, errors: fleetHostErrors(results) };
     },
   });
   return {

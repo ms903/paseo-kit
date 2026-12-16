@@ -1531,7 +1531,7 @@ test("cross-host boundary regressions: cross-timezone footer & HostBreakdown, fa
   }
 });
 
-test("real TanStack QueryClient + DaemonConnectionError integration: zh-CN transport/timeout localization and 1/2 host coverage across UsageScreen (overview & requests) and UsagePopover", async () => {
+test("real TanStack QueryClient + DaemonConnectionError integration: bilingual transport/timeout localization and 1/2 host coverage across UsageScreen (overview & requests) and UsagePopover", async () => {
   const { QueryClient, QueryObserver, QueriesObserver, MutationObserver } = pluginRequire("@tanstack/react-query");
   const { DaemonConnectionError, DaemonRpcError } = pluginRequire("@getpaseo/client/internal/daemon-client-core");
 
@@ -1540,6 +1540,7 @@ test("real TanStack QueryClient + DaemonConnectionError integration: zh-CN trans
       contents: [
         'export { UsageSidebarItem, UsagePopover } from "./sidebar";',
         'export { UsageScreen } from "./screen";',
+        'export { SessionList } from "./session-list";',
         'export { RequestRecords } from "./requests";',
       ].join("\n"),
       resolveDir: join(pluginRoot, "client"),
@@ -1706,6 +1707,8 @@ test("real TanStack QueryClient + DaemonConnectionError integration: zh-CN trans
     complete: true,
   };
 
+  const toasts: string[] = [];
+  let locale = "zh-CN";
   let betaErrorFactory: () => Error = () =>
     new DaemonConnectionError("Transport not connected", "DAEMON_CONNECTION_LOST");
 
@@ -1824,9 +1827,9 @@ test("real TanStack QueryClient + DaemonConnectionError integration: zh-CN trans
             message: (k: string) => resources["zh-CN"]?.[k] ?? resources.en?.[k] ?? k,
           }),
           useTranslation: (bundle: any) => {
-            const dict = bundle.resources["zh-CN"] ?? bundle.resources.en;
+            const dict = bundle.resources[locale] ?? bundle.resources.en;
             return {
-              locale: "zh-CN",
+              locale,
               t: (k: string, opts?: Record<string, unknown>) => interpolate(dict[k] ?? k, opts),
             };
           },
@@ -1843,7 +1846,7 @@ test("real TanStack QueryClient + DaemonConnectionError integration: zh-CN trans
           ProviderIcon: hostComponent("ProviderIcon"),
           ScrollView: hostComponent("HostScrollView"),
           Select: hostComponent("Select"),
-          useToast: () => ({ show: () => {}, error: () => {} }),
+          useToast: () => ({ show: () => {}, error: (message: string) => toasts.push(message) }),
         };
       }
       return pluginRequire(id);
@@ -1895,7 +1898,7 @@ test("real TanStack QueryClient + DaemonConnectionError integration: zh-CN trans
     return [{ type: el.type, props: el.props, children: expand(childrenProp, `${path}.${String(el.type)}`) }];
   }
 
-  const forbiddenEnglish = /Transport not connected|Connection lost|WebSocket|Timed out|Timeout waiting|No response to|Request failed|requestType=|code=|errorName=|DAEMON_/i;
+  const forbiddenEnglish = /Unexpected server response|Daemon client closed|Daemon(?:Rpc|Connection)Error|Transport not connected|Connection lost|WebSocket|Timed out|Timeout waiting|No response to|Request failed|requestType=|code=|errorName=|DAEMON_/i;
 
   try {
     const { UsageSidebarItem, UsagePopover, UsageScreen } = module.exports;
@@ -1930,6 +1933,22 @@ test("real TanStack QueryClient + DaemonConnectionError integration: zh-CN trans
 
     const overviewNotice = findAll(overviewTree, n => n.props.testID === "usage-refresh-error-notice")[0]!;
     assert.equal(textContent(overviewNotice), "刷新用量失败：Beta：主机连接已断开，请稍后重试");
+
+    // Both scopes use real queries. A total failure has one retry notice, a partial failure one warning.
+    const renderSessions = (scope: string) => expand(jsx("View", { children: jsx(module.exports.SessionList, {
+      theme: DARK_THEME, host: alphaHost, scope, report: alphaReport, agent: null, swatchOrder: [],
+      clock: new Intl.DateTimeFormat("zh-CN"), narrow: false, lifetime: false,
+    }) }), "rq-sessions-" + scope)[0]!;
+    renderSessions("all");
+    renderSessions("host-b");
+    await settle();
+    const partialSessions = renderSessions("all");
+    assert.equal(findAll(partialSessions, n => n.props.testID === "session-partial-error").length, 1);
+    assert.doesNotMatch(textContent(partialSessions), /无法加载会话列表/);
+    const failedSessions = renderSessions("host-b");
+    assert.equal(findAll(failedSessions, n => n.props.testID === "session-partial-error").length, 0);
+    assert.match(textContent(failedSessions), /无法加载会话列表。 主机连接已断开，请稍后重试/);
+    assert.equal(findAll(failedSessions, n => n.props.accessibilityRole === "button" && textContent(n) === "重试").length, 1);
 
     // 2. UsageScreen opened directly on Requests tab (`params: { view: "requests" }`): subtitle + HostScopeBar badge must also show 1/2 and localized error!
     const renderRequestsScreen = () =>
@@ -2011,6 +2030,35 @@ test("real TanStack QueryClient + DaemonConnectionError integration: zh-CN trans
     overviewTree = renderOverviewScreen();
     assert.match(textContent(overviewTree), /刷新用量失败：Beta：该主机上的 Token 用量插件尚未就绪/);
     assert.doesNotMatch(textContent(overviewTree), forbiddenEnglish);
+    // A selected host has no usable data. Both actions must emit a localized toast
+    // and retain the full label in the error detail, even when the query has no label.
+    configuredHosts[1].label = "Dev: Box";
+    betaErrorFactory = () => new Error("Daemon client closed");
+    for (const [language, detail, prefix, refreshToast, priceToast] of [
+      ["zh-CN", "主机连接已断开，请稍后重试", "Dev: Box：", "刷新用量失败", "更新价格表失败"],
+      ["en-US", "Host disconnected, please retry", "Dev: Box: ", "Could not refresh usage", "Could not update prices"],
+    ]) {
+      locale = language;
+      const renderSelected = () => expand(jsx(UsageScreen, {
+        theme: DARK_THEME, host: alphaHost, layout: { compact: false, platform: "web" }, params: { host: "host-b" },
+      }), "rq-selected-" + locale)[0]!;
+      renderSelected();
+      await settle();
+      const initial = textContent(renderSelected());
+      assert.ok(initial.includes(detail) && !initial.includes(prefix + detail), initial);
+      assert.doesNotMatch(initial, forbiddenEnglish);
+      for (const [button, expected] of [
+        ["ccusage-refresh-button", refreshToast], ["ccusage-update-prices-button", priceToast],
+      ]) {
+        toasts.length = 0;
+        findAll(renderSelected(), n => n.props.testID === button)[0]!.props.onPress();
+        await settle();
+        assert.deepEqual(toasts, [expected]);
+        const body = textContent(renderSelected());
+        assert.ok(body.includes(prefix + detail), body);
+        assert.doesNotMatch(body, forbiddenEnglish);
+      }
+    }
   } finally {
     for (const unsub of observerCleanups) unsub();
     queryClient.clear();

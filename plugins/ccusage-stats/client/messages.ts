@@ -1,5 +1,5 @@
 import { defineTranslations, useTranslation } from "@getpaseo/plugin/client";
-import { classifyFleetError, extractFleetError, parseFleetErrorSegment } from "./fleet-error";
+import { classifyFleetError, extractFleetError, fleetErrorEntries, parseFleetErrorSegment } from "./fleet-error";
 
 const en = {
   tokenUsage: "Token usage",
@@ -190,6 +190,12 @@ const en = {
   openSession: "Open session",
   hostScanning: "Scanning…",
   filterByHostA11y: "Filter by host {{host}}",
+  peerErrorAuthentication: "Host authentication failed. Check the connection settings.",
+  peerErrorSecureConnection: "Could not establish a secure connection. Check the host settings.",
+  peerErrorProtocol: "Invalid host response. Check version compatibility.",
+  peerErrorCancelled: "Request cancelled",
+  peerErrorRequestFailed: "The host could not complete the request. Please retry.",
+  peerErrorCapacity: "Host transfer limit reached. Try a smaller request.",
   peerErrorHostUnavailable: "Host is unavailable",
   peerErrorHostReconnected: "Host connection reset, please retry",
   peerErrorConnectionLost: "Host disconnected, please retry",
@@ -391,6 +397,12 @@ const zh: Record<keyof typeof en, string> = {
   openSession: "打开会话",
   hostScanning: "扫描中…",
   filterByHostA11y: "筛选主机 {{host}}",
+  peerErrorAuthentication: "主机身份验证失败，请检查连接设置",
+  peerErrorSecureConnection: "无法建立安全连接，请检查主机设置",
+  peerErrorProtocol: "主机返回的数据无效，请检查版本兼容性",
+  peerErrorCancelled: "请求已取消",
+  peerErrorRequestFailed: "主机未能完成请求，请稍后重试",
+  peerErrorCapacity: "已达到主机传输上限，请减小请求大小后重试",
   peerErrorHostUnavailable: "主机暂不可用",
   peerErrorHostReconnected: "主机连接已重置，请重试",
   peerErrorConnectionLost: "主机连接已断开，请稍后重试",
@@ -435,44 +447,14 @@ export const defaultUsagePillLabel = usageMessages?.message("usagePill") ?? en.u
 export const defaultUsagePillTitle = usageMessages?.message("sessionTokenUsage") ?? en.sessionTokenUsage;
 
 export function formatFleetError(error: unknown, locale = "en-US"): string {
-  if (error == null) return "";
-  const raw = extractFleetError(error);
   const isZh = locale.toLowerCase().startsWith("zh");
   const dict = isZh ? zh : en;
-  const sep = isZh ? "：" : ": ";
-  const lines = raw
-    .split(/\r?\n/)
-    .map(line => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      let idx = line.indexOf(": ");
-      let firstPrefix: string | null = null;
-      let firstRest: string | null = null;
-      while (idx > 0) {
-        const prefix = line.slice(0, idx).trim();
-        const restSegment = line.slice(idx + 2);
-        if (!/^request\s+failed$/i.test(prefix)) {
-          const { cleaned: cleanedRest } = parseFleetErrorSegment(restSegment);
-          if (firstPrefix === null) {
-            firstPrefix = prefix;
-            firstRest = cleanedRest;
-          }
-          const key = classifyFleetError(restSegment);
-          if (key) return `${prefix}${sep}${dict[key]}`;
-        }
-        idx = line.indexOf(": ", idx + 2);
-      }
-
-      const direct = classifyFleetError(line);
-      if (direct) return dict[direct];
-
-      if (firstPrefix !== null && firstRest) {
-        return `${firstPrefix}${sep}${firstRest}`;
-      }
-      const { cleaned } = parseFleetErrorSegment(line);
-      return cleaned || line;
-    });
-  return lines.join(isZh ? "；" : "\n");
+  return fleetErrorEntries(error).map(({ hostLabel, detail }) => {
+    const parsed = parseFleetErrorSegment(detail);
+    const key = classifyFleetError(parsed);
+    const message = key ? dict[key] : parsed.cleaned;
+    return hostLabel ? hostLabel + (isZh ? "：" : ": ") + message : message;
+  }).join(isZh ? "；" : "\n");
 }
 
 export { extractFleetError };

@@ -133,7 +133,7 @@ export function SessionList({
   const peakTokens = Math.max(1, ...rows.map((session) => rowUsageOf(session).totalTokens));
   const canJump = canNavigateToAgent(navigation);
   const showHostBadges = multiHost || rows.some(row => row.hostId && row.hostId !== host.id);
-  const partialNotice = query.partialError && query.partialError !== report.sessionRefreshError ? query.partialError : null;
+  const partialNotice = !query.error && query.partialError !== report.sessionRefreshError ? query.partialError : null;
   const pageTo = (next: number) => {
     setPage({ filter, offset: next });
     setExpanded(null);

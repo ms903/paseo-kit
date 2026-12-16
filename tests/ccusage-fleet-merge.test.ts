@@ -73,8 +73,8 @@ test("aligns ISO buckets, merges agent/model prices, orders sources and tags rec
   assert.deepEqual(r.sessionAgents, ["claude", "codex"]);
   assert.deepEqual(r.recentSessions.map(s => s.hostId), ["b", "a"]);
   assert.deepEqual(r.activity, [{ day: today, sources: [{ agent: "codex", tokens: 40 }] }]);
-  assert.equal(r.refreshError, "Beta: scan failed");
-  assert.equal(r.sessionRefreshError, "Beta: session scan");
+  assert.equal(formatFleetError(r.refreshError), "Beta: scan failed");
+  assert.equal(formatFleetError(r.sessionRefreshError), "Beta: session scan");
   assert.deepEqual(result.byHost.map(h => h.selected?.totalTokens), [undefined, 7]);
   assert.deepEqual(result.byHost.map(h => h.today?.totalTokens), [10, 30]);
   assert.equal(left.daily[1].usage.totalTokens, 10);
@@ -102,7 +102,7 @@ test("pending prices, incomplete history, calendar cutoff and mixed previews sta
   assert.equal(r.daily[0].usage.totalTokens, 30);
   assert.equal(combined.preview?.totalTokens, 72);
   assert.equal(combined.todayTokens, 72);
-  assert.equal(r.refreshError, "Fifth: timeout");
+  assert.equal(formatFleetError(r.refreshError), "Fifth: Host request timed out, please retry");
   assert.ok(r.historyPending && r.sessionsPending && r.refreshing);
   assert.equal(mergeUsageReports([{ ...a, report: { status: "loading" } }]).report, undefined);
   assert.equal(mergeUsageReports([]).todayTokens, 0);
@@ -186,7 +186,7 @@ test("session ranking uses tree tokens only when folded, preserves host identity
   assert.equal(mergeSessionLists(parts, { sort: "tokens", hierarchy: "all" }).sessions[0].hostId, "b");
   assert.deepEqual(mergeSessionLists(parts).sessions.map(s => s.id), ["new", "same", "same"]);
   const failed = mergeSessionLists([parts[0], { ...b, error: new Error("lost") }]);
-  assert.equal(failed.partialError, "Beta: lost");
+  assert.equal(formatFleetError(failed.partialError), "Beta: lost");
   assert.equal(failed.sessions.length, 1);
   assert.equal(failed.complete, false);
 });
@@ -252,7 +252,7 @@ test("request order follows server time, cache ascending with nulls last, and st
   assert.deepEqual(ids("cache"), ["bx", "ax"]);
   assert.deepEqual(ids("cache", 2), ["bk", "az"]);
   const partial = mergeRequestPages([parts[0], { ...b, error: "gone" }]);
-  assert.equal(partial.partialError, "Beta: gone");
+  assert.equal(formatFleetError(partial.partialError), "Beta: gone");
   assert.equal(partial.total, 2);
   assert.equal(partial.summary.totals.cost, null);
 });
@@ -347,6 +347,7 @@ test("fleet hooks isolate owner caches, route only ready RPCs and invalidate the
   type Query = { queryKey: unknown[]; queryFn(): Promise<unknown> };
   let pending: Query[] = [];
   const cache = new Map<string, unknown>();
+  const failures = new Map<unknown, Error>();
   function load(legacy = false) {
     const module = { exports: {} };
     runInNewContext(bundle.outputFiles[0].text, {
@@ -360,7 +361,10 @@ test("fleet hooks isolate owner caches, route only ready RPCs and invalidate the
           useMutation: ({ mutationFn }: { mutationFn: unknown }) => ({ mutateAsync: mutationFn }),
           useQueries: ({ queries }: { queries: Query[] }) => {
             pending = queries;
-            return queries.map(q => ({ data: cache.get(JSON.stringify(q.queryKey)) }));
+            return queries.map(q => {
+              const error = failures.get(q.queryKey[1]);
+              return { data: error ? undefined : cache.get(JSON.stringify(q.queryKey)), isError: !!error, error };
+            });
           },
           useQueryClient: () => ({
             getQueryData: (key: unknown) => cache.get(JSON.stringify(key)),
@@ -375,9 +379,11 @@ test("fleet hooks isolate owner caches, route only ready RPCs and invalidate the
   }
   const api = load();
   const { usageReportRpc } = await import("../plugins/ccusage-stats/shared/usage");
+  let remoteFailure: Error | undefined;
   const remote = client("b");
   Object.assign(remote, { rpc: async (contract: { name: string }) => {
     calls.push("remote " + contract.name);
+    if (remoteFailure) throw remoteFailure;
     return report(usage(7));
   } });
   const stop = api.registerHostPeer(remote);
@@ -397,6 +403,37 @@ test("fleet hooks isolate owner caches, route only ready RPCs and invalidate the
   await actions.refreshFleetUsage();
   assert.deepEqual(calls.slice(-2).sort(), ["local usage.report", "remote usage.report"]);
   assert.ok(invalidated.includes("usage-session-list/a"));
+  const { DaemonConnectionError } = pluginRequire("@getpaseo/client/internal/daemon-client-core");
+  configured[0].label = "Dev: Box";
+  const scopedActions = api.useFleetActions(current);
+  const closed = new Error("Daemon client closed");
+  const gateway = new DaemonConnectionError("Unexpected server response: 502", "DAEMON_CONNECTION_LOST");
+  failures.set("a", gateway);
+  failures.set("b", closed);
+  for (const query of [
+    (scope: string) => api.useFleetUsageReport(current, scope),
+    (scope: string) => api.useFleetSessionList(current, scope, {}),
+    (scope: string) => api.useFleetRequests(current, scope, filters),
+  ]) {
+    assert.equal(query("a").error, gateway);
+    assert.equal(query("b").error, closed);
+    assert.equal(formatFleetError(query("all").error, "zh-CN"),
+      "Dev: Box：主机连接已断开，请稍后重试；Alpha：主机连接已断开，请稍后重试");
+  }
+  failures.clear();
+  for (const error of [closed, gateway]) {
+    remoteFailure = error;
+    for (const act of [scopedActions.refreshFleetUsage, scopedActions.updateFleetPrices]) {
+      for (const scope of ["b", "all"]) {
+        const { errors, results } = await act(scope);
+        assert.equal(results.length, scope === "b" ? 1 : 2);
+        assert.equal(errors.length, 1);
+        assert.equal(formatFleetError(errors.join("\n"), "zh-CN"), "Dev: Box：主机连接已断开，请稍后重试");
+        assert.equal(formatFleetError(errors.join("\n"), "en-US"), "Dev: Box: Host disconnected, please retry");
+      }
+    }
+  }
+  remoteFailure = undefined;
   configured[0].status = "offline";
   assert.equal(api.useFleetUsageReport(current).todayTokens, 3);
   await assert.rejects(api.usePeerRpc(current, "b", usageReportRpc)({}), /unavailable/);
@@ -529,27 +566,29 @@ test("formatFleetError localizes peer transport errors and real @getpaseo/client
     "Beta：该主机上的 Token 用量插件尚未就绪",
   );
 
+  const atHost = (hostLabel: string, error: unknown) =>
+    mergeRequestPages([{ ...b, hostLabel, error }]).partialError;
   const samples: unknown[] = [
     lostErr,
     lostCustomReason,
     timeoutErr,
     pluginNotRunningErr,
-    "Beta: Host reconnected",
-    "Alpha: Host unavailable\nBeta: Host reconnected",
+    atHost("Beta", "Host reconnected"),
+    [atHost("Alpha", "Host unavailable"), atHost("Beta", "Host reconnected")].join("\n"),
     "No ready hosts",
-    "Beta: Transport not connected",
-    "Beta: Transport not connected (status: connecting)",
-    "Beta: Connection lost before message could be sent",
-    "Beta: WebSocket not open (readyState=3)",
-    "Beta: WebSocket closed while draining",
-    "Beta: Timed out waiting for connection to send message",
-    "Beta: Timeout waiting for message (30000ms)",
-    "Beta: No response to plugin.rpc.invoke.request after 30000ms",
-    "Beta: Plugin ccusage-stats not found requestType=plugin.rpc.invoke.request code=plugin_not_found",
-    "Beta: Request failed: Host unavailable requestType=plugin.rpc.invoke.request code=handler_error",
-    "Gamma: Usage report revision mismatch",
-    "Delta: Session read cancelled",
-    "Epsilon: Request read cancelled",
+    atHost("Beta", "Transport not connected"),
+    atHost("Beta", "Transport not connected (status: connecting)"),
+    atHost("Beta", "Connection lost before message could be sent"),
+    atHost("Beta", "WebSocket not open (readyState=3)"),
+    atHost("Beta", "WebSocket closed while draining"),
+    atHost("Beta", "Timed out waiting for connection to send message"),
+    atHost("Beta", "Timeout waiting for message (30000ms)"),
+    atHost("Beta", "No response to plugin.rpc.invoke.request after 30000ms"),
+    atHost("Beta", "Plugin ccusage-stats not found requestType=plugin.rpc.invoke.request code=plugin_not_found"),
+    atHost("Beta", "Request failed: Host unavailable requestType=plugin.rpc.invoke.request code=handler_error"),
+    atHost("Gamma", "Usage report revision mismatch"),
+    atHost("Delta", "Session read cancelled"),
+    atHost("Epsilon", "Request read cancelled"),
   ];
   for (const sample of samples) {
     const zh = formatFleetError(sample, "zh-CN");
@@ -560,13 +599,110 @@ test("formatFleetError localizes peer transport errors and real @getpaseo/client
       `Chinese error leaked raw English phrase: ${zh}`,
     );
   }
-  assert.equal(formatFleetError("Beta: Transport not connected (status: connecting)", "zh-CN"), "Beta：主机连接已断开，请稍后重试");
-  assert.equal(formatFleetError("Beta: No response to plugin.rpc.invoke.request after 30000ms", "zh-CN"), "Beta：主机连接响应超时，请重试");
-  assert.equal(formatFleetError("Beta: Host reconnected", "zh-CN"), "Beta：主机连接已重置，请重试");
-  assert.equal(formatFleetError("Beta: Host unavailable", "zh-CN"), "Beta：主机暂不可用");
+  assert.equal(formatFleetError(atHost("Beta", "Transport not connected (status: connecting)"), "zh-CN"), "Beta：主机连接已断开，请稍后重试");
+  assert.equal(formatFleetError(atHost("Beta", "No response to plugin.rpc.invoke.request after 30000ms"), "zh-CN"), "Beta：主机连接响应超时，请重试");
+  assert.equal(formatFleetError(atHost("Beta", "Host reconnected"), "zh-CN"), "Beta：主机连接已重置，请重试");
+  assert.equal(formatFleetError(atHost("Beta", "Host unavailable"), "zh-CN"), "Beta：主机暂不可用");
   assert.equal(formatFleetError(new Error("No ready hosts"), "zh-CN"), "当前没有就绪主机");
-  assert.equal(formatFleetError("Beta: Transport not connected", "en-US"), "Beta: Host disconnected, please retry");
-  assert.equal(formatFleetError("Beta: Timed out waiting for connection to send message", "en-US"), "Beta: Host request timed out, please retry");
-  assert.equal(formatFleetError("Beta: Host reconnected", "en-US"), "Beta: Host connection reset, please retry");
+  assert.equal(formatFleetError(atHost("Beta", "Transport not connected"), "en-US"), "Beta: Host disconnected, please retry");
+  assert.equal(formatFleetError(atHost("Beta", "Timed out waiting for connection to send message"), "en-US"), "Beta: Host request timed out, please retry");
+  assert.equal(formatFleetError(atHost("Beta", "Host reconnected"), "en-US"), "Beta: Host connection reset, please retry");
   assert.equal(formatFleetError("NAS Host: SSH tunnel timeout", "en-US"), "NAS Host: SSH tunnel timeout");
+});
+
+test("only explicit fleet attribution adds a label, even with colons in the host and the failure", () => {
+  const pluginRequire = createRequire(new URL("../plugins/ccusage-stats/package.json", import.meta.url));
+  const { DaemonConnectionError } = pluginRequire("@getpaseo/client/internal/daemon-client-core");
+  const gateway = new DaemonConnectionError("Unexpected server response: 502", "DAEMON_CONNECTION_LOST");
+  const closed = new Error("Daemon client closed");
+  const failures = [
+    { ...a, hostLabel: "10.0.0.2:6767", error: gateway },
+    { ...b, hostLabel: "Dev: Box", error: closed },
+  ];
+  for (const [locale, message, separator, between] of [
+    ["zh-CN", "主机连接已断开，请稍后重试", "：", "；"],
+    ["en-US", "Host disconnected, please retry", ": ", "\n"],
+  ]) {
+    for (const raw of [gateway, gateway.message, closed, closed.message, String(gateway)]) {
+      assert.equal(formatFleetError(raw, locale), message);
+    }
+    for (const merged of [
+      mergeUsageReports(failures).refreshError,
+      mergeSessionLists(failures).partialError,
+      mergeRequestPages(failures).partialError,
+    ]) {
+      assert.equal(formatFleetError(merged, locale), failures.map(f => f.hostLabel + separator + message).join(between));
+    }
+  }
+  assert.equal(formatFleetError("scan: file: missing", "zh-CN"), "scan: file: missing");
+  const multiline = mergeSessionLists([{ ...a, hostLabel: 'Dev: "Box"', error: "scan: file\nmissing" }]);
+  assert.equal(formatFleetError(multiline.partialError, "zh-CN"), 'Dev: "Box"：scan: file missing');
+});
+
+test("fleet errors localize SDK lifecycle, transport, timeout and RPC wrappers in both languages", () => {
+  const groups: [string, string, unknown[]][] = [
+    ["主机连接已断开，请稍后重试", "Host disconnected, please retry", [
+      "Daemon client is closed", "Daemon client is disposed", "Client closed", "Paseo API is disposed",
+      "Session closed", "Daemon session is closed", "ACP session is closed", "ACP provider connection closed",
+      "ACP transport is closed", "Transport closed (code 1006)", "Transport error", "Transport send failed",
+      "Transport disconnected before connect", "Transport unavailable before hello", "Transport not connected (status: connecting)",
+      "Failed to send hello message", "Connection changed during file upload", "Connection lost before message could be sent",
+      "Connection reset by peer", "Connection interrupted", "Socket hang up", "read ECONNRESET", "connect ECONNREFUSED",
+      "WebSocket not open (readyState=3)", "WebSocket closed while draining", "WebSocket is not available in this runtime",
+      "WebSocket was closed before the connection was established", "Unexpected server response: 403",
+      "Connection refused (connection_refused)", "Transport closed", "ECONNREFUSED localhost",
+      "Subscription released", "Subscription request failed", "Subscription release failed",
+      "Plugin catalog requires a connected host", "Heartbeat superseded by foreground check",
+      "ACP transport closed unexpectedly", "ACP process exited during session open",
+      "Host transport is unavailable", "Host transport failed", "Host handshake failed", "Host route failed",
+      "Encrypted channel not ready", "Failed to connect", "Stale connection attempt", "Reconnecting",
+      "Request failed: Daemon client closed requestType=plugin.rpc.invoke.request code=handler_error",
+      "DaemonRpcError: Request failed: Transport not connected code=handler_error",
+      { message: "reset", code: "ECONNRESET" }, { message: "lost", code: "session_closed" },
+    ]],
+    ["主机连接响应超时，请重试", "Host request timed out, please retry", [
+      "Timeout waiting for message (30000ms)", "Timed out waiting for connection to send message",
+      "No response to plugin.rpc.invoke.request after 30000ms", "Ping timed out (5000ms)",
+      "Connection timed out", "Liveness check timed out (1000ms)", "Latency measurement timed out (1000ms)",
+      "ACP provider beta did not initialize", "ACP session s1 did not close", "Opening handshake has timed out", "WebSocket handshake timeout", "connect ETIMEDOUT", "RPC timeout",
+      { message: "expired", name: "PingTimeoutError" }, { message: "expired", code: "DAEMON_REQUEST_TIMEOUT" },
+    ]],
+    ["该主机上的 Token 用量插件尚未就绪", "Token Usage plugin is not ready on this host", [
+      "Plugin ccusage-stats is not running", "Plugin ccusage-stats is not ready", "Unknown plugin ccusage-stats",
+      "Unknown RPC method: usage.report", "No handler for usage.report", "RPC method usage.report not found",
+      "Method usage.report is not running", "Update the host to use plugin subscriptions and binary plugin RPC",
+      { message: "missing", code: "plugin_not_ready" }, { message: "missing", code: "method_not_found" },
+    ]],
+    ["主机暂不可用", "Host is unavailable", ["Host beta is offline", "The managing daemon is offline", "code=host_offline"]],
+    ["主机身份验证失败，请检查连接设置", "Host authentication failed. Check the connection settings.", [
+      "Incorrect password", "Password required", "code=authentication_failed",
+    ]],
+    ["无法建立安全连接，请检查主机设置", "Could not establish a secure connection. Check the host settings.", [
+      "Endpoint security handshake failed: protected mode unavailable", "E2EE handshake failed", "Relay credentials require E2EE",
+    ]],
+    ["主机返回的数据无效，请检查版本兼容性", "Invalid host response. Check version compatibility.", [
+      "Response validation failed for plugin.rpc.invoke.response", "Invalid frame transport", "Invalid host routing frame",
+      "Invalid Upgrade header", "Invalid Sec-WebSocket-Accept header", "Invalid Sec-WebSocket-Extensions header",
+      "Server sent an invalid subprotocol", "Server sent no subprotocol", "Maximum redirects exceeded",
+      "Server indicated an extension that was not requested", "Update the destination daemon",
+      "Incompatible protocol version", { message: "bad", code: "invalid_response" },
+    ]],
+    ["已达到主机传输上限，请减小请求大小后重试", "Host transfer limit reached. Try a smaller request.", [
+      "Message is too large to send (42 MiB)", "Host socket buffer limit reached", "Connected host buffer limit reached",
+    ]],
+    ["请求已取消", "Request cancelled", ["The operation was aborted", { name: "AbortError", message: "aborted" }]],
+    ["主机未能完成请求，请稍后重试", "The host could not complete the request. Please retry.", [
+      "Request failed", "Request failed: code=handler_error requestType=plugin.rpc.invoke.request",
+      "DaemonRpcError: DAEMON_UNKNOWN code=handler_error", "errorName=DaemonRpcError",
+    ]],
+  ];
+  for (const [zh, en, samples] of groups) {
+    for (const error of samples) {
+      const merged = mergeRequestPages([{ ...b, error }]);
+      for (const [locale, expected, sep] of [["zh-CN", zh, "："], ["en-US", en, ": "]]) {
+        assert.equal(formatFleetError(error, locale), expected, JSON.stringify(error));
+        assert.equal(formatFleetError(merged.partialError, locale), "Beta" + sep + expected, JSON.stringify(error));
+      }
+    }
+  }
 });
