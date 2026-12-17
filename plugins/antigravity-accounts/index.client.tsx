@@ -36,7 +36,10 @@ export default function contribute(client: PluginClientContext) {
   }
 
   function isManagedAgent(agent: AgentEntry): boolean {
-    return isManagedAgyAgent(agent, { aliases, aliasesLoaded });
+    return isManagedAgyAgent(
+      { provider: agent.provider, archivedAt: agent.archivedAt },
+      { aliases, aliasesLoaded },
+    );
   }
 
   function add(agent: AgentEntry) {

@@ -18,7 +18,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
 import { z } from "zod";
-import { ACCOUNT, accountId, INITIAL_ROUTE, isAgy } from "../shared/accounts";
+import { isAgy } from "../shared/accounts";
 import {
   listSubagents,
   readSubagent,
@@ -122,11 +122,8 @@ export function isManagedAgyAgent(
   options: { aliases?: readonly string[]; aliasesLoaded?: boolean } = {},
 ): boolean {
   if (!agent || agent.archivedAt) return false;
-  const aliases = options.aliases ?? [];
-  if (isAgy(agent.provider, aliases)) return true;
-  if (options.aliasesLoaded) return false;
-  if (isKnownNonAgyProvider(agent.provider)) return false;
-  return accountId.safeParse(agent.metadata?.[ACCOUNT]).success || !!agent.metadata?.[INITIAL_ROUTE];
+  const aliases = options.aliasesLoaded === false ? [] : (options.aliases ?? []);
+  return isAgy(agent.provider, aliases);
 }
 
 export function useManagedAgyAgent(hostId: string, agentId: string): {
@@ -137,8 +134,6 @@ export function useManagedAgyAgent(hostId: string, agentId: string): {
     provider: entry.provider,
     status: entry.status,
     archivedAt: (entry as { archivedAt?: string | null }).archivedAt ?? null,
-    account: entry.metadata?.[ACCOUNT],
-    initialRoute: entry.metadata?.[INITIAL_ROUTE],
   }));
 
   const directAgy = Boolean(agent && !agent.archivedAt && isAgy(agent.provider));
@@ -147,23 +142,8 @@ export function useManagedAgyAgent(hostId: string, agentId: string): {
   const accountsQuery = useAccounts(hostId, needAliases);
   const aliases = accountsQuery.data?.providers ?? [];
   const aliasesLoaded = accountsQuery.data !== undefined;
-  const aliasesPending = needAliases && !aliasesLoaded && !accountsQuery.isError && !accountsQuery.error;
 
-  const managed = aliasesPending
-    ? false
-    : isManagedAgyAgent(
-        agent
-          ? {
-              provider: agent.provider,
-              archivedAt: agent.archivedAt,
-              metadata: {
-                [ACCOUNT]: agent.account,
-                [INITIAL_ROUTE]: agent.initialRoute,
-              },
-            }
-          : null,
-        { aliases, aliasesLoaded },
-      );
+  const managed = isManagedAgyAgent(agent, { aliases, aliasesLoaded });
 
   return { managed, status: agent?.status };
 }
@@ -233,6 +213,41 @@ export function subagentDetailRefetchInterval({
   return 3_000;
 }
 
+interface SubagentsSignalState {
+  signalGen: number;
+  completedGen: number;
+  scheduledGen: number;
+  sawRunning: boolean;
+}
+
+const subagentsSignalStates = new Map<string, SubagentsSignalState>();
+
+function subagentsSessionKey(hostId: string, agentId: string): string {
+  return `${hostId}:${agentId}`;
+}
+
+function getSubagentsSignalState(sessionKey: string): SubagentsSignalState {
+  let state = subagentsSignalStates.get(sessionKey);
+  if (state) {
+    subagentsSignalStates.delete(sessionKey);
+    subagentsSignalStates.set(sessionKey, state);
+    return state;
+  }
+  state = { signalGen: 0, completedGen: 0, scheduledGen: 0, sawRunning: false };
+  subagentsSignalStates.set(sessionKey, state);
+  if (subagentsSignalStates.size > 200) {
+    const oldest = subagentsSignalStates.keys().next().value;
+    if (oldest !== undefined) subagentsSignalStates.delete(oldest);
+  }
+  return state;
+}
+
+export function notifySubagentsSignal(hostId: string, agentId: string): number {
+  const state = getSubagentsSignalState(subagentsSessionKey(hostId, agentId));
+  state.signalGen += 1;
+  return state.signalGen;
+}
+
 export function useSubagentsList(
   hostId: string,
   agentId: string,
@@ -241,9 +256,23 @@ export function useSubagentsList(
 ) {
   const agentStatus = useAgent(agentId, (agent) => agent.status);
   const fetchList = useRpc(listSubagents);
+  const sessionKey = subagentsSessionKey(hostId, agentId);
   const query = useQuery({
     queryKey: subagentsQueryKey(hostId, agentId),
-    queryFn: () => fetchList({ agentId }),
+    queryFn: async (context) => {
+      const state = getSubagentsSignalState(sessionKey);
+      const startedGen = state.signalGen;
+      if (startedGen > state.scheduledGen) {
+        state.scheduledGen = startedGen;
+      }
+      try {
+        return await fetchList({ agentId });
+      } finally {
+        if (!context?.signal?.aborted && startedGen > state.completedGen) {
+          state.completedGen = startedGen;
+        }
+      }
+    },
     enabled,
     staleTime: 1_500,
     refetchInterval: (q) => {
@@ -262,25 +291,46 @@ export function useSubagentsList(
     },
   });
 
-  const sessionKey = `${hostId}:${agentId}`;
   const prevRef = useRef<{ key: string; status: string | null | undefined }>({
     key: sessionKey,
     status: agentStatus,
   });
-  const { refetch } = query;
+  const { refetch, isFetching, dataUpdatedAt, errorUpdatedAt } = query;
+  const isFetchingRef = useRef(isFetching);
+  isFetchingRef.current = isFetching;
+
   useEffect(() => {
     const prev = prevRef.current;
     prevRef.current = { key: sessionKey, status: agentStatus };
+    if (!enabled) return;
+    const state = getSubagentsSignalState(sessionKey);
+    if (agentStatus === "running") {
+      state.sawRunning = true;
+      return;
+    }
     if (
-      enabled &&
       prev.key === sessionKey &&
       prev.status === "running" &&
-      agentStatus !== "running" &&
-      typeof refetch === "function"
+      state.sawRunning
     ) {
-      void refetch();
+      state.sawRunning = false;
+      const nextGen = notifySubagentsSignal(hostId, agentId);
+      if (!isFetchingRef.current && typeof refetch === "function" && state.scheduledGen < nextGen) {
+        state.scheduledGen = nextGen;
+        void refetch({ cancelRefetch: false });
+      }
     }
-  }, [enabled, sessionKey, agentStatus, refetch]);
+  }, [enabled, hostId, agentId, sessionKey, agentStatus, refetch]);
+
+  useEffect(() => {
+    if (!enabled || isFetching || typeof refetch !== "function") return;
+    const state = subagentsSignalStates.get(sessionKey);
+    if (!state) return;
+    if (state.completedGen < state.signalGen && state.scheduledGen < state.signalGen) {
+      state.scheduledGen = state.signalGen;
+      void refetch({ cancelRefetch: false });
+    }
+  }, [enabled, sessionKey, isFetching, dataUpdatedAt, errorUpdatedAt, refetch]);
 
   return query;
 }

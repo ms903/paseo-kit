@@ -878,7 +878,9 @@ test(
     const prevGeminiDir = process.env.GEMINI_DIR;
     process.env.PASEO_HOME = path.join(root, "paseo-home");
     process.env.GEMINI_DIR = gemini;
-    try {
+    const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  try {
       const { default: contributeServer } = await import("../plugins/antigravity-accounts/index.server");
       const registered = new Set<string>();
       const hookNames = new Set<string>();
@@ -2347,6 +2349,8 @@ test("index.client excludes non-AGY providers with stale metadata, registers onl
   };
 
   const stop = contributeClient(clientMock);
+  const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
   try {
     // Declarative composer pill items register agy-tasks and agy-subagents
     assert.deepEqual([...declarativePills.keys()].sort(), ["agy-subagents", "agy-tasks"]);
@@ -2378,12 +2382,14 @@ test("index.client excludes non-AGY providers with stale metadata, registers onl
     const mountedAgents = () => new Set([...activePills.values()].map((p) => p.agentId));
     // Imperative addComposerPill is used ONLY for agy-account (never agy-tasks or agy-subagents)
     assert.deepEqual(pillIdsEverAdded, new Set(["agy-account"]));
-    // During degraded startup (before accounts.list retry resolves), known non-AGY providers are already excluded
+    // During degraded startup (before accounts.list retry resolves), only built-in antigravity is mounted;
+    // known non-AGY providers and unknown custom providers with stale metadata are strictly excluded
     assert.equal(mountedAgents().has("a-agy"), true);
     assert.equal(mountedAgents().has("a-codex"), false);
     assert.equal(mountedAgents().has("a-grok"), false);
     assert.equal(mountedAgents().has("a-claude"), false);
-    assert.equal(mountedAgents().has("a-other-custom"), true);
+    assert.equal(mountedAgents().has("a-alias"), false);
+    assert.equal(mountedAgents().has("a-other-custom"), false);
 
     // Wait for snapshot's retry of accounts.list to resolve and reconcileAll() to run
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -2806,6 +2812,37 @@ test("on-demand TaskComposerPill and SubagentComposerPill enforce AGY gating, hi
     null,
   );
   assert.equal(queryCalls[0]?.enabled, false);
+
+  // F2: When accounts.list fails and exhausts retries, unknown third-party provider with stale metadata MUST remain
+  // disabled (0 tasks RPC, 0 subagents RPC), while built-in antigravity remains immediately enabled
+  accountsQueryResult = { data: undefined, error: new Error("accounts.list temporarily unavailable"), isError: true };
+  queryCalls = [];
+  resetRenderHooks();
+  assert.equal(
+    toolsExports.TaskComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId: "a-other", openScreen: noop, openPopover: noop }),
+    null,
+  );
+  assert.equal(queryCalls[0]?.enabled, false, "unknown non-AGY provider must issue zero tasks RPC on accounts.list failure");
+  queryCalls = [];
+  resetRenderHooks();
+  assert.equal(
+    subExports.SubagentComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId: "a-other", openScreen: noop, openPopover: noop, client: workspaceClient }),
+    null,
+  );
+  assert.equal(queryCalls[0]?.enabled, false, "unknown non-AGY provider must issue zero subagents RPC on accounts.list failure");
+
+  // Custom alias stays disabled until accounts.list recovers, while built-in antigravity works immediately
+  queryCalls = [];
+  resetRenderHooks();
+  assert.equal(
+    toolsExports.TaskComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId: "a-alias", openScreen: noop, openPopover: noop }),
+    null,
+  );
+  assert.equal(queryCalls[0]?.enabled, false);
+  queryCalls = [];
+  resetRenderHooks();
+  toolsExports.TaskComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId: "a-agy", openScreen: noop, openPopover: noop });
+  assert.equal(queryCalls[0]?.enabled, true, "built-in antigravity must remain available when accounts.list fails");
   accountsQueryResult = { data: { providers: ["agy-acp"] }, error: null, isError: false };
 
   // 2. Managed AGY session (both direct antigravity and custom alias agy-acp): hides on loading, error without data, unavailable/unsupported, and 0 items; stops idle polling
@@ -3056,6 +3093,8 @@ test("on-demand TaskComposerPill and SubagentComposerPill enforce AGY gating, hi
       return () => {};
     },
   });
+  const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
   try {
     assert.ok(boundToolCard);
     const renderToolCard = (props: Record<string, unknown>) => {
@@ -3171,6 +3210,553 @@ test("on-demand TaskComposerPill and SubagentComposerPill enforce AGY gating, hi
       assert.equal(invalidatedKeys.length, 1, `${toolName} must invalidate subagents query`);
       assert.deepEqual(invalidatedKeys[0], [...subExports.subagentsQueryKey(host.id, liveAgent)]);
     }
+  } finally {
+    stopTools();
+  }
+});
+
+test("F1 & F2 regressions: in-flight initial RPC catches up after running->idle and ToolCard events without losing updates, preserves optimistic update_steps against late empty responses, and blocks unknown providers on accounts.list failure", async () => {
+  const subagentsFile = path.join(process.cwd(), "plugins/antigravity-accounts/client/subagents.tsx");
+  const toolsFile = path.join(process.cwd(), "plugins/antigravity-accounts/client/tools.tsx");
+  const [subagentsSource, toolsSource] = await Promise.all([
+    readFile(subagentsFile, "utf8"),
+    readFile(toolsFile, "utf8"),
+  ]);
+  const [{ code: subagentsCode }, { code: toolsCode }] = await Promise.all([
+    transform(subagentsSource, { loader: "tsx", jsx: "automatic", format: "cjs", target: "es2022" }),
+    transform(toolsSource, { loader: "tsx", jsx: "automatic", format: "cjs", target: "es2022" }),
+  ]);
+
+  const sharedAccounts = await import("../plugins/antigravity-accounts/shared/accounts");
+  const sharedTools = await import("../plugins/antigravity-accounts/shared/tools");
+  const { createRequire } = await import("node:module");
+  const realZod = createRequire(path.join(process.cwd(), "plugins/antigravity-accounts/package.json"))("zod");
+
+  const noop = () => null;
+  const MockComposerPill = Object.assign(() => null, { displayName: "ComposerPill" });
+  const MockIcon = Object.assign(() => null, { displayName: "Icon" });
+
+  type AgentStub = {
+    id: string;
+    provider: string;
+    status: "initializing" | "idle" | "running" | "error" | "closed";
+    workspaceId: string;
+    archivedAt?: string | null;
+    metadata: Record<string, unknown>;
+  };
+
+  type QueryEntry = {
+    data?: unknown;
+    isPending: boolean;
+    isFetching: boolean;
+    dataUpdatedAt: number;
+    errorUpdatedAt: number;
+    error: Error | null;
+    queryFn?: (ctx?: { signal?: AbortSignal }) => Promise<unknown>;
+    inFlightPromise?: Promise<unknown>;
+  };
+
+  const agentsById: Record<string, AgentStub> = {};
+  const queryState = new Map<string, QueryEntry>();
+  const refetchCounts = new Map<string, number>();
+  const rpcCalls = new Map<string, number>();
+  let accountsResult: { data?: { providers?: string[] }; error?: Error | null; isError?: boolean } = {
+    data: { providers: ["team-agy"] },
+    error: null,
+    isError: false,
+  };
+  let rpcResponder: (contract: { name?: string }, input: { agentId: string }) => Promise<unknown> = async () => ({});
+
+  // Per-component-instance hook storage so multiple mounted hooks can render independently
+  const hookBuckets = new Map<string, Array<{ current: unknown }>>();
+  let activeBucket = "default";
+  let refCursor = 0;
+  function beginInstance(bucket: string) {
+    activeBucket = bucket;
+    refCursor = 0;
+  }
+
+  function ensureEntry(keyStr: string): QueryEntry {
+    let entry = queryState.get(keyStr);
+    if (!entry) {
+      entry = {
+        data: undefined,
+        isPending: true,
+        isFetching: false,
+        dataUpdatedAt: 0,
+        errorUpdatedAt: 0,
+        error: null,
+      };
+      queryState.set(keyStr, entry);
+    }
+    return entry;
+  }
+
+  function startFetch(keyStr: string): Promise<unknown> {
+    const entry = ensureEntry(keyStr);
+    if (entry.isFetching && entry.inFlightPromise) {
+      // Simulate TanStack Query v5 reusing the in-flight promise when data === undefined or cancelRefetch: false
+      return entry.inFlightPromise;
+    }
+    if (!entry.queryFn) return Promise.resolve(entry.data);
+    entry.isFetching = true;
+    const promise = entry.queryFn({ signal: new AbortController().signal }).then(
+      (result) => {
+        entry.data = result;
+        entry.isPending = false;
+        entry.isFetching = false;
+        entry.error = null;
+        entry.dataUpdatedAt += 1;
+        entry.inFlightPromise = undefined;
+        return result;
+      },
+      (err) => {
+        entry.isPending = false;
+        entry.isFetching = false;
+        entry.error = err instanceof Error ? err : new Error(String(err));
+        entry.errorUpdatedAt += 1;
+        entry.inFlightPromise = undefined;
+      },
+    );
+    entry.inFlightPromise = promise;
+    return promise;
+  }
+
+  const queryClientMock = {
+    getQueryData(key: readonly unknown[]) {
+      return queryState.get(JSON.stringify(key))?.data;
+    },
+    setQueryData(key: readonly unknown[], value: unknown) {
+      const entry = ensureEntry(JSON.stringify(key));
+      entry.data = value;
+      entry.isPending = false;
+      entry.error = null;
+      entry.dataUpdatedAt += 1;
+    },
+    async invalidateQueries(opts: { queryKey: readonly unknown[] }) {
+      const keyStr = JSON.stringify(opts.queryKey);
+      const entry = queryState.get(keyStr);
+      if (!entry) return;
+      // Simulate TanStack Query v5: if already fetching (especially initial pending fetch), reuse in-flight promise
+      if (entry.isFetching) return;
+      await startFetch(keyStr);
+    },
+  };
+
+  const reactMock = {
+    jsx: (type: unknown, props: unknown) => ({ type, props }),
+    jsxs: (type: unknown, props: unknown) => ({ type, props }),
+    Fragment: "Fragment",
+    useCallback: (fn: unknown) => fn,
+    useEffect: (fn: () => void) => {
+      fn();
+    },
+    useRef: (initial: unknown) => {
+      let store = hookBuckets.get(activeBucket);
+      if (!store) {
+        store = [];
+        hookBuckets.set(activeBucket, store);
+      }
+      const idx = refCursor++;
+      if (!store[idx]) store[idx] = { current: initial };
+      return store[idx];
+    },
+    useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, noop],
+  };
+
+  function sharedRequire(id: string): unknown {
+    if (id === "zod") return realZod;
+    if (id === "react" || id === "react/jsx-runtime") return reactMock;
+    if (id === "react-native") {
+      return {
+        Pressable: "Pressable",
+        ScrollView: "ScrollView",
+        Text: "Text",
+        View: "View",
+        useWindowDimensions: () => ({ width: 800, height: 600 }),
+      };
+    }
+    if (id === "@tanstack/react-query") {
+      return {
+        useQueryClient: () => queryClientMock,
+        useQuery: (opts: {
+          queryKey: readonly unknown[];
+          queryFn: (ctx?: { signal?: AbortSignal }) => Promise<unknown>;
+          enabled?: boolean;
+        }) => {
+          const enabled = opts.enabled ?? true;
+          const keyStr = JSON.stringify(opts.queryKey);
+          const entry = ensureEntry(keyStr);
+          entry.queryFn = opts.queryFn;
+          if (enabled && entry.data === undefined && !entry.isFetching && entry.dataUpdatedAt === 0 && entry.errorUpdatedAt === 0) {
+            void startFetch(keyStr);
+          }
+          return {
+            data: enabled ? entry.data : undefined,
+            isPending: enabled ? entry.isPending : false,
+            isFetching: enabled ? entry.isFetching : false,
+            dataUpdatedAt: entry.dataUpdatedAt,
+            errorUpdatedAt: entry.errorUpdatedAt,
+            error: enabled ? entry.error : null,
+            refetch: async () => {
+              refetchCounts.set(keyStr, (refetchCounts.get(keyStr) ?? 0) + 1);
+              return startFetch(keyStr);
+            },
+          };
+        },
+      };
+    }
+    if (id === "@getpaseo/plugin/client") {
+      return {
+        useAgent: (agentId: string, selector?: (agent: AgentStub) => unknown) => {
+          const entry = agentsById[agentId] ?? null;
+          if (!entry) return null;
+          return selector ? selector(entry) : entry;
+        },
+        useRpc: (contract: { name?: string }) => async (input: { agentId: string }) => {
+          const callKey = `${contract?.name ?? "rpc"}:${input.agentId}`;
+          rpcCalls.set(callKey, (rpcCalls.get(callKey) ?? 0) + 1);
+          return rpcResponder(contract, input);
+        },
+        useTabState: (_t: unknown, _s: unknown, def: unknown) => [def, noop],
+        useTranslation: () => ({ t: (k: string) => k }),
+      };
+    }
+    if (id === "@getpaseo/plugin/client/ui") {
+      return {
+        ComposerPill: MockComposerPill,
+        copyText: async () => {},
+        Icon: MockIcon,
+        Markdown: "Markdown",
+        Modal: Object.assign(() => null, { Content: () => null }),
+        Select: "Select",
+        useToast: () => ({ show: noop, error: noop }),
+      };
+    }
+    if (id === "../shared/accounts") return sharedAccounts;
+    if (id === "../shared/subagents") return { listSubagents: { name: "subagents.list" }, readSubagent: { name: "subagents.read" } };
+    if (id === "../shared/tools") return sharedTools;
+    if (id === "../shared/routing") return { routingNote: {}, routingNoteKind: "kit-agy-routing" };
+    if (id === "./messages") return { messages: {} };
+    if (id === "./quotas") return { useAccounts: () => accountsResult };
+    if (id === "./ui-kit") {
+      return {
+        Badge: noop, Button: noop, Card: noop, Divider: noop, Dot: noop, EmptyState: noop, IconButton: noop,
+        Meter: noop, Notice: noop, PanelHeader: noop, PopoverShell: noop, SectionTitle: noop, Skeleton: noop,
+        font: {}, kit: () => ({ c: {}, tone: () => ({}) }), mono: () => ({}), motion: () => ({}),
+        radius: { xs: 4, sm: 6, md: 8 }, space: { xs: 4, sm: 8, md: 12, lg: 16, xl: 20 }, tabular: {},
+      };
+    }
+    return undefined;
+  }
+
+  const subMod = { exports: {} as Record<string, unknown> };
+  runInNewContext(
+    subagentsCode,
+    {
+      module: subMod,
+      exports: subMod.exports,
+      Set,
+      Map,
+      Date,
+      Math,
+      AbortController,
+      require(id: string) {
+        const resolved = sharedRequire(id);
+        if (resolved !== undefined) return resolved;
+        throw new Error(`Unexpected subagents import: ${id}`);
+      },
+    },
+    { filename: subagentsFile, timeout: 2_000 },
+  );
+
+  const toolsMod = { exports: {} as Record<string, unknown> };
+  runInNewContext(
+    toolsCode,
+    {
+      module: toolsMod,
+      exports: toolsMod.exports,
+      Set,
+      Map,
+      Date,
+      Math,
+      AbortController,
+      require(id: string) {
+        if (id === "./subagents") return subMod.exports;
+        const resolved = sharedRequire(id);
+        if (resolved !== undefined) return resolved;
+        throw new Error(`Unexpected tools import: ${id}`);
+      },
+    },
+    { filename: toolsFile, timeout: 2_000 },
+  );
+
+  const subExports = subMod.exports as {
+    isManagedAgyAgent: (agent: Record<string, unknown> | null, opts?: { aliases?: readonly string[]; aliasesLoaded?: boolean }) => boolean;
+    subagentsQueryKey: (hostId: string, agentId: string) => readonly unknown[];
+    SubagentComposerPill: (props: Record<string, unknown>) => { type: unknown; props: Record<string, unknown> } | null;
+  };
+  const toolsExports = toolsMod.exports as {
+    tasksQueryKey: (hostId: string, agentId: string) => readonly unknown[];
+    TaskComposerPill: (props: Record<string, unknown>) => { type: unknown; props: Record<string, unknown> } | null;
+    contributeTools: (client: Record<string, unknown>) => () => void;
+  };
+
+  let boundToolCard: ((props: Record<string, unknown>) => unknown) | null = null;
+  const stopTools = toolsExports.contributeTools({
+    workspaceLayout: () => ({ open: noop }),
+    addTimelineTransformer: () => () => {},
+    addTimelineRenderer: (spec: { kind: string; Component: (props: Record<string, unknown>) => unknown }) => {
+      if (spec.kind === sharedTools.toolKind) boundToolCard = spec.Component;
+      return () => {};
+    },
+  });
+
+  const host = { id: "host-f1", label: "Host" };
+  const theme = { colors: { accent: "#3b82f6", foregroundMuted: "#666", statusSuccess: "#16a34a", statusDanger: "#dc2626" } };
+  const layout = { compact: false, platform: "web" as const };
+  const baseProps = (agentId: string) => ({ theme, host, layout, workspaceId: "ws-1", agentId, openScreen: noop, openPopover: noop });
+  const sampleSteps = [{ title: "Step 1", status: "done" as const }, { title: "Step 2", status: "in_progress" as const }];
+  const sampleSub = {
+    conversationId: uuidFor(301),
+    parentConversationId: uuidFor(300),
+    depth: 1,
+    kind: "invoke" as const,
+    typeName: "self",
+    role: "Worker 1",
+    model: "gemini-4-neon",
+    status: "completed" as const,
+    stepCount: 2,
+    toolCallCount: 1,
+    outputTokens: 50,
+    promptPreview: "Check",
+    latestActivity: "Done",
+  };
+
+  const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  try {
+    // 1. F1: Initial pending RPCs in-flight when running -> idle fires must catch up once after stale empty replies land
+    const idleAgent = "a-inflight-idle";
+    agentsById[idleAgent] = { id: idleAgent, provider: "antigravity", status: "running", workspaceId: "ws-1", metadata: {} };
+    const firstTask = Promise.withResolvers<{ steps: typeof sampleSteps }>();
+    const firstSub = Promise.withResolvers<{ status: string; rootConversationId: string; items: (typeof sampleSub)[] }>();
+    let serverTasks = { steps: [] as typeof sampleSteps };
+    let serverSubs = { status: "ready", rootConversationId: uuidFor(300), items: [] as (typeof sampleSub)[] };
+    let taskCallNo = 0;
+    let subCallNo = 0;
+    rpcResponder = async (contract) => {
+      if (contract?.name === "tools.tasks") {
+        taskCallNo += 1;
+        return taskCallNo === 1 ? firstTask.promise : serverTasks;
+      }
+      if (contract?.name === "subagents.list") {
+        subCallNo += 1;
+        return subCallNo === 1 ? firstSub.promise : serverSubs;
+      }
+      return {};
+    };
+
+    beginInstance("idle-task");
+    assert.equal(toolsExports.TaskComposerPill(baseProps(idleAgent)), null);
+    beginInstance("idle-sub");
+    assert.equal(subExports.SubagentComposerPill(baseProps(idleAgent)), null);
+    assert.equal(taskCallNo, 1);
+    assert.equal(subCallNo, 1);
+
+    // Server produces records and agent transitions running -> idle while initial RPCs are still in-flight
+    serverTasks = { steps: sampleSteps };
+    serverSubs = { status: "ready", rootConversationId: uuidFor(300), items: [sampleSub] };
+    agentsById[idleAgent]!.status = "idle";
+    beginInstance("idle-task");
+    toolsExports.TaskComposerPill(baseProps(idleAgent));
+    beginInstance("idle-sub");
+    subExports.SubagentComposerPill(baseProps(idleAgent));
+    assert.equal(taskCallNo, 1, "still in-flight before stale reply resolves");
+    assert.equal(subCallNo, 1, "still in-flight before stale reply resolves");
+
+    // Stale empty initial responses resolve; next render with isFetching=false triggers exactly one catch-up refetch each
+    firstTask.resolve({ steps: [] });
+    firstSub.resolve({ status: "ready", rootConversationId: uuidFor(300), items: [] });
+    await flush();
+
+    beginInstance("idle-task");
+    toolsExports.TaskComposerPill(baseProps(idleAgent));
+    beginInstance("idle-sub");
+    subExports.SubagentComposerPill(baseProps(idleAgent));
+    await flush();
+
+    assert.equal(taskCallNo, 2, "tasks query must catch up once after stale in-flight response lands");
+    assert.equal(subCallNo, 2, "subagents query must catch up once after stale in-flight response lands");
+    beginInstance("idle-task");
+    assert.notEqual(toolsExports.TaskComposerPill(baseProps(idleAgent)), null);
+    beginInstance("idle-sub");
+    assert.notEqual(subExports.SubagentComposerPill(baseProps(idleAgent)), null);
+    // Settled with matching completedGen === signalGen: no extra RPC on subsequent renders
+    assert.equal(taskCallNo, 2);
+    assert.equal(subCallNo, 2);
+
+    // 2. F1: In-flight initial subagents RPC when ToolCard renders invoke_subagent / manage_subagents / swarm must catch up once
+    for (const toolName of ["invoke_subagent", "manage_subagents", "swarm"] as const) {
+      const cardAgent = `a-inflight-${toolName}`;
+      agentsById[cardAgent] = { id: cardAgent, provider: "team-agy", status: "idle", workspaceId: "ws-1", metadata: {} };
+      const pendingSub = Promise.withResolvers<{ status: string; rootConversationId: string; items: (typeof sampleSub)[] }>();
+      let calls = 0;
+      rpcResponder = async (contract) => {
+        if (contract?.name === "subagents.list") {
+          calls += 1;
+          return calls === 1
+            ? pendingSub.promise
+            : { status: "ready", rootConversationId: uuidFor(300), items: [sampleSub] };
+        }
+        return { steps: [] };
+      };
+
+      beginInstance(`sub-pill-${toolName}`);
+      assert.equal(subExports.SubagentComposerPill(baseProps(cardAgent)), null);
+      assert.equal(calls, 1);
+
+      beginInstance(`card-${toolName}`);
+      const wrapper = boundToolCard!({
+        theme,
+        host,
+        layout,
+        agentId: cardAgent,
+        timestamp: new Date("2026-12-17T12:10:00Z"),
+        item: {
+          type: "plugin",
+          kind: sharedTools.toolKind,
+          version: 1,
+          data: {
+            name: toolName,
+            status: "completed",
+            steps: null,
+            detail: "ok",
+            subagent: {
+              kind: toolName === "swarm" ? "swarm" : toolName === "manage_subagents" ? "manage" : "invoke",
+              action: toolName === "swarm" ? "add" : toolName === "manage_subagents" ? "check" : "spawn",
+              role: "Worker 1",
+              typeName: "self",
+              model: "gemini-4-neon",
+              prompt: "Run",
+              tasks: [],
+              childConversationIds: [sampleSub.conversationId],
+            },
+          },
+        },
+      }) as { type: (p: Record<string, unknown>) => unknown; props: Record<string, unknown> };
+      wrapper.type(wrapper.props);
+      assert.equal(calls, 1, `${toolName} during in-flight fetch initially reuses promise`);
+
+      pendingSub.resolve({ status: "ready", rootConversationId: uuidFor(300), items: [] });
+      await flush();
+
+      // Re-render two observers for the same session after stale empty reply lands: only one catch-up refetch fires
+      beginInstance(`sub-pill-${toolName}`);
+      subExports.SubagentComposerPill(baseProps(cardAgent));
+      beginInstance(`sub-pill-dup-${toolName}`);
+      subExports.SubagentComposerPill(baseProps(cardAgent));
+      await flush();
+
+      assert.equal(calls, 2, `${toolName} must trigger exactly one catch-up refetch after stale empty reply lands`);
+      beginInstance(`sub-pill-${toolName}`);
+      assert.notEqual(subExports.SubagentComposerPill(baseProps(cardAgent)), null);
+    }
+
+    // 3. F1: Late empty tasks response arriving after streaming update_steps ToolCard must not clobber optimistic steps,
+    //    and completed update_steps during an in-flight fetch must still reconcile with server after settlement
+    const stepsAgent = "a-inflight-steps";
+    agentsById[stepsAgent] = { id: stepsAgent, provider: "antigravity", status: "idle", workspaceId: "ws-1", metadata: {} };
+    const lateEmptyTasks = Promise.withResolvers<{ steps: typeof sampleSteps }>();
+    let stepCalls = 0;
+    rpcResponder = async (contract) => {
+      if (contract?.name === "tools.tasks") {
+        stepCalls += 1;
+        return stepCalls === 1 ? lateEmptyTasks.promise : { steps: sampleSteps };
+      }
+      return { status: "ready", rootConversationId: uuidFor(300), items: [] };
+    };
+
+    beginInstance("steps-pill");
+    assert.equal(toolsExports.TaskComposerPill(baseProps(stepsAgent)), null);
+    assert.equal(stepCalls, 1);
+
+    // Streaming update_steps writes optimistic steps while first RPC is still in-flight
+    beginInstance("steps-card");
+    const runWrapper = boundToolCard!({
+      theme,
+      host,
+      layout,
+      agentId: stepsAgent,
+      timestamp: new Date("2026-12-17T12:20:00Z"),
+      item: {
+        type: "plugin",
+        kind: sharedTools.toolKind,
+        version: 1,
+        data: { name: "update_steps", status: "running", steps: sampleSteps, detail: null },
+      },
+    }) as { type: (p: Record<string, unknown>) => unknown; props: Record<string, unknown> };
+    runWrapper.type(runWrapper.props);
+
+    // Late empty snapshot arrives from the earlier in-flight RPC: optimistic steps MUST survive
+    lateEmptyTasks.resolve({ steps: [] });
+    await flush();
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(queryClientMock.getQueryData(toolsExports.tasksQueryKey(host.id, stepsAgent)))),
+      { steps: sampleSteps },
+      "late empty RPC response must not overwrite newer update_steps snapshot",
+    );
+    assert.equal(stepCalls, 1, "streaming running update_steps should not trigger extra RPC");
+
+    // 4. F1 zero-overhead check: when no signal occurred during initial in-flight fetch, empty reply triggers zero extra RPCs
+    const quietAgent = "a-inflight-quiet";
+    agentsById[quietAgent] = { id: quietAgent, provider: "antigravity", status: "idle", workspaceId: "ws-1", metadata: {} };
+    const quietTask = Promise.withResolvers<{ steps: typeof sampleSteps }>();
+    const quietSub = Promise.withResolvers<{ status: string; rootConversationId: string; items: (typeof sampleSub)[] }>();
+    let quietTaskCalls = 0;
+    let quietSubCalls = 0;
+    rpcResponder = async (contract) => {
+      if (contract?.name === "tools.tasks") {
+        quietTaskCalls += 1;
+        return quietTask.promise;
+      }
+      if (contract?.name === "subagents.list") {
+        quietSubCalls += 1;
+        return quietSub.promise;
+      }
+      return {};
+    };
+    beginInstance("quiet-task");
+    toolsExports.TaskComposerPill(baseProps(quietAgent));
+    beginInstance("quiet-sub");
+    subExports.SubagentComposerPill(baseProps(quietAgent));
+    quietTask.resolve({ steps: [] });
+    quietSub.resolve({ status: "ready", rootConversationId: uuidFor(300), items: [] });
+    await flush();
+    beginInstance("quiet-task");
+    assert.equal(toolsExports.TaskComposerPill(baseProps(quietAgent)), null);
+    beginInstance("quiet-sub");
+    assert.equal(subExports.SubagentComposerPill(baseProps(quietAgent)), null);
+    assert.equal(quietTaskCalls, 1);
+    assert.equal(quietSubCalls, 1);
+
+    // 5. F2 strict whitelist unit check on isManagedAgyAgent + zero RPC when accounts.list fails for unknown provider
+    const unknownAgent = "a-unknown-fail";
+    const staleMeta = { "antigravity-accounts.account": "default", "antigravity-accounts.initialRoute": "default" };
+    assert.equal(subExports.isManagedAgyAgent({ provider: "other-acp", metadata: staleMeta }, { aliases: [], aliasesLoaded: false }), false);
+    assert.equal(subExports.isManagedAgyAgent({ provider: "antigravity", metadata: {} }, { aliases: [], aliasesLoaded: false }), true);
+    assert.equal(subExports.isManagedAgyAgent({ provider: "team-agy", metadata: staleMeta }, { aliases: ["team-agy"], aliasesLoaded: false }), false);
+    assert.equal(subExports.isManagedAgyAgent({ provider: "team-agy", metadata: {} }, { aliases: ["team-agy"], aliasesLoaded: true }), true);
+
+    accountsResult = { data: undefined, error: new Error("accounts.list offline"), isError: true };
+    agentsById[unknownAgent] = { id: unknownAgent, provider: "other-acp", status: "idle", workspaceId: "ws-1", metadata: staleMeta };
+    rpcCalls.clear();
+    beginInstance("unknown-task");
+    assert.equal(toolsExports.TaskComposerPill(baseProps(unknownAgent)), null);
+    beginInstance("unknown-sub");
+    assert.equal(subExports.SubagentComposerPill(baseProps(unknownAgent)), null);
+    assert.equal(rpcCalls.get(`tools.tasks:${unknownAgent}`) ?? 0, 0);
+    assert.equal(rpcCalls.get(`subagents.list:${unknownAgent}`) ?? 0, 0);
   } finally {
     stopTools();
   }

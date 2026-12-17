@@ -19,6 +19,7 @@ import type { SubagentStatus, SubagentSummary } from "../shared/subagents";
 import { messages } from "./messages";
 import {
   formatRpcError,
+  notifySubagentsSignal,
   openSubagentInspector,
   shortModelName,
   SubagentInspectorModal,
@@ -563,12 +564,75 @@ export function taskListRefetchInterval({
   return hasError ? 15_000 : false;
 }
 
+interface TaskSignalState {
+  signalGen: number;
+  completedGen: number;
+  scheduledGen: number;
+  optimisticGen: number;
+  sawRunning: boolean;
+}
+
+const taskSignalStates = new Map<string, TaskSignalState>();
+
+function taskSessionKey(hostId: string, agentId: string): string {
+  return `${hostId}:${agentId}`;
+}
+
+function getTaskSignalState(sessionKey: string): TaskSignalState {
+  let state = taskSignalStates.get(sessionKey);
+  if (state) {
+    taskSignalStates.delete(sessionKey);
+    taskSignalStates.set(sessionKey, state);
+    return state;
+  }
+  state = { signalGen: 0, completedGen: 0, scheduledGen: 0, optimisticGen: 0, sawRunning: false };
+  taskSignalStates.set(sessionKey, state);
+  if (taskSignalStates.size > 200) {
+    const oldest = taskSignalStates.keys().next().value;
+    if (oldest !== undefined) taskSignalStates.delete(oldest);
+  }
+  return state;
+}
+
+export function notifyTasksSignal(hostId: string, agentId: string): number {
+  const state = getTaskSignalState(taskSessionKey(hostId, agentId));
+  state.signalGen += 1;
+  return state.signalGen;
+}
+
 export function useTasksList(hostId: string, agentId: string, enabled = true) {
   const agentStatus = useAgent(agentId, (agent) => agent.status);
   const read = useRpc(tasks);
+  const queryClient = useQueryClient();
+  const sessionKey = taskSessionKey(hostId, agentId);
+  const queryKey = tasksQueryKey(hostId, agentId);
   const query = useQuery({
-    queryKey: tasksQueryKey(hostId, agentId),
-    queryFn: () => read({ agentId }),
+    queryKey,
+    queryFn: async (context) => {
+      const state = getTaskSignalState(sessionKey);
+      const startedGen = state.signalGen;
+      const startedOptimisticGen = state.optimisticGen;
+      if (startedGen > state.scheduledGen) {
+        state.scheduledGen = startedGen;
+      }
+      try {
+        const result = await read({ agentId });
+        if (!context?.signal?.aborted && state.optimisticGen > startedOptimisticGen) {
+          const cached =
+            typeof queryClient.getQueryData === "function"
+              ? queryClient.getQueryData<{ steps: Step[] }>(queryKey)
+              : undefined;
+          if (cached !== undefined) {
+            return cached;
+          }
+        }
+        return result;
+      } finally {
+        if (!context?.signal?.aborted && startedGen > state.completedGen) {
+          state.completedGen = startedGen;
+        }
+      }
+    },
     enabled,
     staleTime: 1_000,
     refetchInterval: (q) =>
@@ -579,25 +643,46 @@ export function useTasksList(hostId: string, agentId: string, enabled = true) {
       }),
   });
 
-  const sessionKey = `${hostId}:${agentId}`;
   const prevRef = useRef<{ key: string; status: string | null | undefined }>({
     key: sessionKey,
     status: agentStatus,
   });
-  const { refetch } = query;
+  const { refetch, isFetching, dataUpdatedAt, errorUpdatedAt } = query;
+  const isFetchingRef = useRef(isFetching);
+  isFetchingRef.current = isFetching;
+
   useEffect(() => {
     const prev = prevRef.current;
     prevRef.current = { key: sessionKey, status: agentStatus };
+    if (!enabled) return;
+    const state = getTaskSignalState(sessionKey);
+    if (agentStatus === "running") {
+      state.sawRunning = true;
+      return;
+    }
     if (
-      enabled &&
       prev.key === sessionKey &&
       prev.status === "running" &&
-      agentStatus !== "running" &&
-      typeof refetch === "function"
+      state.sawRunning
     ) {
-      void refetch();
+      state.sawRunning = false;
+      const nextGen = notifyTasksSignal(hostId, agentId);
+      if (!isFetchingRef.current && typeof refetch === "function" && state.scheduledGen < nextGen) {
+        state.scheduledGen = nextGen;
+        void refetch({ cancelRefetch: false });
+      }
     }
-  }, [enabled, sessionKey, agentStatus, refetch]);
+  }, [enabled, hostId, agentId, sessionKey, agentStatus, refetch]);
+
+  useEffect(() => {
+    if (!enabled || isFetching || typeof refetch !== "function") return;
+    const state = taskSignalStates.get(sessionKey);
+    if (!state) return;
+    if (state.completedGen < state.signalGen && state.scheduledGen < state.signalGen) {
+      state.scheduledGen = state.signalGen;
+      void refetch({ cancelRefetch: false });
+    }
+  }, [enabled, sessionKey, isFetching, dataUpdatedAt, errorUpdatedAt, refetch]);
 
   return query;
 }
@@ -654,16 +739,23 @@ function ToolCard({
       existing.steps.length === 0 ||
       Math.abs(Date.now() - cardTimestampMs) < 60_000;
     if (!sameSteps && isFreshOrAdvancing && typeof queryClient.setQueryData === "function") {
+      getTaskSignalState(sessionKey).optimisticGen += 1;
       queryClient.setQueryData(key, { steps: currentSteps });
     }
-    if (item.data.status === "completed" && isFreshOrAdvancing && typeof queryClient.invalidateQueries === "function") {
-      void queryClient.invalidateQueries({ queryKey: key });
+    if (item.data.status === "completed" && isFreshOrAdvancing) {
+      notifyTasksSignal(host.id, agentId);
+      if (typeof queryClient.invalidateQueries === "function") {
+        void queryClient.invalidateQueries({ queryKey: key });
+      }
     }
   }, [name, stepsSignature, item.data.status, host.id, agentId, cardTimestampMs, queryClient]);
 
   useEffect(() => {
-    if (!isSubagentTool || typeof queryClient.invalidateQueries !== "function") return;
-    void queryClient.invalidateQueries({ queryKey: subagentsQueryKey(host.id, agentId) });
+    if (!isSubagentTool) return;
+    notifySubagentsSignal(host.id, agentId);
+    if (typeof queryClient.invalidateQueries === "function") {
+      void queryClient.invalidateQueries({ queryKey: subagentsQueryKey(host.id, agentId) });
+    }
   }, [isSubagentTool, subagentSignature, host.id, agentId, queryClient]);
 
   if (subagent && (name === "invoke_subagent" || (name === "swarm" && subagent.action === "add"))) {
