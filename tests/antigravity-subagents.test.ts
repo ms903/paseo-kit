@@ -1332,9 +1332,10 @@ test("compactToolSummary, workspaceLayout beside split, dynamic tab.setTitle, cl
   assert.ok(toolsSource.includes('{ type: "beside" }'));
 
   const pillSection = source.slice(
-    source.indexOf("export function SubagentPillIcon"),
-    source.indexOf("export function SubagentPopover"),
+    source.indexOf("export function SubagentComposerPill"),
+    source.indexOf("export type SubagentPopoverProps"),
   );
+  assert.ok(pillSection.length > 0);
   assert.ok(!pillSection.includes("SubagentInspectorModal"));
   assert.ok(!pillSection.includes("<Modal"));
 
@@ -1344,11 +1345,13 @@ test("compactToolSummary, workspaceLayout beside split, dynamic tab.setTitle, cl
     format: "cjs",
     target: "es2022",
   });
+  const sharedAccounts = await import("../plugins/antigravity-accounts/shared/accounts");
   const mod = { exports: {} as Record<string, unknown> };
     const noop = () => null;
     const MockEmptyState = Object.assign(() => null, { displayName: "EmptyState" });
     const MockNotice = Object.assign(() => null, { displayName: "Notice" });
     const MockButton = Object.assign(() => null, { displayName: "Button" });
+    const MockComposerPill = Object.assign(() => null, { displayName: "ComposerPill" });
     let mockQueryState: {
       data: { status: "ready" | "waiting" | "unavailable" | "unsupported"; rootConversationId: string | null; items: Array<{ conversationId: string; role: string; status: string; depth: number; stepCount: number; toolCallCount: number; outputTokens: number; kind: string; typeName: string; model: string | null; promptPreview: string | null; latestActivity: string | null; parentConversationId: string | null }> } | undefined;
       isPending: boolean;
@@ -1367,6 +1370,7 @@ test("compactToolSummary, workspaceLayout beside split, dynamic tab.setTitle, cl
       {
         module: mod,
         exports: mod.exports,
+        Set,
         require(id: string) {
           if (id === "zod") {
             return realZod;
@@ -1376,6 +1380,7 @@ test("compactToolSummary, workspaceLayout beside split, dynamic tab.setTitle, cl
               jsx: (type: unknown, props: unknown) => ({ type, props }),
               jsxs: (type: unknown, props: unknown) => ({ type, props }),
               Fragment: "Fragment",
+              useCallback: (fn: unknown) => fn,
               useEffect: (fn: () => void) => {
                 fn();
               },
@@ -1410,6 +1415,7 @@ test("compactToolSummary, workspaceLayout beside split, dynamic tab.setTitle, cl
           }
           if (id === "@getpaseo/plugin/client/ui") {
             return {
+              ComposerPill: MockComposerPill,
               copyText: async () => {},
               Icon: "Icon",
               Markdown: "Markdown",
@@ -1418,8 +1424,10 @@ test("compactToolSummary, workspaceLayout beside split, dynamic tab.setTitle, cl
               useToast: () => ({ show: noop, error: noop }),
             };
           }
+          if (id === "../shared/accounts") return sharedAccounts;
           if (id === "../shared/subagents") return {};
           if (id === "./messages") return { messages: {} };
+          if (id === "./quotas") return { useAccounts: () => ({ data: undefined, error: null, isError: false }) };
           if (id === "./ui-kit") {
             return {
               Badge: noop,
@@ -1473,6 +1481,7 @@ test("compactToolSummary, workspaceLayout beside split, dynamic tab.setTitle, cl
         anyRunning: boolean;
         dataStatus?: "ready" | "waiting" | "unavailable" | "unsupported" | null;
         hasError?: boolean;
+        itemCount?: number | null;
       }) => number | false;
       subagentDetailRefetchInterval: (options: {
         agentStatus: string | null | undefined;
@@ -1708,6 +1717,58 @@ test("compactToolSummary, workspaceLayout beside split, dynamic tab.setTitle, cl
       hasError: true,
     }),
     30_000,
+  );
+
+  // Idle non-interactive sessions with itemCount === 0 stop polling completely (false)
+  assert.equal(
+    exports.subagentListRefetchInterval({
+      agentStatus: "idle",
+      interactive: false,
+      hasData: true,
+      anyRunning: false,
+      itemCount: 0,
+    }),
+    false,
+  );
+  assert.equal(
+    exports.subagentListRefetchInterval({
+      agentStatus: "error",
+      interactive: false,
+      hasData: true,
+      anyRunning: false,
+      itemCount: 0,
+    }),
+    false,
+  );
+  assert.equal(
+    exports.subagentListRefetchInterval({
+      agentStatus: "running",
+      interactive: false,
+      hasData: true,
+      anyRunning: false,
+      itemCount: 0,
+    }),
+    3_000,
+  );
+  assert.equal(
+    exports.subagentListRefetchInterval({
+      agentStatus: "idle",
+      interactive: true,
+      hasData: true,
+      anyRunning: false,
+      itemCount: 0,
+    }),
+    3_000,
+  );
+  assert.equal(
+    exports.subagentListRefetchInterval({
+      agentStatus: "idle",
+      interactive: false,
+      hasData: true,
+      anyRunning: false,
+      itemCount: 2,
+    }),
+    15_000,
   );
 
   // formatRpcError strips transport wrapper prefixes and trailing protocol metadata
@@ -2117,14 +2178,68 @@ test("DraftAccount clears stale antigravity-accounts.account when draft switches
   assert.deepEqual(patches, []);
 });
 
-test("index.client excludes non-AGY providers with stale metadata, reconciles after alias load, handles workspaceId changes, and guards open-subagents", async () => {
+test("index.client excludes non-AGY providers with stale metadata, registers only agy-account via addComposerPill and agy-tasks/agy-subagents via addComposerPillItem, reconciles after alias load, handles workspaceId changes, and guards open-subagents", async () => {
   const indexClientFile = path.join(process.cwd(), "plugins/antigravity-accounts/index.client.tsx");
-  const source = await readFile(indexClientFile, "utf8");
-  const { code } = await transform(source, { loader: "tsx", jsx: "automatic", format: "cjs", target: "es2022" });
+  const subagentsFile = path.join(process.cwd(), "plugins/antigravity-accounts/client/subagents.tsx");
+  const [source, subagentsSource] = await Promise.all([
+    readFile(indexClientFile, "utf8"),
+    readFile(subagentsFile, "utf8"),
+  ]);
+  const [{ code }, { code: subagentsCode }] = await Promise.all([
+    transform(source, { loader: "tsx", jsx: "automatic", format: "cjs", target: "es2022" }),
+    transform(subagentsSource, { loader: "tsx", jsx: "automatic", format: "cjs", target: "es2022" }),
+  ]);
   const sharedAccounts = await import("../plugins/antigravity-accounts/shared/accounts");
+  const { createRequire } = await import("node:module");
+  const realZod = createRequire(path.join(process.cwd(), "plugins/antigravity-accounts/package.json"))("zod");
 
-  const mod = { exports: {} as Record<string, unknown> };
   const noop = () => null;
+  const subMod = { exports: {} as Record<string, unknown> };
+  runInNewContext(
+    subagentsCode,
+    {
+      module: subMod,
+      exports: subMod.exports,
+      Set,
+      require(id: string) {
+        if (id === "zod") return realZod;
+        if (id === "react" || id === "react/jsx-runtime") {
+          return {
+            jsx: (type: unknown, props: unknown) => ({ type, props }),
+            jsxs: (type: unknown, props: unknown) => ({ type, props }),
+            Fragment: "Fragment",
+            useCallback: (fn: unknown) => fn,
+            useEffect: noop,
+            useRef: (v: unknown) => ({ current: v }),
+            useState: (v: unknown) => [v, noop],
+          };
+        }
+        if (id === "react-native") {
+          return { Pressable: "Pressable", ScrollView: "ScrollView", Text: "Text", View: "View", useWindowDimensions: () => ({ width: 800, height: 600 }) };
+        }
+        if (id === "@tanstack/react-query") return { useQuery: () => ({ data: undefined, refetch: async () => ({}) }) };
+        if (id === "@getpaseo/plugin/client") {
+          return { useAgent: () => null, useRpc: () => async () => ({}), useTabState: (_t: unknown, _s: unknown, d: unknown) => [d, noop], useTranslation: () => ({ t: (k: string) => k }) };
+        }
+        if (id === "@getpaseo/plugin/client/ui") {
+          return { ComposerPill: "ComposerPill", copyText: async () => {}, Icon: "Icon", Markdown: "Markdown", Modal: Object.assign(() => null, { Content: () => null }), Select: "Select", useToast: () => ({ show: noop, error: noop }) };
+        }
+        if (id === "../shared/accounts") return sharedAccounts;
+        if (id === "../shared/subagents") return {};
+        if (id === "./messages") return { messages: {} };
+        if (id === "./quotas") return { useAccounts: () => ({ data: undefined }) };
+        if (id === "./ui-kit") {
+          return { Badge: noop, Button: noop, Card: noop, Divider: noop, Dot: noop, EmptyState: noop, IconButton: noop, Notice: noop, PanelHeader: noop, PopoverShell: noop, SectionTitle: noop, Skeleton: noop, font: {}, kit: () => ({ c: {}, tone: () => ({}) }), mono: () => ({}), motion: () => ({}), radius: {}, space: {}, tabular: {} };
+        }
+        throw new Error(`Unexpected subagents import: ${id}`);
+      },
+    },
+    { filename: subagentsFile, timeout: 2_000 },
+  );
+
+  const MockSubagentComposerPill = Object.assign(() => null, { displayName: "SubagentComposerPill" });
+  const MockTaskComposerPill = Object.assign(() => null, { displayName: "TaskComposerPill" });
+  const mod = { exports: {} as Record<string, unknown> };
   runInNewContext(
     code,
     {
@@ -2146,9 +2261,14 @@ test("index.client excludes non-AGY providers with stale metadata, reconciles af
           return { AccountPopover: noop, AccountsScreen: noop, AccountsSettingsScreen: noop, DraftAccount: noop, QuotaShortcut: noop };
         }
         if (id === "./client/subagents") {
-          return { SubagentPillIcon: noop, SubagentPopover: noop, subagentPanelParams: {}, SubagentsPanel: noop };
+          return {
+            isManagedAgyAgent: subMod.exports.isManagedAgyAgent,
+            SubagentComposerPill: MockSubagentComposerPill,
+            subagentPanelParams: {},
+            SubagentsPanel: noop,
+          };
         }
-        if (id === "./client/tools") return { contributeTools: () => () => {}, TaskPopover: noop };
+        if (id === "./client/tools") return { contributeTools: () => () => {}, TaskComposerPill: MockTaskComposerPill };
         if (id === "./client/messages") return { messages: { message: (k: string) => k } };
         if (id === "./shared/accounts") return sharedAccounts;
         throw new Error(`Unexpected import: ${id}`);
@@ -2160,6 +2280,9 @@ test("index.client excludes non-AGY providers with stale metadata, reconciles af
   const contributeClient = mod.exports.default as (client: Record<string, unknown>) => () => void;
 
   const activePills = new Map<string, { id: string; agentId: string; workspaceId: string }>();
+  const pillIdsEverAdded = new Set<string>();
+  const declarativePills = new Map<string, { id: string; title: unknown; Component: (props: Record<string, unknown>) => unknown }>();
+  const removedDeclarativePills = new Set<string>();
   const commands = new Map<string, { onSelect: (ctx: Record<string, unknown>) => Promise<void> | void }>();
   let subscriber: {
     snapshot: (payload: { entries: Array<{ agent: Record<string, unknown> }>; pageInfo: { nextCursor: string | null } }) => void;
@@ -2194,6 +2317,7 @@ test("index.client excludes non-AGY providers with stale metadata, reconciles af
       return {};
     },
     addComposerPill(spec: { id: string; agentId: string; workspaceId: string }) {
+      pillIdsEverAdded.add(spec.id);
       const key = `${spec.agentId}:${spec.id}:${spec.workspaceId}`;
       activePills.set(key, { id: spec.id, agentId: spec.agentId, workspaceId: spec.workspaceId });
       return {
@@ -2201,6 +2325,12 @@ test("index.client excludes non-AGY providers with stale metadata, reconciles af
         remove() {
           activePills.delete(key);
         },
+      };
+    },
+    addComposerPillItem(spec: { id: string; title: unknown; Component: (props: Record<string, unknown>) => unknown }) {
+      declarativePills.set(spec.id, spec);
+      return () => {
+        removedDeclarativePills.add(spec.id);
       };
     },
     addAgentPanel: () => () => {},
@@ -2218,6 +2348,16 @@ test("index.client excludes non-AGY providers with stale metadata, reconciles af
 
   const stop = contributeClient(clientMock);
   try {
+    // Declarative composer pill items register agy-tasks and agy-subagents
+    assert.deepEqual([...declarativePills.keys()].sort(), ["agy-subagents", "agy-tasks"]);
+    assert.equal(declarativePills.get("agy-tasks")?.Component, MockTaskComposerPill);
+    const subagentWrapperEl = declarativePills.get("agy-subagents")?.Component({
+      agentId: "a-agy",
+      workspaceId: "ws-1",
+    }) as { type: unknown; props: Record<string, unknown> };
+    assert.equal(subagentWrapperEl.type, MockSubagentComposerPill);
+    assert.equal(subagentWrapperEl.props.client, clientMock);
+
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok(subscriber);
 
@@ -2236,6 +2376,8 @@ test("index.client excludes non-AGY providers with stale metadata, reconciles af
     });
 
     const mountedAgents = () => new Set([...activePills.values()].map((p) => p.agentId));
+    // Imperative addComposerPill is used ONLY for agy-account (never agy-tasks or agy-subagents)
+    assert.deepEqual(pillIdsEverAdded, new Set(["agy-account"]));
     // During degraded startup (before accounts.list retry resolves), known non-AGY providers are already excluded
     assert.equal(mountedAgents().has("a-agy"), true);
     assert.equal(mountedAgents().has("a-codex"), false);
@@ -2247,6 +2389,7 @@ test("index.client excludes non-AGY providers with stale metadata, reconciles af
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     assert.deepEqual(mountedAgents(), new Set(["a-agy", "a-alias"]));
+    assert.deepEqual(pillIdsEverAdded, new Set(["agy-account"]));
 
     // Changing workspaceId on an existing AGY agent recreates its pills under the new workspaceId
     subscriber!.update({
@@ -2258,6 +2401,7 @@ test("index.client excludes non-AGY providers with stale metadata, reconciles af
     });
     const agyWorkspaces = new Set([...activePills.values()].filter((p) => p.agentId === "a-agy").map((p) => p.workspaceId));
     assert.deepEqual(agyWorkspaces, new Set(["ws-2"]));
+    assert.deepEqual(pillIdsEverAdded, new Set(["agy-account"]));
 
     // open-subagents blocks non-AGY sessions with localized subagentUnavailable message and opens for AGY aliases
     const openSubagents = commands.get("open-subagents");
@@ -2280,5 +2424,754 @@ test("index.client excludes non-AGY providers with stale metadata, reconciles af
     ]);
   } finally {
     stop();
+  }
+  assert.deepEqual(removedDeclarativePills, new Set(["agy-tasks", "agy-subagents"]));
+});
+
+test("on-demand TaskComposerPill and SubagentComposerPill enforce AGY gating, hide at 0 items with idle polling stop, sync ToolCard updates, and render popovers for PluginComposerPillPopoverProps without context", async () => {
+  const subagentsFile = path.join(process.cwd(), "plugins/antigravity-accounts/client/subagents.tsx");
+  const toolsFile = path.join(process.cwd(), "plugins/antigravity-accounts/client/tools.tsx");
+  const [subagentsSource, toolsSource] = await Promise.all([
+    readFile(subagentsFile, "utf8"),
+    readFile(toolsFile, "utf8"),
+  ]);
+  const [{ code: subagentsCode }, { code: toolsCode }] = await Promise.all([
+    transform(subagentsSource, { loader: "tsx", jsx: "automatic", format: "cjs", target: "es2022" }),
+    transform(toolsSource, { loader: "tsx", jsx: "automatic", format: "cjs", target: "es2022" }),
+  ]);
+
+  const sharedAccounts = await import("../plugins/antigravity-accounts/shared/accounts");
+  const sharedTools = await import("../plugins/antigravity-accounts/shared/tools");
+  const { createRequire } = await import("node:module");
+  const realZod = createRequire(path.join(process.cwd(), "plugins/antigravity-accounts/package.json"))("zod");
+
+  const noop = () => null;
+  const MockComposerPill = Object.assign(() => null, { displayName: "ComposerPill" });
+  const MockIcon = Object.assign(() => null, { displayName: "Icon" });
+  const MockButton = Object.assign(() => null, { displayName: "Button" });
+  const MockEmptyState = Object.assign(() => null, { displayName: "EmptyState" });
+  const MockNotice = Object.assign(() => null, { displayName: "Notice" });
+  const MockPopoverShell = Object.assign(() => null, { displayName: "PopoverShell" });
+  const MockMeter = Object.assign(() => null, { displayName: "Meter" });
+
+  type AgentStub = {
+    id: string;
+    provider: string;
+    status: "initializing" | "idle" | "running" | "error" | "closed";
+    workspaceId: string;
+    archivedAt?: string | null;
+    metadata: Record<string, unknown>;
+  };
+
+  let agentsById: Record<string, AgentStub | null> = {};
+  let accountsQueryResult: { data?: { providers?: string[] }; error?: Error | null; isError?: boolean } = {
+    data: { providers: ["agy-acp"] },
+    error: null,
+    isError: false,
+  };
+  let accountsCalls: Array<{ hostId: string; enabled: boolean }> = [];
+
+  type CapturedQueryCall = {
+    queryKey: readonly unknown[];
+    enabled: boolean;
+    refetchInterval?: (query: { state: { data?: unknown; status?: string; error?: unknown } }) => number | false;
+  };
+  let queryCalls: CapturedQueryCall[] = [];
+  let queryRefetchCounts = new Map<string, number>();
+  let queryDataByKey = new Map<string, { data?: unknown; isPending?: boolean; isFetching?: boolean; error?: Error | null }>();
+  let invalidatedKeys: Array<readonly unknown[]> = [];
+  let setDataCalls: Array<{ key: readonly unknown[]; value: unknown }> = [];
+
+  // Stateful ref bucket per test instance so useEffect running -> idle transitions can be tested across renders
+  let refCursor = 0;
+  let refStore: Array<{ current: unknown }> = [];
+  function resetRenderHooks() {
+    refCursor = 0;
+    refStore = [];
+  }
+  function beginRender() {
+    refCursor = 0;
+  }
+
+  const queryClientMock = {
+    getQueryData(key: readonly unknown[]) {
+      return queryDataByKey.get(JSON.stringify(key))?.data;
+    },
+    setQueryData(key: readonly unknown[], value: unknown) {
+      setDataCalls.push({ key: [...key], value });
+      const prev = queryDataByKey.get(JSON.stringify(key)) ?? {};
+      queryDataByKey.set(JSON.stringify(key), { ...prev, data: value, isPending: false, error: null });
+    },
+    async invalidateQueries(opts: { queryKey: readonly unknown[] }) {
+      invalidatedKeys.push([...opts.queryKey]);
+    },
+  };
+
+  const reactMock = {
+    jsx: (type: unknown, props: unknown) => ({ type, props }),
+    jsxs: (type: unknown, props: unknown) => ({ type, props }),
+    Fragment: "Fragment",
+    useCallback: (fn: unknown) => fn,
+    useEffect: (fn: () => void) => {
+      fn();
+    },
+    useRef: (initial: unknown) => {
+      const idx = refCursor++;
+      if (!refStore[idx]) refStore[idx] = { current: initial };
+      return refStore[idx];
+    },
+    useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, noop],
+  };
+
+  function makeT() {
+    return (key: string, params?: Record<string, unknown>) => {
+      if (!params) return key;
+      return `${key}(${Object.entries(params).map(([k, v]) => `${k}=${v}`).join(",")})`;
+    };
+  }
+
+  function sharedRequire(id: string): unknown {
+    if (id === "zod") return realZod;
+    if (id === "react" || id === "react/jsx-runtime") return reactMock;
+    if (id === "react-native") {
+      return {
+        Pressable: "Pressable",
+        ScrollView: "ScrollView",
+        Text: "Text",
+        View: "View",
+        useWindowDimensions: () => ({ width: 800, height: 600 }),
+      };
+    }
+    if (id === "@tanstack/react-query") {
+      return {
+        useQueryClient: () => queryClientMock,
+        useQuery: (opts: {
+          queryKey: readonly unknown[];
+          enabled?: boolean;
+          refetchInterval?: CapturedQueryCall["refetchInterval"];
+        }) => {
+          const enabled = opts.enabled ?? true;
+          const keyStr = JSON.stringify(opts.queryKey);
+          queryCalls.push({ queryKey: [...opts.queryKey], enabled, refetchInterval: opts.refetchInterval });
+          const state = enabled ? (queryDataByKey.get(keyStr) ?? { data: undefined, isPending: true, isFetching: false, error: null }) : { data: undefined, isPending: false, isFetching: false, error: null };
+          return {
+            data: state.data,
+            isPending: state.isPending ?? false,
+            isFetching: state.isFetching ?? false,
+            error: state.error ?? null,
+            refetch: async () => {
+              queryRefetchCounts.set(keyStr, (queryRefetchCounts.get(keyStr) ?? 0) + 1);
+              return {};
+            },
+          };
+        },
+      };
+    }
+    if (id === "@getpaseo/plugin/client") {
+      return {
+        useAgent: (agentId: string, selector?: (agent: AgentStub) => unknown) => {
+          const entry = agentsById[agentId] ?? null;
+          if (!entry) return null;
+          return selector ? selector(entry) : entry;
+        },
+        useRpc: () => async () => ({}),
+        useTabState: (_t: unknown, _s: unknown, def: unknown) => [def, noop],
+        useTranslation: () => ({ t: makeT() }),
+      };
+    }
+    if (id === "@getpaseo/plugin/client/ui") {
+      return {
+        ComposerPill: MockComposerPill,
+        copyText: async () => {},
+        Icon: MockIcon,
+        Markdown: "Markdown",
+        Modal: Object.assign(() => null, { Content: () => null }),
+        Select: "Select",
+        useToast: () => ({ show: noop, error: noop }),
+      };
+    }
+    if (id === "../shared/accounts") return sharedAccounts;
+    if (id === "../shared/subagents") return {};
+    if (id === "../shared/tools") return sharedTools;
+    if (id === "../shared/routing") return { routingNote: {}, routingNoteKind: "kit-agy-routing" };
+    if (id === "./messages") return { messages: {} };
+    if (id === "./quotas") {
+      return {
+        useAccounts: (hostId: string, enabled = true) => {
+          accountsCalls.push({ hostId, enabled });
+          return accountsQueryResult;
+        },
+      };
+    }
+    if (id === "./ui-kit") {
+      return {
+        Badge: noop,
+        Button: MockButton,
+        Card: noop,
+        Divider: noop,
+        Dot: noop,
+        EmptyState: MockEmptyState,
+        IconButton: noop,
+        Meter: MockMeter,
+        Notice: MockNotice,
+        PanelHeader: noop,
+        PopoverShell: MockPopoverShell,
+        SectionTitle: noop,
+        Skeleton: noop,
+        font: {},
+        kit: () => ({ c: { fg: "#111", muted: "#666", faint: "#999", accent: "#06f", lineSoft: "#ddd", raised: "#fff", inset: "#f5f5f5", well: "#eee", bg: "#fff", hover: "#eee", press: "#ddd" }, tone: () => ({ fg: "#06f", soft: "#eef", line: "#06f" }) }),
+        mono: () => ({}),
+        motion: () => ({}),
+        radius: { xs: 4, sm: 6, md: 8 },
+        space: { xs: 4, sm: 8, md: 12, lg: 16, xl: 20 },
+        tabular: {},
+      };
+    }
+    return undefined;
+  }
+
+  const subMod = { exports: {} as Record<string, unknown> };
+  runInNewContext(
+    subagentsCode,
+    {
+      module: subMod,
+      exports: subMod.exports,
+      Set,
+      Map,
+      Date,
+      Math,
+      require(id: string) {
+        const resolved = sharedRequire(id);
+        if (resolved !== undefined) return resolved;
+        throw new Error(`Unexpected subagents import: ${id}`);
+      },
+    },
+    { filename: subagentsFile, timeout: 2_000 },
+  );
+
+  const toolsMod = { exports: {} as Record<string, unknown> };
+  runInNewContext(
+    toolsCode,
+    {
+      module: toolsMod,
+      exports: toolsMod.exports,
+      Set,
+      Map,
+      Date,
+      Math,
+      require(id: string) {
+        if (id === "./subagents") return subMod.exports;
+        const resolved = sharedRequire(id);
+        if (resolved !== undefined) return resolved;
+        throw new Error(`Unexpected tools import: ${id}`);
+      },
+    },
+    { filename: toolsFile, timeout: 2_000 },
+  );
+
+  const subExports = subMod.exports as {
+    subagentsQueryKey: (hostId: string, agentId: string) => readonly unknown[];
+    SubagentComposerPill: (props: Record<string, unknown>) => { type: unknown; props: Record<string, unknown> } | null;
+    SubagentPopover: (props: Record<string, unknown>) => { type: (p: Record<string, unknown>) => unknown; props: Record<string, unknown> } | null;
+  };
+  const toolsExports = toolsMod.exports as {
+    tasksQueryKey: (hostId: string, agentId: string) => readonly unknown[];
+    taskListRefetchInterval: (opts: { agentStatus: string | null | undefined; hasData: boolean; hasError?: boolean }) => number | false;
+    TaskComposerPill: (props: Record<string, unknown>) => { type: unknown; props: Record<string, unknown> } | null;
+    TaskPopover: (props: Record<string, unknown>) => { type: (p: Record<string, unknown>) => unknown; props: Record<string, unknown> } | null;
+    contributeTools: (client: Record<string, unknown>) => () => void;
+  };
+
+  function collectTree(node: unknown, out: Array<{ type: unknown; props: Record<string, unknown> }> = []) {
+    if (!node) return out;
+    if (Array.isArray(node)) {
+      for (const child of node) collectTree(child, out);
+      return out;
+    }
+    if (typeof node === "object" && "type" in node && "props" in node) {
+      const el = node as { type: unknown; props: Record<string, unknown> };
+      out.push(el);
+      if (typeof el.type === "function" && el.type !== MockButton && el.type !== MockEmptyState && el.type !== MockNotice && el.type !== MockPopoverShell && el.type !== MockMeter && el.type !== MockComposerPill && el.type !== MockIcon) {
+        collectTree((el.type as (p: Record<string, unknown>) => unknown)(el.props), out);
+      }
+      collectTree(el.props.children, out);
+      if (el.props.action) collectTree(el.props.action, out);
+    }
+    return out;
+  }
+
+  const theme = {
+    colors: {
+      surface0: "#fff",
+      foreground: "#111",
+      foregroundMuted: "#666",
+      accent: "#3b82f6",
+      statusSuccess: "#16a34a",
+      statusDanger: "#dc2626",
+    },
+  };
+  const host = { id: "host-1", label: "Host" };
+  const layout = { compact: false, platform: "web" as const };
+  const workspaceClient = {
+    workspaceLayout: () => ({ open: noop }),
+  };
+  const pollutedMeta = { "antigravity-accounts.account": "default", "antigravity-accounts.initialRoute": "default" };
+
+  const sampleSteps = [
+    { title: "Read specs", status: "done" as const },
+    { title: "Build pills", status: "done" as const },
+    { title: "Run tests", status: "in_progress" as const },
+  ];
+  const sampleSubagentsRunning = [
+    {
+      conversationId: uuidFor(201),
+      parentConversationId: uuidFor(200),
+      depth: 1,
+      kind: "invoke" as const,
+      typeName: "self",
+      role: "Codebase Researcher",
+      model: "gemini-4-neon",
+      status: "running" as const,
+      stepCount: 2,
+      toolCallCount: 1,
+      outputTokens: 120,
+      promptPreview: "Inspect code",
+      latestActivity: "Reading files",
+    },
+    {
+      conversationId: uuidFor(202),
+      parentConversationId: uuidFor(200),
+      depth: 1,
+      kind: "invoke" as const,
+      typeName: "research",
+      role: "Spec Auditor",
+      model: "gemini-4-neon",
+      status: "completed" as const,
+      stepCount: 3,
+      toolCallCount: 2,
+      outputTokens: 250,
+      promptPreview: "Audit specs",
+      latestActivity: "Looks good",
+    },
+  ];
+  const sampleSubagentsDone = sampleSubagentsRunning.map((entry) => ({ ...entry, status: "completed" as const }));
+
+  agentsById = {
+    "a-agy": { id: "a-agy", provider: "antigravity", status: "idle", workspaceId: "ws-1", metadata: {} },
+    "a-alias": { id: "a-alias", provider: "agy-acp", status: "idle", workspaceId: "ws-1", metadata: {} },
+    "a-codex": { id: "a-codex", provider: "codex/gpt-5", status: "running", workspaceId: "ws-1", metadata: pollutedMeta },
+    "a-claude": { id: "a-claude", provider: "claude", status: "idle", workspaceId: "ws-1", metadata: pollutedMeta },
+    "a-grok": { id: "a-grok", provider: "grok", status: "idle", workspaceId: "ws-1", metadata: pollutedMeta },
+    "a-other": { id: "a-other", provider: "other-acp", status: "idle", workspaceId: "ws-1", metadata: pollutedMeta },
+    "a-archived": {
+      id: "a-archived",
+      provider: "antigravity",
+      status: "closed",
+      workspaceId: "ws-1",
+      archivedAt: "2026-12-17T00:00:00Z",
+      metadata: pollutedMeta,
+    },
+  };
+
+  // 1. Non-AGY, missing, archived, and unknown non-AGY providers return null and keep queries disabled (enabled: false)
+  for (const agentId of ["a-codex", "a-claude", "a-grok", "a-other", "a-archived", "a-missing"]) {
+    queryDataByKey.set(JSON.stringify(toolsExports.tasksQueryKey(host.id, agentId)), { data: { steps: sampleSteps } });
+    queryDataByKey.set(JSON.stringify(subExports.subagentsQueryKey(host.id, agentId)), {
+      data: { status: "ready", rootConversationId: "root", items: sampleSubagentsRunning },
+    });
+    queryCalls = [];
+    accountsCalls = [];
+    resetRenderHooks();
+    const taskEl = toolsExports.TaskComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId, openScreen: noop, openPopover: noop });
+    assert.equal(taskEl, null, `TaskComposerPill must hide for ${agentId}`);
+    assert.equal(queryCalls[0]?.enabled, false, `TaskComposerPill query must be disabled for ${agentId}`);
+
+    queryCalls = [];
+    resetRenderHooks();
+    const subEl = subExports.SubagentComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId, openScreen: noop, openPopover: noop, client: workspaceClient });
+    assert.equal(subEl, null, `SubagentComposerPill must hide for ${agentId}`);
+    assert.equal(queryCalls[0]?.enabled, false, `SubagentComposerPill query must be disabled for ${agentId}`);
+
+    if (agentId === "a-codex" || agentId === "a-claude" || agentId === "a-grok" || agentId === "a-archived" || agentId === "a-missing") {
+      assert.equal(accountsCalls.every((c) => c.enabled === false), true, `Known non-AGY/missing/archived ${agentId} should not trigger accounts.list RPC`);
+    }
+  }
+
+  // While accounts.list is still loading (data undefined, no error), unknown custom provider with polluted metadata stays disabled
+  accountsQueryResult = { data: undefined, error: null, isError: false };
+  queryCalls = [];
+  resetRenderHooks();
+  assert.equal(
+    toolsExports.TaskComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId: "a-other", openScreen: noop, openPopover: noop }),
+    null,
+  );
+  assert.equal(queryCalls[0]?.enabled, false);
+  accountsQueryResult = { data: { providers: ["agy-acp"] }, error: null, isError: false };
+
+  // 2. Managed AGY session (both direct antigravity and custom alias agy-acp): hides on loading, error without data, unavailable/unsupported, and 0 items; stops idle polling
+  for (const agentId of ["a-agy", "a-alias"]) {
+    // Loading (no data)
+    queryDataByKey.set(JSON.stringify(toolsExports.tasksQueryKey(host.id, agentId)), { data: undefined, isPending: true, error: null });
+    queryDataByKey.set(JSON.stringify(subExports.subagentsQueryKey(host.id, agentId)), { data: undefined, isPending: true, error: null });
+    queryCalls = [];
+    resetRenderHooks();
+    assert.equal(toolsExports.TaskComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId, openScreen: noop, openPopover: noop }), null);
+    assert.equal(queryCalls[0]?.enabled, true);
+
+    queryCalls = [];
+    resetRenderHooks();
+    assert.equal(subExports.SubagentComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId, openScreen: noop, openPopover: noop, client: workspaceClient }), null);
+    assert.equal(queryCalls[0]?.enabled, true);
+
+    // Error without data
+    queryDataByKey.set(JSON.stringify(toolsExports.tasksQueryKey(host.id, agentId)), { data: undefined, isPending: false, error: new Error("offline") });
+    queryDataByKey.set(JSON.stringify(subExports.subagentsQueryKey(host.id, agentId)), { data: undefined, isPending: false, error: new Error("offline") });
+    resetRenderHooks();
+    assert.equal(toolsExports.TaskComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId, openScreen: noop, openPopover: noop }), null);
+    resetRenderHooks();
+    assert.equal(subExports.SubagentComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId, openScreen: noop, openPopover: noop, client: workspaceClient }), null);
+
+    // 0 tasks & 0 subagents: both return null AND both stop polling (refetchInterval === false) when idle
+    queryDataByKey.set(JSON.stringify(toolsExports.tasksQueryKey(host.id, agentId)), { data: { steps: [] }, isPending: false, error: null });
+    queryDataByKey.set(JSON.stringify(subExports.subagentsQueryKey(host.id, agentId)), {
+      data: { status: "ready", rootConversationId: "root", items: [] },
+      isPending: false,
+      error: null,
+    });
+    queryCalls = [];
+    resetRenderHooks();
+    assert.equal(toolsExports.TaskComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId, openScreen: noop, openPopover: noop }), null);
+    assert.equal(queryCalls[0]?.refetchInterval?.({ state: { data: { steps: [] }, status: "success", error: null } }), false);
+
+    queryCalls = [];
+    resetRenderHooks();
+    assert.equal(subExports.SubagentComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId, openScreen: noop, openPopover: noop, client: workspaceClient }), null);
+    assert.equal(
+      queryCalls[0]?.refetchInterval?.({
+        state: { data: { status: "ready", rootConversationId: "root", items: [] }, status: "success", error: null },
+      }),
+      false,
+    );
+
+    // Unavailable / unsupported status hides subagent pill
+    for (const status of ["unavailable", "unsupported"] as const) {
+      queryDataByKey.set(JSON.stringify(subExports.subagentsQueryKey(host.id, agentId)), {
+        data: { status, rootConversationId: null, items: sampleSubagentsRunning },
+        isPending: false,
+        error: null,
+      });
+      resetRenderHooks();
+      assert.equal(
+        subExports.SubagentComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId, openScreen: noop, openPopover: noop, client: workspaceClient }),
+        null,
+      );
+    }
+  }
+
+  // Verify taskListRefetchInterval branches directly
+  assert.equal(toolsExports.taskListRefetchInterval({ agentStatus: "running", hasData: true, hasError: false }), 4_000);
+  assert.equal(toolsExports.taskListRefetchInterval({ agentStatus: "running", hasData: false, hasError: true }), 15_000);
+  assert.equal(toolsExports.taskListRefetchInterval({ agentStatus: "idle", hasData: true, hasError: false }), false);
+  assert.equal(toolsExports.taskListRefetchInterval({ agentStatus: "closed", hasData: true, hasError: false }), false);
+
+  // 3. running -> idle transition triggers one catch-up refetch for both tasks and subagents, without false refetch on agentId switch
+  queryRefetchCounts.clear();
+  queryDataByKey.set(JSON.stringify(toolsExports.tasksQueryKey(host.id, "a-agy")), { data: { steps: [] } });
+  queryDataByKey.set(JSON.stringify(subExports.subagentsQueryKey(host.id, "a-agy")), {
+    data: { status: "ready", rootConversationId: "root", items: [] },
+  });
+  agentsById["a-agy"]!.status = "running";
+  resetRenderHooks();
+  beginRender();
+  toolsExports.TaskComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId: "a-agy", openScreen: noop, openPopover: noop });
+  assert.equal(queryRefetchCounts.get(JSON.stringify(toolsExports.tasksQueryKey(host.id, "a-agy"))) ?? 0, 0);
+  agentsById["a-agy"]!.status = "idle";
+  beginRender();
+  toolsExports.TaskComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId: "a-agy", openScreen: noop, openPopover: noop });
+  assert.equal(queryRefetchCounts.get(JSON.stringify(toolsExports.tasksQueryKey(host.id, "a-agy"))), 1);
+
+  queryRefetchCounts.clear();
+  agentsById["a-agy"]!.status = "running";
+  resetRenderHooks();
+  beginRender();
+  subExports.SubagentComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId: "a-agy", openScreen: noop, openPopover: noop, client: workspaceClient });
+  assert.equal(queryRefetchCounts.get(JSON.stringify(subExports.subagentsQueryKey(host.id, "a-agy"))) ?? 0, 0);
+  agentsById["a-agy"]!.status = "idle";
+  beginRender();
+  subExports.SubagentComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId: "a-agy", openScreen: noop, openPopover: noop, client: workspaceClient });
+  assert.equal(queryRefetchCounts.get(JSON.stringify(subExports.subagentsQueryKey(host.id, "a-agy"))), 1);
+
+  // Switching from running a-agy to idle a-alias must NOT spuriously trigger transition refetch on a-alias
+  queryRefetchCounts.clear();
+  agentsById["a-agy"]!.status = "running";
+  agentsById["a-alias"]!.status = "idle";
+  resetRenderHooks();
+  beginRender();
+  subExports.SubagentComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId: "a-agy", openScreen: noop, openPopover: noop, client: workspaceClient });
+  beginRender();
+  subExports.SubagentComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId: "a-alias", openScreen: noop, openPopover: noop, client: workspaceClient });
+  assert.equal(queryRefetchCounts.get(JSON.stringify(subExports.subagentsQueryKey(host.id, "a-alias"))) ?? 0, 0);
+  agentsById["a-agy"]!.status = "idle";
+
+  // 4. Non-empty tasks & subagents render ComposerPill and openPopover works with context-free PluginComposerPillPopoverProps
+  queryDataByKey.set(JSON.stringify(toolsExports.tasksQueryKey(host.id, "a-agy")), { data: { steps: sampleSteps }, isPending: false, error: null });
+  let capturedTaskPopover: ((props: Record<string, unknown>) => unknown) | null = null;
+  resetRenderHooks();
+  const renderedTaskPill = toolsExports.TaskComposerPill({
+    theme,
+    host,
+    layout,
+    workspaceId: "ws-1",
+    agentId: "a-agy",
+    openScreen: noop,
+    openPopover: (Content: (props: Record<string, unknown>) => unknown) => {
+      capturedTaskPopover = Content;
+    },
+  });
+  assert.ok(renderedTaskPill);
+  assert.equal(renderedTaskPill.type, MockComposerPill);
+  assert.equal(renderedTaskPill.props.icon, "ListChecks");
+  assert.equal(renderedTaskPill.props.label, "taskCount(done=2,total=3)");
+  (renderedTaskPill.props.onPress as () => void)();
+  assert.ok(capturedTaskPopover);
+
+  // Paseo 0.21 PluginComposerPillPopoverProps: NO context field, NO report callback
+  const pillPopoverProps = {
+    theme,
+    host,
+    layout,
+    close: noop,
+    openScreen: noop,
+    workspaceId: "ws-1",
+    agentId: "a-agy",
+  };
+  resetRenderHooks();
+  const taskPopoverEl = capturedTaskPopover!(pillPopoverProps);
+  assert.notEqual(taskPopoverEl, null, "TaskPopover must render for PluginComposerPillPopoverProps without context");
+  const taskPopoverNodes = collectTree(taskPopoverEl);
+  assert.ok(taskPopoverNodes.some((n) => n.type === MockPopoverShell));
+  assert.ok(taskPopoverNodes.some((n) => n.type === MockMeter), "TaskPopover must render StepList progress meter");
+  assert.equal(
+    toolsExports.TaskPopover({ context: "workspace", workspaceId: "ws-1", theme, host, layout, close: noop }),
+    null,
+    "TaskPopover must still return null for explicit non-agent context",
+  );
+  let reportedTasks: [number, number] | null = null;
+  resetRenderHooks();
+  const legacyTaskPopoverEl = toolsExports.TaskPopover({
+    context: "agent",
+    workspaceId: "ws-1",
+    agentId: "a-agy",
+    theme,
+    host,
+    layout,
+    close: noop,
+    report: (done: number, total: number) => {
+      reportedTasks = [done, total];
+    },
+  });
+  assert.notEqual(legacyTaskPopoverEl, null);
+  collectTree(legacyTaskPopoverEl);
+  assert.deepEqual(reportedTasks, [2, 3]);
+
+  // SubagentComposerPill with running > 0: accent-highlighted GitFork icon & subagentsRunning label
+  queryDataByKey.set(JSON.stringify(subExports.subagentsQueryKey(host.id, "a-agy")), {
+    data: { status: "ready", rootConversationId: uuidFor(200), items: sampleSubagentsRunning },
+    isPending: false,
+    error: null,
+  });
+  let capturedSubPopover: ((props: Record<string, unknown>) => unknown) | null = null;
+  resetRenderHooks();
+  const runningSubPill = subExports.SubagentComposerPill({
+    theme,
+    host,
+    layout,
+    workspaceId: "ws-1",
+    agentId: "a-agy",
+    openScreen: noop,
+    openPopover: (Content: (props: Record<string, unknown>) => unknown) => {
+      capturedSubPopover = Content;
+    },
+    client: workspaceClient,
+  });
+  assert.ok(runningSubPill);
+  assert.equal(runningSubPill.type, MockComposerPill);
+  assert.equal(runningSubPill.props.label, "subagentsRunning(running=1,total=2)");
+  assert.equal(typeof runningSubPill.props.icon, "function");
+  const runningIconEl = (runningSubPill.props.icon as (p: { size: number; color: string }) => { type: unknown; props: Record<string, unknown> })({
+    size: 14,
+    color: "#888",
+  });
+  assert.equal(runningIconEl.type, MockIcon);
+  assert.equal(runningIconEl.props.name, "GitFork");
+  assert.equal(runningIconEl.props.color, theme.colors.accent);
+  (runningSubPill.props.onPress as () => void)();
+  assert.ok(capturedSubPopover);
+
+  // Open SubagentPopover via captured openPopover callback using context-free PluginComposerPillPopoverProps
+  resetRenderHooks();
+  const subPopoverEl = capturedSubPopover!(pillPopoverProps);
+  assert.notEqual(subPopoverEl, null, "SubagentPopover must render for PluginComposerPillPopoverProps without context");
+  const subPopoverNodes = collectTree(subPopoverEl);
+  assert.ok(subPopoverNodes.some((n) => n.type === MockPopoverShell));
+  assert.deepEqual(
+    subPopoverNodes.filter((n) => n.type === MockButton).map((b) => b.props.label),
+    ["subagentOpenBeside", "subagentOpenTab", "subagentOpenDrawer"],
+  );
+  assert.equal(
+    subExports.SubagentPopover({ context: "workspace", workspaceId: "ws-1", theme, host, layout, close: noop }),
+    null,
+    "SubagentPopover must still return null for explicit non-agent context",
+  );
+
+  // SubagentComposerPill with running === 0: plain "GitFork" icon & subagentsTotal label
+  queryDataByKey.set(JSON.stringify(subExports.subagentsQueryKey(host.id, "a-agy")), {
+    data: { status: "ready", rootConversationId: uuidFor(200), items: sampleSubagentsDone },
+    isPending: false,
+    error: null,
+  });
+  resetRenderHooks();
+  const completedSubPill = subExports.SubagentComposerPill({
+    theme,
+    host,
+    layout,
+    workspaceId: "ws-1",
+    agentId: "a-agy",
+    openScreen: noop,
+    openPopover: noop,
+    client: workspaceClient,
+  });
+  assert.ok(completedSubPill);
+  assert.equal(completedSubPill.type, MockComposerPill);
+  assert.equal(completedSubPill.props.icon, "GitFork");
+  assert.equal(completedSubPill.props.label, "subagentsTotal(total=2)");
+
+  // 5. Timeline ToolCard syncs update_steps into tasks cache (without stale regression) and invalidates subagents query on invoke_subagent/manage_subagents/swarm
+  let boundToolCard: ((props: Record<string, unknown>) => unknown) | null = null;
+  const stopTools = toolsExports.contributeTools({
+    workspaceLayout: () => ({ open: noop }),
+    addTimelineTransformer: () => () => {},
+    addTimelineRenderer: (spec: { kind: string; Component: (props: Record<string, unknown>) => unknown }) => {
+      if (spec.kind === sharedTools.toolKind) boundToolCard = spec.Component;
+      return () => {};
+    },
+  });
+  try {
+    assert.ok(boundToolCard);
+    const renderToolCard = (props: Record<string, unknown>) => {
+      const wrapper = boundToolCard!(props) as { type: (p: Record<string, unknown>) => unknown; props: Record<string, unknown> };
+      return wrapper.type(wrapper.props);
+    };
+    const liveAgent = "a-live-sync";
+    agentsById[liveAgent] = { id: liveAgent, provider: "antigravity", status: "running", workspaceId: "ws-1", metadata: {} };
+    const taskKeyStr = JSON.stringify(toolsExports.tasksQueryKey(host.id, liveAgent));
+    queryDataByKey.set(taskKeyStr, { data: { steps: [] } });
+    setDataCalls = [];
+    invalidatedKeys = [];
+
+    // Before update_steps: TaskComposerPill is hidden (null)
+    resetRenderHooks();
+    assert.equal(
+      toolsExports.TaskComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId: liveAgent, openScreen: noop, openPopover: noop }),
+      null,
+    );
+
+    // Streaming update_steps immediately populates tasks cache so TaskComposerPill appears
+    const tNew = new Date("2026-12-17T12:00:00Z");
+    resetRenderHooks();
+    renderToolCard({
+      theme,
+      host,
+      layout,
+      agentId: liveAgent,
+      timestamp: tNew,
+      item: { type: "plugin", kind: sharedTools.toolKind, version: 1, data: { name: "update_steps", status: "running", steps: sampleSteps, detail: null } },
+    });
+    assert.equal(setDataCalls.length, 1);
+    assert.deepEqual(setDataCalls[0]?.key, [...toolsExports.tasksQueryKey(host.id, liveAgent)]);
+    assert.deepEqual(JSON.parse(JSON.stringify(setDataCalls[0]?.value)), { steps: sampleSteps });
+    assert.equal(invalidatedKeys.length, 0);
+
+    // TaskComposerPill immediately renders with updated step count from synced cache
+    resetRenderHooks();
+    const liveTaskPill = toolsExports.TaskComposerPill({ theme, host, layout, workspaceId: "ws-1", agentId: liveAgent, openScreen: noop, openPopover: noop });
+    assert.ok(liveTaskPill);
+    assert.equal(liveTaskPill.type, MockComposerPill);
+    assert.equal(liveTaskPill.props.label, "taskCount(done=2,total=3)");
+
+    // Completing update_steps invalidates tasks query to reconcile with daemon
+    resetRenderHooks();
+    renderToolCard({
+      theme,
+      host,
+      layout,
+      agentId: liveAgent,
+      timestamp: tNew,
+      item: { type: "plugin", kind: sharedTools.toolKind, version: 1, data: { name: "update_steps", status: "completed", steps: sampleSteps, detail: null } },
+    });
+    assert.equal(invalidatedKeys.length, 1);
+    assert.deepEqual(invalidatedKeys[0], [...toolsExports.tasksQueryKey(host.id, liveAgent)]);
+
+    // Mounting an older historical update_steps card does not overwrite newer tasks
+    setDataCalls = [];
+    invalidatedKeys = [];
+    resetRenderHooks();
+    renderToolCard({
+      theme,
+      host,
+      layout,
+      agentId: liveAgent,
+      timestamp: new Date("2026-12-17T11:00:00Z"),
+      item: {
+        type: "plugin",
+        kind: sharedTools.toolKind,
+        version: 1,
+        data: { name: "update_steps", status: "completed", steps: [{ title: "Stale step", status: "pending" }], detail: null },
+      },
+    });
+    assert.equal(setDataCalls.length, 0);
+    assert.equal(invalidatedKeys.length, 0);
+
+    // invoke_subagent, manage_subagents, and swarm cards immediately invalidate subagentsQueryKey
+    for (const [toolName, kind, action] of [
+      ["invoke_subagent", "invoke", "spawn"],
+      ["manage_subagents", "manage", "kill"],
+      ["swarm", "swarm", "add"],
+    ] as const) {
+      invalidatedKeys = [];
+      resetRenderHooks();
+      renderToolCard({
+        theme,
+        host,
+        layout,
+        agentId: liveAgent,
+        timestamp: new Date("2026-12-17T12:01:00Z"),
+        item: {
+          type: "plugin",
+          kind: sharedTools.toolKind,
+          version: 1,
+          data: {
+            name: toolName,
+            status: "completed",
+            steps: null,
+            detail: "ok",
+            subagent: {
+              kind,
+              action,
+              role: "Worker",
+              typeName: "self",
+              model: "gemini-4-neon",
+              prompt: "Run task",
+              tasks: [],
+              childConversationIds: [uuidFor(201)],
+            },
+          },
+        },
+      });
+      assert.equal(invalidatedKeys.length, 1, `${toolName} must invalidate subagents query`);
+      assert.deepEqual(invalidatedKeys[0], [...subExports.subagentsQueryKey(host.id, liveAgent)]);
+    }
+  } finally {
+    stopTools();
   }
 });

@@ -6,16 +6,19 @@ import {
   useTranslation,
   type PluginAgentPanelProps,
   type PluginButtonContentProps,
-  type PluginButtonIconProps,
   type PluginClientContext,
+  type PluginComposerPillItemProps,
+  type PluginComposerPillPopoverProps,
   type PluginHostProps,
+  type PluginIconProps,
   type PluginTabPlacement,
 } from "@getpaseo/plugin/client";
-import { copyText, Icon, Markdown, Modal, Select, useToast } from "@getpaseo/plugin/client/ui";
+import { ComposerPill, copyText, Icon, Markdown, Modal, Select, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
 import { z } from "zod";
+import { ACCOUNT, accountId, INITIAL_ROUTE, isAgy } from "../shared/accounts";
 import {
   listSubagents,
   readSubagent,
@@ -25,6 +28,7 @@ import {
   type SubagentSummary,
 } from "../shared/subagents";
 import { messages } from "./messages";
+import { useAccounts } from "./quotas";
 import {
   Badge,
   Button,
@@ -83,6 +87,87 @@ export function openSubagentInspector(options: OpenSubagentInspectorOptions): bo
   }
 }
 
+/* ─────────────────────────── AGY session gating ─────────────────────────── */
+
+export const KNOWN_NON_AGY_PROVIDERS = new Set([
+  "claude",
+  "codex",
+  "copilot",
+  "cursor",
+  "gemini",
+  "grok",
+  "kimi",
+  "kiro",
+  "minimax",
+  "omp",
+  "opencode",
+  "pi",
+  "zai",
+]);
+
+export function isKnownNonAgyProvider(provider: string | null | undefined): boolean {
+  if (!provider) return false;
+  const base = provider.split("/")[0]?.trim().toLowerCase() ?? "";
+  return KNOWN_NON_AGY_PROVIDERS.has(base);
+}
+
+export interface ManagedAgyAgentInput {
+  provider: string | null | undefined;
+  archivedAt?: string | null;
+  metadata?: Readonly<Record<string, unknown>> | null;
+}
+
+export function isManagedAgyAgent(
+  agent: ManagedAgyAgentInput | null | undefined,
+  options: { aliases?: readonly string[]; aliasesLoaded?: boolean } = {},
+): boolean {
+  if (!agent || agent.archivedAt) return false;
+  const aliases = options.aliases ?? [];
+  if (isAgy(agent.provider, aliases)) return true;
+  if (options.aliasesLoaded) return false;
+  if (isKnownNonAgyProvider(agent.provider)) return false;
+  return accountId.safeParse(agent.metadata?.[ACCOUNT]).success || !!agent.metadata?.[INITIAL_ROUTE];
+}
+
+export function useManagedAgyAgent(hostId: string, agentId: string): {
+  managed: boolean;
+  status: string | null | undefined;
+} {
+  const agent = useAgent(agentId, (entry) => ({
+    provider: entry.provider,
+    status: entry.status,
+    archivedAt: (entry as { archivedAt?: string | null }).archivedAt ?? null,
+    account: entry.metadata?.[ACCOUNT],
+    initialRoute: entry.metadata?.[INITIAL_ROUTE],
+  }));
+
+  const directAgy = Boolean(agent && !agent.archivedAt && isAgy(agent.provider));
+  const knownNonAgy = Boolean(agent && isKnownNonAgyProvider(agent.provider));
+  const needAliases = Boolean(agent && !agent.archivedAt && !directAgy && !knownNonAgy);
+  const accountsQuery = useAccounts(hostId, needAliases);
+  const aliases = accountsQuery.data?.providers ?? [];
+  const aliasesLoaded = accountsQuery.data !== undefined;
+  const aliasesPending = needAliases && !aliasesLoaded && !accountsQuery.isError && !accountsQuery.error;
+
+  const managed = aliasesPending
+    ? false
+    : isManagedAgyAgent(
+        agent
+          ? {
+              provider: agent.provider,
+              archivedAt: agent.archivedAt,
+              metadata: {
+                [ACCOUNT]: agent.account,
+                [INITIAL_ROUTE]: agent.initialRoute,
+              },
+            }
+          : null,
+        { aliases, aliasesLoaded },
+      );
+
+  return { managed, status: agent?.status };
+}
+
 /* ─────────────────────────── Shared query & formatting ─────────────────────────── */
 
 export function subagentsQueryKey(hostId: string, agentId: string) {
@@ -116,6 +201,7 @@ export function subagentListRefetchInterval({
   anyRunning,
   dataStatus,
   hasError = false,
+  itemCount,
 }: {
   agentStatus: string | null | undefined;
   interactive: boolean;
@@ -123,10 +209,12 @@ export function subagentListRefetchInterval({
   anyRunning: boolean;
   dataStatus?: SubagentListStatus | null;
   hasError?: boolean;
+  itemCount?: number | null;
 }): number | false {
   if (dataStatus === "unavailable" || dataStatus === "unsupported") return false;
   if (hasError && !hasData) return interactive ? 15_000 : 30_000;
   if (!anyRunning && agentStatus === "closed" && hasData) return false;
+  if (!interactive && hasData && itemCount === 0 && !anyRunning && agentStatus !== "running") return false;
   if (interactive || agentStatus === "running" || anyRunning) return 3_000;
   return 15_000;
 }
@@ -145,15 +233,21 @@ export function subagentDetailRefetchInterval({
   return 3_000;
 }
 
-export function useSubagentsList(hostId: string, agentId: string, interactive = false) {
+export function useSubagentsList(
+  hostId: string,
+  agentId: string,
+  interactive = false,
+  enabled = true,
+) {
   const agentStatus = useAgent(agentId, (agent) => agent.status);
   const fetchList = useRpc(listSubagents);
-  return useQuery({
+  const query = useQuery({
     queryKey: subagentsQueryKey(hostId, agentId),
     queryFn: () => fetchList({ agentId }),
+    enabled,
     staleTime: 1_500,
-    refetchInterval: (query) => {
-      const data = query.state.data;
+    refetchInterval: (q) => {
+      const data = q.state.data;
       const items = data?.items;
       const anyRunning = items?.some((entry) => entry.status === "running") ?? false;
       return subagentListRefetchInterval({
@@ -162,10 +256,33 @@ export function useSubagentsList(hostId: string, agentId: string, interactive = 
         hasData: !!data,
         anyRunning,
         dataStatus: data?.status,
-        hasError: query.state.status === "error" || !!query.state.error,
+        hasError: q.state.status === "error" || !!q.state.error,
+        itemCount: items?.length,
       });
     },
   });
+
+  const sessionKey = `${hostId}:${agentId}`;
+  const prevRef = useRef<{ key: string; status: string | null | undefined }>({
+    key: sessionKey,
+    status: agentStatus,
+  });
+  const { refetch } = query;
+  useEffect(() => {
+    const prev = prevRef.current;
+    prevRef.current = { key: sessionKey, status: agentStatus };
+    if (
+      enabled &&
+      prev.key === sessionKey &&
+      prev.status === "running" &&
+      agentStatus !== "running" &&
+      typeof refetch === "function"
+    ) {
+      void refetch();
+    }
+  }, [enabled, sessionKey, agentStatus, refetch]);
+
+  return query;
 }
 
 export function subagentTone(status: SubagentStatus): Tone {
@@ -240,52 +357,86 @@ export function compactToolSummary(summary: string | null | undefined, maxPathCh
   });
 }
 
-/* ─────────────────────────── Composer Pill Icon (Pure Watcher) ─────────────────────────── */
+/* ─────────────────────────── Declarative On-Demand Composer Pill ─────────────────────────── */
 
-export function SubagentPillIcon(
-  props: PluginButtonIconProps & { report(running: number, total: number): void },
-) {
-  if (props.context !== "agent") {
-    return <Icon name="GitFork" size={props.size} color={props.color} />;
-  }
-  return <AgentSubagentPillWatcher {...props} agentId={props.agentId} />;
-}
-
-function AgentSubagentPillWatcher({
-  host,
+export function SubagentComposerPill({
   theme,
+  host,
   agentId,
-  size,
-  color,
-  report,
-}: PluginHostProps & {
-  agentId: string;
-  size: number;
-  color: string;
-  report(running: number, total: number): void;
+  openPopover,
+  client,
+}: PluginComposerPillItemProps & {
+  client?: Pick<PluginClientContext, "workspaceLayout">;
 }) {
-  const query = useSubagentsList(host.id, agentId, false);
-  const items = query.data?.items;
-  const running = items?.filter((item) => item.status === "running").length ?? 0;
-  const total = items?.length ?? 0;
+  const { t } = useTranslation(messages);
+  const { managed } = useManagedAgyAgent(host.id, agentId);
+  const query = useSubagentsList(host.id, agentId, false, managed);
+  const data = query.data;
+  const items = data?.items;
+  const accentColor = theme.colors.accent;
 
-  useEffect(() => {
-    if (items) report(running, total);
-  }, [items, running, total, report]);
+  const renderRunningIcon = useCallback(
+    ({ size }: PluginIconProps) => <Icon name="GitFork" size={size} color={accentColor} />,
+    [accentColor],
+  );
 
-  return <Icon name="GitFork" size={size} color={running > 0 ? theme.colors.accent : color} />;
+  const renderPopover = useCallback(
+    (popoverProps: PluginComposerPillPopoverProps) => <SubagentPopover {...popoverProps} client={client} />,
+    [client],
+  );
+
+  if (
+    !managed ||
+    !data ||
+    data.status === "unavailable" ||
+    data.status === "unsupported" ||
+    !items ||
+    items.length === 0
+  ) {
+    return null;
+  }
+
+  const total = items.length;
+  const running = items.filter((item) => item.status === "running").length;
+  const label =
+    running > 0
+      ? t("subagentsRunning", { running, total })
+      : t("subagentsTotal", { total });
+
+  return (
+    <ComposerPill
+      icon={running > 0 ? renderRunningIcon : "GitFork"}
+      label={label}
+      onPress={() => openPopover(client ? renderPopover : SubagentPopover)}
+    />
+  );
 }
 
 /* ─────────────────────────── Composer Pill Popover ─────────────────────────── */
 
-export function SubagentPopover(
-  props: PluginButtonContentProps & {
-    client?: Pick<PluginClientContext, "workspaceLayout">;
-    report(running: number, total: number): void;
-  },
-) {
-  if (props.context !== "agent") return null;
-  return <SubagentPopoverBody {...props} agentId={props.agentId} workspaceId={props.workspaceId} />;
+export type SubagentPopoverProps = (PluginComposerPillPopoverProps | PluginButtonContentProps) & {
+  client?: Pick<PluginClientContext, "workspaceLayout">;
+  report?: (running: number, total: number) => void;
+};
+
+export function SubagentPopover(props: SubagentPopoverProps) {
+  if ("context" in props && props.context !== undefined && props.context !== "agent") {
+    return null;
+  }
+  const agentId = "agentId" in props ? props.agentId : undefined;
+  if (!agentId) return null;
+  return (
+    <SubagentPopoverBody
+      theme={props.theme}
+      host={props.host}
+      layout={props.layout}
+      close={props.close}
+      agentId={agentId}
+      workspaceId={props.workspaceId}
+      client={props.client}
+      report={props.report}
+    />
+  );
 }
 
 function SubagentPopoverBody({
@@ -302,7 +453,7 @@ function SubagentPopoverBody({
   workspaceId: string;
   client?: Pick<PluginClientContext, "workspaceLayout">;
   close(): void;
-  report(running: number, total: number): void;
+  report?: (running: number, total: number) => void;
 }) {
   const { t } = useTranslation(messages);
   const k = kit(theme);
@@ -314,7 +465,7 @@ function SubagentPopoverBody({
   const completed = items.filter((item) => item.status === "completed").length;
 
   useEffect(() => {
-    if (data?.items) report(running, data.items.length);
+    if (data?.items && report) report(running, data.items.length);
   }, [data?.items, running, report]);
 
   function inspect(childId: string | null, placement?: PluginTabPlacement) {

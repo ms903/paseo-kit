@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [维护指南](docs/maintenance.md) · [更新记录](CHANGELOG.md)
 
-本仓库由 ms903 维护，7 款主力插件均已在 **Paseo 0.21.3** 实测。 **Token Usage（`0.9.0`）** 支持跨所有已连接 Paseo 主机实时汇总 Token 用量、估算费用、会话性能与请求记录。**Antigravity 工作台（`0.11.2`）** 基于 Paseo `0.21` 布局与生命周期 API（要求 `paseo >= 0.21.0`、`app >= 0.20.0`）提供纯插件原生子代理左右并排分屏检视器（无需旧 `0.18` 宿主补丁）。这些插件统一采用适配 Paseo `0.21` 裸画布弹窗的浮层留白与下沉卡片规范。通过 Kit 注册表安装即可按各插件的正式 Release 独立更新。[Paseo v0.21.3](https://github.com/getpaseo/paseo/releases/tag/v0.21.3)
+本仓库由 ms903 维护，7 款主力插件均已在 **Paseo 0.21.3** 实测。 **Token Usage（`0.9.0`）** 支持跨所有已连接 Paseo 主机实时汇总 Token 用量、估算费用、会话性能与请求记录。**Antigravity 工作台（`0.11.3`）** 基于 Paseo `0.21` 布局、声明式胶囊与生命周期 API（要求 `paseo >= 0.21.0`、`app >= 0.20.0`）提供纯插件原生子代理左右并排分屏检视器（无需旧 `0.18` 宿主补丁），保留「账号」胶囊常驻并将「任务」与「子代理」胶囊改为按需显示。这些插件统一采用适配 Paseo `0.21` 裸画布弹窗的浮层留白与下沉卡片规范。通过 Kit 注册表安装即可按各插件的正式 Release 独立更新。[Paseo v0.21.3](https://github.com/getpaseo/paseo/releases/tag/v0.21.3)
 
 | 插件 | 用途 | 使用条件 |
 | --- | --- | --- |
@@ -12,7 +12,7 @@
 | [host-monitor](plugins/host-monitor) | 在侧边栏查看所选主机的 CPU、内存、磁盘、网络和 GPU 指标 | GPU 指标取决于主机硬件及驱动 |
 | [Colab 状态](plugins/colab-status) | 左下角显示剩余计算单元（CU）和运行中的云端机器，点开查看各账号的余额、消耗速率和机器列表 | Ubuntu daemon 上已安装并授权 colab-ctl |
 | [ccusage-stats](plugins/ccusage-stats) | 跨已连接主机实时汇总或按单机筛选各 Agent 用量趋势、「按主机」分布、首 token 延迟、子 Agent 状态与 14 天性能对比；查询跨机 Antigravity、Codex、Grok 请求记录、只读预览与缓存异常 | Paseo 0.21.0+（App 0.20.0+）；各 daemon 使用 npm 安装锁定的 ccusage 运行时依赖 |
-| [Antigravity 工作台](plugins/antigravity-accounts) | 多账号、实时额度、自动换号、任务、原生子代理并排分屏检视器、会话产物和附件 | Ubuntu daemon，Paseo 0.21.0 及以上（App 0.20.0+）；可运行 `paseo plugin require antigravity-accounts` 启用必选插件保护 |
+| [Antigravity 工作台](plugins/antigravity-accounts) | 多账号、实时额度、自动换号、按需显示任务与原生子代理并排分屏检视器、会话产物和附件 | Ubuntu daemon，Paseo 0.21.0 及以上（App 0.20.0+）；可运行 `paseo plugin require antigravity-accounts` 启用必选插件保护 |
 
 ## 退役归档与兼容
 

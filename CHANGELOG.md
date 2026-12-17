@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-17 Antigravity 工作台 (antigravity-accounts) 0.11.3 任务与子代理胶囊按需显示
+
+- **任务与子代理胶囊按需显示**：保留「账号」（`agy-account`）胶囊常驻显示，将「任务」（`agy-tasks`）与「子代理」（`agy-subagents`）胶囊迁移至 Paseo `0.21` 声明式 `addComposerPillItem` + `ComposerPill`。受管 AGY 会话在无任务步骤或无内置子代理时自动隐藏不占位；一旦会话通过 `update_steps` 或 `invoke_subagent` / `/swarm` 产生任务或内置子代理，对应胶囊立即自动浮现。
+- **零非 AGY 误触发与空闲停轮询**：两个声明式胶囊基于 `useAgent` 与账号列表自定义 AGY `aliases` 门控，非 AGY 会话（含残留历史 metadata）、不存在或已归档会话直接隐藏且保持底层查询 `enabled: false`；空闲且无任务／无内置子代理的 AGY 会话首次查询完成后停止后台轮询，回合由运行态切回非运行态时补刷一次，并在时间线 `ToolCard` 渲染或更新 `update_steps`、`invoke_subagent`、`manage_subagents`、`swarm` 时即时同步或失效对应查询缓存。
+- **弹窗 Props 兼容**：`TaskPopover` 与 `SubagentPopover` 同时兼容 Paseo `0.21` `PluginComposerPillPopoverProps` 与旧版 `PluginButtonContentProps`，点击声明式 `ComposerPill` 可直接展开任务清单或子代理列表与分屏检视入口。
+
 ## 2026-12-17 会话管理 (heartbeat-status) 退役归档
 
 Paseo `0.21+` 已在侧栏原生显示子 Agent（`◌`）与定时心跳（`♡`）计数，点击输入框上方的心跳胶囊即可打开「管理心跳」弹窗。会话管理（`heartbeat-status`）退役归档，已安装用户可停用插件或运行 `paseo plugin remove heartbeat-status`。

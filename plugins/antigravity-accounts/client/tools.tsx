@@ -1,17 +1,19 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   useAgent,
   useRpc,
   useTranslation,
   type PluginButtonContentProps,
   type PluginClientContext,
+  type PluginComposerPillItemProps,
+  type PluginComposerPillPopoverProps,
   type PluginHostProps,
   type PluginTabPlacement,
   type PluginTimelineItemProps,
 } from "@getpaseo/plugin/client";
-import { Icon, Markdown } from "@getpaseo/plugin/client/ui";
+import { ComposerPill, Icon, Markdown } from "@getpaseo/plugin/client/ui";
 import { compactTool, tasks, toolCard, toolKind, type Step, type SubagentToolMeta, type ToolCardData } from "../shared/tools";
 import type { SubagentStatus, SubagentSummary } from "../shared/subagents";
 import { messages } from "./messages";
@@ -20,7 +22,9 @@ import {
   openSubagentInspector,
   shortModelName,
   SubagentInspectorModal,
+  subagentsQueryKey,
   subagentTone,
+  useManagedAgyAgent,
   useSubagentsList,
 } from "./subagents";
 import {
@@ -528,17 +532,139 @@ function SubagentControlCard({
   );
 }
 
+const latestTaskCardTs = new Map<string, number>();
+
+function recordLatestTaskCard(sessionKey: string, ts: number) {
+  latestTaskCardTs.delete(sessionKey);
+  latestTaskCardTs.set(sessionKey, ts);
+  if (latestTaskCardTs.size > 200) {
+    const oldest = latestTaskCardTs.keys().next().value;
+    if (oldest !== undefined) latestTaskCardTs.delete(oldest);
+  }
+}
+
+export function tasksQueryKey(hostId: string, agentId: string) {
+  return ["kit-agy-tasks", hostId, agentId] as const;
+}
+
+export function taskListRefetchInterval({
+  agentStatus,
+  hasData,
+  hasError = false,
+}: {
+  agentStatus: string | null | undefined;
+  hasData: boolean;
+  hasError?: boolean;
+}): number | false {
+  if (agentStatus === "running") {
+    return hasError && !hasData ? 15_000 : 4_000;
+  }
+  if (hasData) return false;
+  return hasError ? 15_000 : false;
+}
+
+export function useTasksList(hostId: string, agentId: string, enabled = true) {
+  const agentStatus = useAgent(agentId, (agent) => agent.status);
+  const read = useRpc(tasks);
+  const query = useQuery({
+    queryKey: tasksQueryKey(hostId, agentId),
+    queryFn: () => read({ agentId }),
+    enabled,
+    staleTime: 1_000,
+    refetchInterval: (q) =>
+      taskListRefetchInterval({
+        agentStatus,
+        hasData: q.state.data !== undefined,
+        hasError: q.state.status === "error" || !!q.state.error,
+      }),
+  });
+
+  const sessionKey = `${hostId}:${agentId}`;
+  const prevRef = useRef<{ key: string; status: string | null | undefined }>({
+    key: sessionKey,
+    status: agentStatus,
+  });
+  const { refetch } = query;
+  useEffect(() => {
+    const prev = prevRef.current;
+    prevRef.current = { key: sessionKey, status: agentStatus };
+    if (
+      enabled &&
+      prev.key === sessionKey &&
+      prev.status === "running" &&
+      agentStatus !== "running" &&
+      typeof refetch === "function"
+    ) {
+      void refetch();
+    }
+  }, [enabled, sessionKey, agentStatus, refetch]);
+
+  return query;
+}
+
 function ToolCard({
   theme,
   host,
   layout,
   agentId,
   item,
+  timestamp,
   client,
 }: PluginTimelineItemProps<ToolCardData> & { client: Pick<PluginClientContext, "workspaceLayout"> }) {
   const { t } = useTranslation(messages);
+  const queryClient = useQueryClient();
   const [expanded, setExpanded] = useState(false);
   const { steps, name, detail, subagent } = item.data;
+
+  const isSubagentTool = name === "invoke_subagent" || name === "manage_subagents" || name === "swarm";
+  const stepsRef = useRef(steps);
+  stepsRef.current = steps;
+  const stepsSignature =
+    name === "update_steps" && steps
+      ? `${item.data.status}\n${steps.map((entry) => `${entry.status}:${entry.title}`).join("\n")}`
+      : null;
+  const subagentSignature = isSubagentTool
+    ? `${name}:${item.data.status}:${subagent?.action ?? ""}:${subagent?.childConversationIds.join(",") ?? ""}:${detail ?? ""}`
+    : null;
+  const cardTimestampMs =
+    timestamp instanceof Date && Number.isFinite(timestamp.getTime())
+      ? timestamp.getTime()
+      : 0;
+
+  useEffect(() => {
+    const currentSteps = stepsRef.current;
+    if (name !== "update_steps" || !currentSteps || stepsSignature === null) return;
+    const key = tasksQueryKey(host.id, agentId);
+    const sessionKey = `${host.id}:${agentId}`;
+    const prevTs = latestTaskCardTs.get(sessionKey);
+    if (prevTs !== undefined && cardTimestampMs < prevTs) return;
+    recordLatestTaskCard(sessionKey, cardTimestampMs);
+    const existing =
+      typeof queryClient.getQueryData === "function"
+        ? queryClient.getQueryData<{ steps: Step[] }>(key)
+        : undefined;
+    const sameSteps =
+      existing !== undefined &&
+      existing.steps.length === currentSteps.length &&
+      existing.steps.every((entry, idx) => entry.title === currentSteps[idx]?.title && entry.status === currentSteps[idx]?.status);
+    const isFreshOrAdvancing =
+      item.data.status === "running" ||
+      prevTs !== undefined ||
+      !existing ||
+      existing.steps.length === 0 ||
+      Math.abs(Date.now() - cardTimestampMs) < 60_000;
+    if (!sameSteps && isFreshOrAdvancing && typeof queryClient.setQueryData === "function") {
+      queryClient.setQueryData(key, { steps: currentSteps });
+    }
+    if (item.data.status === "completed" && isFreshOrAdvancing && typeof queryClient.invalidateQueries === "function") {
+      void queryClient.invalidateQueries({ queryKey: key });
+    }
+  }, [name, stepsSignature, item.data.status, host.id, agentId, cardTimestampMs, queryClient]);
+
+  useEffect(() => {
+    if (!isSubagentTool || typeof queryClient.invalidateQueries !== "function") return;
+    void queryClient.invalidateQueries({ queryKey: subagentsQueryKey(host.id, agentId) });
+  }, [isSubagentTool, subagentSignature, host.id, agentId, queryClient]);
 
   if (subagent && (name === "invoke_subagent" || (name === "swarm" && subagent.action === "add"))) {
     return (
@@ -595,23 +721,55 @@ function ToolCard({
   );
 }
 
-export function TaskPopover(props: PluginButtonContentProps & { report(done: number, total: number): void }) {
-  if (props.context !== "agent") return null;
-  return <TaskSnapshot {...props} />;
+export function TaskComposerPill({ host, agentId, openPopover }: PluginComposerPillItemProps) {
+  const { t } = useTranslation(messages);
+  const { managed } = useManagedAgyAgent(host.id, agentId);
+  const result = useTasksList(host.id, agentId, managed);
+  const steps = result.data?.steps;
+
+  if (!managed || !steps || steps.length === 0) return null;
+
+  const done = steps.filter((entry) => entry.status === "done").length;
+  return (
+    <ComposerPill
+      icon="ListChecks"
+      label={t("taskCount", { done, total: steps.length })}
+      onPress={() => openPopover(TaskPopover)}
+    />
+  );
 }
 
-function TaskSnapshot({ theme, layout, agentId, host, report }: PluginHostProps & { agentId: string; report(done: number, total: number): void }) {
+export type TaskPopoverProps = (PluginComposerPillPopoverProps | PluginButtonContentProps) & {
+  report?: (done: number, total: number) => void;
+};
+
+export function TaskPopover(props: TaskPopoverProps) {
+  if ("context" in props && props.context !== undefined && props.context !== "agent") return null;
+  const agentId = "agentId" in props ? props.agentId : undefined;
+  if (!agentId) return null;
+  return (
+    <TaskSnapshot
+      theme={props.theme}
+      host={props.host}
+      layout={props.layout}
+      agentId={agentId}
+      report={props.report}
+    />
+  );
+}
+
+function TaskSnapshot({
+  theme,
+  layout,
+  agentId,
+  host,
+  report,
+}: PluginHostProps & { agentId: string; report?: (done: number, total: number) => void }) {
   const { t } = useTranslation(messages);
-  const read = useRpc(tasks);
-  const result = useQuery({
-    queryKey: ["kit-agy-tasks", host.id, agentId],
-    queryFn: () => read({ agentId }),
-    staleTime: 1_000,
-    refetchInterval: (query) => (query.state.error && !query.state.data ? 15_000 : 4_000),
-  });
+  const result = useTasksList(host.id, agentId, true);
   const entries = result.data?.steps;
   useEffect(() => {
-    if (entries) report(entries.filter(({ status }) => status === "done").length, entries.length);
+    if (entries && report) report(entries.filter(({ status }) => status === "done").length, entries.length);
   }, [entries, report]);
   return (
     <PopoverShell theme={theme} compact={layout.compact} width={328} minWidth={280} gap={10}>

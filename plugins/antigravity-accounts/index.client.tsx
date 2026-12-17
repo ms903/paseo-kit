@@ -1,32 +1,15 @@
 import { contributeArtifacts } from "./client/artifacts/module";
-import type { PluginClientContext } from "@getpaseo/plugin/client";
+import type { PluginClientContext, PluginComposerPillItemProps } from "@getpaseo/plugin/client";
 import { AccountPopover, AccountsScreen, AccountsSettingsScreen, DraftAccount, QuotaShortcut } from "./client/accounts";
-import { SubagentPillIcon, SubagentPopover, subagentPanelParams, SubagentsPanel } from "./client/subagents";
-import { contributeTools, TaskPopover } from "./client/tools";
+import {
+  isManagedAgyAgent,
+  SubagentComposerPill,
+  subagentPanelParams,
+  SubagentsPanel,
+} from "./client/subagents";
+import { contributeTools, TaskComposerPill } from "./client/tools";
 import { messages } from "./client/messages";
-import { ACCOUNT, accountId, INITIAL_ROUTE, isAgy, list, refreshQuotas, sessionAccount, sessionSwitch } from "./shared/accounts";
-
-const KNOWN_NON_AGY_PROVIDERS = new Set([
-  "claude",
-  "codex",
-  "copilot",
-  "cursor",
-  "gemini",
-  "grok",
-  "kimi",
-  "kiro",
-  "minimax",
-  "omp",
-  "opencode",
-  "pi",
-  "zai",
-]);
-
-function isKnownNonAgyProvider(provider: string | null | undefined): boolean {
-  if (!provider) return false;
-  const base = provider.split("/")[0]?.trim().toLowerCase() ?? "";
-  return KNOWN_NON_AGY_PROVIDERS.has(base);
-}
+import { isAgy, list, refreshQuotas, sessionAccount, sessionSwitch } from "./shared/accounts";
 
 type AgentEntry = {
   id: string;
@@ -39,7 +22,7 @@ type AgentEntry = {
 
 export default function contribute(client: PluginClientContext) {
   const lifetime = new AbortController();
-  const pills = new Map<string, { workspaceId: string; handles: ReturnType<PluginClientContext["addComposerPill"]>[] }>();
+  const pills = new Map<string, { workspaceId: string; handle: ReturnType<PluginClientContext["addComposerPill"]> }>();
   const knownAgents = new Map<string, AgentEntry>();
   let revision = 0;
   let aliases: readonly string[] = [];
@@ -48,15 +31,12 @@ export default function contribute(client: PluginClientContext) {
   let aliasRequest: Promise<boolean> | undefined;
 
   function remove(id: string) {
-    pills.get(id)?.handles.forEach((pill) => pill.remove());
+    pills.get(id)?.handle.remove();
     pills.delete(id);
   }
 
   function isManagedAgent(agent: AgentEntry): boolean {
-    if (isAgy(agent.provider, aliases)) return true;
-    if (aliasesLoaded) return false;
-    if (isKnownNonAgyProvider(agent.provider)) return false;
-    return accountId.safeParse(agent.metadata?.[ACCOUNT]).success || !!agent.metadata?.[INITIAL_ROUTE];
+    return isManagedAgyAgent(agent, { aliases, aliasesLoaded });
   }
 
   function add(agent: AgentEntry) {
@@ -71,56 +51,17 @@ export default function contribute(client: PluginClientContext) {
       if (existing.workspaceId === agent.workspaceId) return;
       remove(agent.id);
     }
-    let prevTaskDone = -1;
-    let prevTaskTotal = -1;
-    const taskPill = client.addComposerPill({
-      id: "agy-tasks", agentId: agent.id, workspaceId: agent.workspaceId,
-      button: { title: messages.message("tasks"), icon: "ListChecks",
-        behavior: { kind: "popover", Content: (props) => <TaskPopover {...props} report={reportTasks} /> } },
-    });
-    function reportTasks(done: number, total: number) {
-      if (done === prevTaskDone && total === prevTaskTotal) return;
-      prevTaskDone = done;
-      prevTaskTotal = total;
-      taskPill.update({ label: total ? messages.message("taskCount", { done, total }) : messages.message("tasks") });
-    }
-    let prevSubRunning = -1;
-    let prevSubTotal = -1;
-    const subagentPill = client.addComposerPill({
-      id: "agy-subagents", agentId: agent.id, workspaceId: agent.workspaceId,
-      button: {
-        title: messages.message("subagents"),
-        icon: (props) => <SubagentPillIcon {...props} report={reportSubagents} />,
-        behavior: { kind: "popover", Content: (props) => <SubagentPopover {...props} client={client} report={reportSubagents} /> },
-      },
-    });
-    function reportSubagents(running: number, total: number) {
-      if (running === prevSubRunning && total === prevSubTotal) return;
-      prevSubRunning = running;
-      prevSubTotal = total;
-      subagentPill.update({
-        label: total === 0
-          ? messages.message("subagents")
-          : running > 0
-            ? messages.message("subagentsRunning", { running, total })
-            : messages.message("subagentsTotal", { total }),
-      });
-    }
     pills.set(agent.id, {
       workspaceId: agent.workspaceId,
-      handles: [
-        client.addComposerPill({
-          id: "agy-account",
-          agentId: agent.id,
-          workspaceId: agent.workspaceId,
-          button: {
-            title: messages.message("title"), icon: "UserRound", label: messages.message("choose"),
-            behavior: { kind: "popover", Content: AccountPopover },
-          },
-        }),
-        taskPill,
-        subagentPill,
-      ],
+      handle: client.addComposerPill({
+        id: "agy-account",
+        agentId: agent.id,
+        workspaceId: agent.workspaceId,
+        button: {
+          title: messages.message("title"), icon: "UserRound", label: messages.message("choose"),
+          behavior: { kind: "popover", Content: AccountPopover },
+        },
+      }),
     });
   }
 
@@ -220,9 +161,27 @@ export default function contribute(client: PluginClientContext) {
     if (!lifetime.signal.aborted) console.warn("Could not attach Antigravity account controls", error);
   });
 
+  function BoundSubagentComposerPill(props: PluginComposerPillItemProps) {
+    return <SubagentComposerPill {...props} client={client} />;
+  }
+
   const title = messages.message("title");
   const cleanup = [
     contributeTools(client),
+    ...(typeof client.addComposerPillItem === "function"
+      ? [
+          client.addComposerPillItem({
+            id: "agy-tasks",
+            title: messages.message("tasks"),
+            Component: TaskComposerPill,
+          }),
+          client.addComposerPillItem({
+            id: "agy-subagents",
+            title: messages.message("subagents"),
+            Component: BoundSubagentComposerPill,
+          }),
+        ]
+      : []),
     client.addAgentPanel({
       id: "subagents",
       title: messages.message("subagents"),
