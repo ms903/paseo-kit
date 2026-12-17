@@ -1654,7 +1654,7 @@ test("compactToolSummary, workspaceLayout beside split, dynamic tab.setTitle, cl
   );
   assert.equal(
     exports.subagentListRefetchInterval({ agentStatus: "idle", interactive: false, hasData: true, anyRunning: false }),
-    15_000,
+    false,
   );
   assert.equal(
     exports.subagentListRefetchInterval({ agentStatus: "running", interactive: false, hasData: true, anyRunning: false }),
@@ -1721,7 +1721,7 @@ test("compactToolSummary, workspaceLayout beside split, dynamic tab.setTitle, cl
     30_000,
   );
 
-  // Idle non-interactive sessions with itemCount === 0 stop polling completely (false)
+  // Non-interactive non-running sessions with no running subagents stop polling completely (false), regardless of itemCount or pending state
   assert.equal(
     exports.subagentListRefetchInterval({
       agentStatus: "idle",
@@ -1762,13 +1762,55 @@ test("compactToolSummary, workspaceLayout beside split, dynamic tab.setTitle, cl
     }),
     3_000,
   );
+  for (const status of ["idle", "closed", "error", "initializing"] as const) {
+    assert.equal(
+      exports.subagentListRefetchInterval({
+        agentStatus: status,
+        interactive: false,
+        hasData: true,
+        anyRunning: false,
+        itemCount: 2,
+      }),
+      false,
+    );
+    assert.equal(
+      exports.subagentListRefetchInterval({
+        agentStatus: status,
+        interactive: false,
+        hasData: false,
+        hasError: false,
+        anyRunning: false,
+      }),
+      false,
+    );
+  }
   assert.equal(
     exports.subagentListRefetchInterval({
       agentStatus: "idle",
       interactive: false,
       hasData: true,
-      anyRunning: false,
+      anyRunning: true,
       itemCount: 2,
+    }),
+    3_000,
+  );
+  assert.equal(
+    exports.subagentListRefetchInterval({
+      agentStatus: "idle",
+      interactive: false,
+      hasData: false,
+      hasError: true,
+      anyRunning: false,
+    }),
+    30_000,
+  );
+  assert.equal(
+    exports.subagentListRefetchInterval({
+      agentStatus: "idle",
+      interactive: true,
+      hasData: false,
+      hasError: true,
+      anyRunning: false,
     }),
     15_000,
   );
@@ -2265,6 +2307,7 @@ test("index.client excludes non-AGY providers with stale metadata, registers onl
         if (id === "./client/subagents") {
           return {
             isManagedAgyAgent: subMod.exports.isManagedAgyAgent,
+            notifyAccountsAliasesRecovered: subMod.exports.notifyAccountsAliasesRecovered,
             SubagentComposerPill: MockSubagentComposerPill,
             subagentPanelParams: {},
             SubagentsPanel: noop,
@@ -2349,6 +2392,10 @@ test("index.client excludes non-AGY providers with stale metadata, registers onl
   };
 
   const stop = contributeClient(clientMock);
+  const recoveryPulses: number[] = [];
+  const unsubscribeRecovery = (
+    subMod.exports.subscribeAccountsAliasesRecovered as (fn: (gen: number) => void) => () => void
+  )((gen) => recoveryPulses.push(gen));
   const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
   try {
@@ -2396,6 +2443,7 @@ test("index.client excludes non-AGY providers with stale metadata, registers onl
 
     assert.deepEqual(mountedAgents(), new Set(["a-agy", "a-alias"]));
     assert.deepEqual(pillIdsEverAdded, new Set(["agy-account"]));
+    assert.deepEqual(recoveryPulses, [1]);
 
     // Changing workspaceId on an existing AGY agent recreates its pills under the new workspaceId
     subscriber!.update({
@@ -2429,6 +2477,7 @@ test("index.client excludes non-AGY providers with stale metadata, registers onl
       { target: { panelId: "subagents", params: { agentId: "a-alias" } }, opts: { placement: { type: "beside" } } },
     ]);
   } finally {
+    unsubscribeRecovery();
     stop();
   }
   assert.deepEqual(removedDeclarativePills, new Set(["agy-tasks", "agy-subagents"]));
@@ -3757,6 +3806,510 @@ test("F1 & F2 regressions: in-flight initial RPC catches up after running->idle 
     assert.equal(subExports.SubagentComposerPill(baseProps(unknownAgent)), null);
     assert.equal(rpcCalls.get(`tools.tasks:${unknownAgent}`) ?? 0, 0);
     assert.equal(rpcCalls.get(`subagents.list:${unknownAgent}`) ?? 0, 0);
+  } finally {
+    stopTools();
+  }
+});
+
+test("C3 diagnostic regressions: alias recovery pulse & error self-healing timer in useManagedAgyAgent, and non-AGY ToolCard isolation", async () => {
+  const subagentsFile = path.join(process.cwd(), "plugins/antigravity-accounts/client/subagents.tsx");
+  const toolsFile = path.join(process.cwd(), "plugins/antigravity-accounts/client/tools.tsx");
+  const [subagentsSource, toolsSource] = await Promise.all([
+    readFile(subagentsFile, "utf8"),
+    readFile(toolsFile, "utf8"),
+  ]);
+  const [{ code: subagentsCode }, { code: toolsCode }] = await Promise.all([
+    transform(subagentsSource, { loader: "tsx", jsx: "automatic", format: "cjs", target: "es2022" }),
+    transform(toolsSource, { loader: "tsx", jsx: "automatic", format: "cjs", target: "es2022" }),
+  ]);
+
+  const sharedAccounts = await import("../plugins/antigravity-accounts/shared/accounts");
+  const sharedTools = await import("../plugins/antigravity-accounts/shared/tools");
+  const { createRequire } = await import("node:module");
+  const realZod = createRequire(path.join(process.cwd(), "plugins/antigravity-accounts/package.json"))("zod");
+
+  const noop = () => null;
+  const MockButton = Object.assign(() => null, { displayName: "Button" });
+  const MockIcon = Object.assign(() => null, { displayName: "Icon" });
+  const MockComposerPill = Object.assign(() => null, { displayName: "ComposerPill" });
+
+  // Fake timer registry to deterministically verify 10_000ms self-healing timer scheduling and cancellation
+  let nextTimerId = 1;
+  const scheduledTimers = new Map<number, { fn: () => void; delay: number; cleared: boolean }>();
+  const fakeSetTimeout = (fn: () => void, delay: number) => {
+    const id = nextTimerId++;
+    scheduledTimers.set(id, { fn, delay, cleared: false });
+    return id;
+  };
+  const fakeClearTimeout = (id: number) => {
+    const entry = scheduledTimers.get(id);
+    if (entry) entry.cleared = true;
+  };
+
+  type EffectSlot = { deps?: readonly unknown[]; cleanup?: (() => void) | void };
+  type HookState = {
+    refs: Array<{ current: unknown }>;
+    effects: EffectSlot[];
+  };
+  const instances = new Map<string, HookState>();
+  let activeInstance = "default";
+  let refIdx = 0;
+  let effectIdx = 0;
+
+  function beginInstance(name: string) {
+    activeInstance = name;
+    refIdx = 0;
+    effectIdx = 0;
+    if (!instances.has(name)) instances.set(name, { refs: [], effects: [] });
+  }
+  function unmountInstance(name: string) {
+    const state = instances.get(name);
+    if (!state) return;
+    for (const slot of state.effects) {
+      if (typeof slot.cleanup === "function") slot.cleanup();
+      slot.cleanup = undefined;
+    }
+    instances.delete(name);
+  }
+  function depsChanged(prev?: readonly unknown[], next?: readonly unknown[]): boolean {
+    if (!prev || !next || prev.length !== next.length) return true;
+    for (let i = 0; i < next.length; i += 1) {
+      if (!Object.is(prev[i], next[i])) return true;
+    }
+    return false;
+  }
+
+  type AgentStub = {
+    id: string;
+    provider: string;
+    status: "initializing" | "idle" | "running" | "error" | "closed";
+    workspaceId: string;
+    archivedAt?: string | null;
+    metadata: Record<string, unknown>;
+  };
+  const agentsById: Record<string, AgentStub> = {};
+
+  let accountsRefetchCalls: Array<unknown> = [];
+  let accountsState: {
+    data?: { providers?: string[] };
+    error: Error | null;
+    isError: boolean;
+    isFetching: boolean;
+    dataUpdatedAt: number;
+    errorUpdatedAt: number;
+    refetch: (opts?: unknown) => Promise<unknown>;
+  } = {
+    data: undefined,
+    error: new Error("accounts.list outage"),
+    isError: true,
+    isFetching: false,
+    dataUpdatedAt: 0,
+    errorUpdatedAt: 1,
+    refetch: async (opts?: unknown) => {
+      accountsRefetchCalls.push(opts);
+      return {};
+    },
+  };
+
+  const setDataCalls: Array<{ key: readonly unknown[]; value: unknown }> = [];
+  const invalidatedKeys: Array<readonly unknown[]> = [];
+  const enabledQueries: Array<{ queryKey: readonly unknown[]; enabled: boolean }> = [];
+  const rpcCalls: Array<{ name: string; agentId: string }> = [];
+
+  const queryClientMock = {
+    getQueryData: () => undefined,
+    setQueryData(key: readonly unknown[], value: unknown) {
+      setDataCalls.push({ key: [...key], value });
+    },
+    async invalidateQueries(opts: { queryKey: readonly unknown[] }) {
+      invalidatedKeys.push([...opts.queryKey]);
+    },
+  };
+
+  const reactMock = {
+    jsx: (type: unknown, props: unknown) => ({ type, props }),
+    jsxs: (type: unknown, props: unknown) => ({ type, props }),
+    Fragment: "Fragment",
+    useCallback: (fn: unknown) => fn,
+    useEffect: (fn: () => (() => void) | void, deps?: readonly unknown[]) => {
+      const state = instances.get(activeInstance)!;
+      const idx = effectIdx++;
+      const prev = state.effects[idx];
+      if (!prev || depsChanged(prev.deps, deps)) {
+        if (typeof prev?.cleanup === "function") prev.cleanup();
+        const cleanup = fn();
+        state.effects[idx] = { deps, cleanup };
+      }
+    },
+    useRef: (initial: unknown) => {
+      const state = instances.get(activeInstance)!;
+      const idx = refIdx++;
+      if (!state.refs[idx]) state.refs[idx] = { current: initial };
+      return state.refs[idx];
+    },
+    useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, noop],
+  };
+
+  function sharedRequire(id: string): unknown {
+    if (id === "zod") return realZod;
+    if (id === "react" || id === "react/jsx-runtime") return reactMock;
+    if (id === "react-native") {
+      return {
+        Pressable: "Pressable",
+        ScrollView: "ScrollView",
+        Text: "Text",
+        View: "View",
+        useWindowDimensions: () => ({ width: 800, height: 600 }),
+      };
+    }
+    if (id === "@tanstack/react-query") {
+      return {
+        useQueryClient: () => queryClientMock,
+        useQuery: (opts: { queryKey: readonly unknown[]; queryFn?: () => Promise<unknown>; enabled?: boolean }) => {
+          const enabled = opts.enabled ?? true;
+          enabledQueries.push({ queryKey: [...opts.queryKey], enabled });
+          if (enabled && typeof opts.queryFn === "function") {
+            void opts.queryFn();
+          }
+          return {
+            data: undefined,
+            isPending: false,
+            isFetching: false,
+            dataUpdatedAt: 0,
+            errorUpdatedAt: 0,
+            error: null,
+            refetch: async () => ({}),
+          };
+        },
+      };
+    }
+    if (id === "@getpaseo/plugin/client") {
+      return {
+        useAgent: (agentId: string, selector?: (agent: AgentStub) => unknown) => {
+          const entry = agentsById[agentId] ?? null;
+          if (!entry) return null;
+          return selector ? selector(entry) : entry;
+        },
+        useRpc: (contract: { name?: string }) => async (input: { agentId: string }) => {
+          rpcCalls.push({ name: contract?.name ?? "unknown", agentId: input.agentId });
+          return { status: "ready", rootConversationId: null, items: [] };
+        },
+        useTabState: (_t: unknown, _s: unknown, def: unknown) => [def, noop],
+        useTranslation: () => ({ t: (k: string) => k }),
+      };
+    }
+    if (id === "@getpaseo/plugin/client/ui") {
+      return {
+        ComposerPill: MockComposerPill,
+        copyText: async () => {},
+        Icon: MockIcon,
+        Markdown: "Markdown",
+        Modal: Object.assign(() => null, { Content: () => null }),
+        Select: "Select",
+        useToast: () => ({ show: noop, error: noop }),
+      };
+    }
+    if (id === "../shared/accounts") return sharedAccounts;
+    if (id === "../shared/subagents") return { listSubagents: { name: "subagents.list" }, readSubagent: { name: "subagents.read" } };
+    if (id === "../shared/tools") return sharedTools;
+    if (id === "../shared/routing") return { routingNote: {}, routingNoteKind: "kit-agy-routing" };
+    if (id === "./messages") return { messages: {} };
+    if (id === "./quotas") return { useAccounts: () => accountsState };
+    if (id === "./ui-kit") {
+      return {
+        Badge: noop,
+        Button: MockButton,
+        Card: noop,
+        Divider: noop,
+        Dot: noop,
+        EmptyState: noop,
+        IconButton: noop,
+        Meter: noop,
+        Notice: noop,
+        PanelHeader: noop,
+        PopoverShell: noop,
+        SectionTitle: noop,
+        Skeleton: noop,
+        font: {},
+        kit: () => ({
+          c: { fg: "#111", muted: "#666", faint: "#999", accent: "#06f", lineSoft: "#ddd", raised: "#fff", inset: "#f5f5f5", well: "#eee", bg: "#fff", hover: "#eee", press: "#ddd" },
+          tone: () => ({ fg: "#06f", soft: "#eef", line: "#06f" }),
+        }),
+        mono: () => ({}),
+        motion: () => ({}),
+        radius: { xs: 4, sm: 6, md: 8 },
+        space: { xs: 4, sm: 8, md: 12, lg: 16, xl: 20 },
+        tabular: {},
+      };
+    }
+    return undefined;
+  }
+
+  const subMod = { exports: {} as Record<string, unknown> };
+  runInNewContext(
+    subagentsCode,
+    {
+      module: subMod,
+      exports: subMod.exports,
+      Set,
+      Map,
+      Date,
+      Math,
+      setTimeout: fakeSetTimeout,
+      clearTimeout: fakeClearTimeout,
+      require(id: string) {
+        const resolved = sharedRequire(id);
+        if (resolved !== undefined) return resolved;
+        throw new Error(`Unexpected subagents import: ${id}`);
+      },
+    },
+    { filename: subagentsFile, timeout: 2_000 },
+  );
+
+  const toolsMod = { exports: {} as Record<string, unknown> };
+  runInNewContext(
+    toolsCode,
+    {
+      module: toolsMod,
+      exports: toolsMod.exports,
+      Set,
+      Map,
+      Date,
+      Math,
+      setTimeout: fakeSetTimeout,
+      clearTimeout: fakeClearTimeout,
+      require(id: string) {
+        if (id === "./subagents") return subMod.exports;
+        const resolved = sharedRequire(id);
+        if (resolved !== undefined) return resolved;
+        throw new Error(`Unexpected tools import: ${id}`);
+      },
+    },
+    { filename: toolsFile, timeout: 2_000 },
+  );
+
+  const subExports = subMod.exports as {
+    notifyAccountsAliasesRecovered: () => number;
+    useManagedAgyAgent: (hostId: string, agentId: string) => { managed: boolean; status: string | null | undefined };
+    subagentsQueryKey: (hostId: string, agentId: string) => readonly unknown[];
+  };
+  const toolsExports = toolsMod.exports as {
+    tasksQueryKey: (hostId: string, agentId: string) => readonly unknown[];
+    contributeTools: (client: Record<string, unknown>) => () => void;
+  };
+
+  // 1. Recovery pulse triggers immediate refetch when error-exhausted (isFetching === false) and cancels 10_000ms timer on recovery
+  agentsById["a-alias"] = { id: "a-alias", provider: "team-agy", status: "idle", workspaceId: "ws-1", metadata: {} };
+  beginInstance("alias-hook-1");
+  assert.equal(subExports.useManagedAgyAgent("h1", "a-alias").managed, false);
+  const activeTimers = () => [...scheduledTimers.values()].filter((entry) => !entry.cleared);
+  assert.equal(activeTimers().length, 1);
+  assert.equal(activeTimers()[0]?.delay, 10_000);
+
+  // Registration layer recovers -> recovery pulse fires -> immediate deduplicated refetch
+  accountsRefetchCalls = [];
+  subExports.notifyAccountsAliasesRecovered();
+  assert.equal(accountsRefetchCalls.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(accountsRefetchCalls[0])), { cancelRefetch: false });
+
+  // After accounts.list succeeds, managed flips true, 10s fallback timer is cleared, and further pulses do not refetch
+  accountsState = {
+    ...accountsState,
+    data: { providers: ["team-agy"] },
+    error: null,
+    isError: false,
+    isFetching: false,
+    dataUpdatedAt: 2,
+  };
+  beginInstance("alias-hook-1");
+  assert.equal(subExports.useManagedAgyAgent("h1", "a-alias").managed, true);
+  assert.equal(activeTimers().length, 0);
+  accountsRefetchCalls = [];
+  subExports.notifyAccountsAliasesRecovered();
+  assert.equal(accountsRefetchCalls.length, 0);
+  unmountInstance("alias-hook-1");
+
+  // 2. Pulse arriving while accountsQuery is in-flight defers and executes one catch-up refetch once isFetching ends without data,
+  //    and 10_000ms error self-healing timer fires independently when no pulse arrives and cleans up on unmount
+  scheduledTimers.clear();
+  accountsRefetchCalls = [];
+  accountsState = {
+    ...accountsState,
+    data: undefined,
+    error: null,
+    isError: false,
+    isFetching: true,
+    dataUpdatedAt: 0,
+    errorUpdatedAt: 0,
+  };
+  beginInstance("alias-hook-2");
+  assert.equal(subExports.useManagedAgyAgent("h1", "a-alias").managed, false);
+  assert.equal(activeTimers().length, 0);
+  subExports.notifyAccountsAliasesRecovered();
+  assert.equal(accountsRefetchCalls.length, 0, "must wait for in-flight accountsQuery before catching up");
+
+  // In-flight request finishes in error state: catch-up effect immediately triggers one refetch and arms 10s fallback timer
+  accountsState = {
+    ...accountsState,
+    data: undefined,
+    error: new Error("late failure"),
+    isError: true,
+    isFetching: false,
+    errorUpdatedAt: 3,
+  };
+  beginInstance("alias-hook-2");
+  subExports.useManagedAgyAgent("h1", "a-alias");
+  assert.equal(accountsRefetchCalls.length, 1);
+  assert.equal(activeTimers().length, 1);
+  assert.equal(activeTimers()[0]?.delay, 10_000);
+
+  // Triggering the 10_000ms self-healing timer calls refetch({ cancelRefetch: false })
+  activeTimers()[0]!.fn();
+  assert.equal(accountsRefetchCalls.length, 2);
+  unmountInstance("alias-hook-2");
+  assert.equal(activeTimers().length, 0, "unmount must clear pending self-healing timer");
+
+  // 3. Timeline ToolCard non-AGY isolation (codex, other-acp online, other-acp offline with stale metadata)
+  let boundToolCard: ((props: Record<string, unknown>) => unknown) | null = null;
+  const stopTools = toolsExports.contributeTools({
+    workspaceLayout: () => ({ open: noop }),
+    addTimelineTransformer: () => () => {},
+    addTimelineRenderer: (spec: { kind: string; Component: (props: Record<string, unknown>) => unknown }) => {
+      if (spec.kind === sharedTools.toolKind) boundToolCard = spec.Component;
+      return () => {};
+    },
+  });
+
+  function renderSubtree(node: unknown, instancePrefix: string, buttons: Array<Record<string, unknown>> = [], idx = { n: 0 }) {
+    if (!node) return buttons;
+    if (Array.isArray(node)) {
+      for (const item of node) renderSubtree(item, instancePrefix, buttons, idx);
+      return buttons;
+    }
+    if (typeof node === "object" && "type" in node && "props" in node) {
+      const el = node as { type: unknown; props: Record<string, unknown> };
+      if (el.type === MockButton) {
+        buttons.push(el.props);
+      } else if (typeof el.type === "function" && el.type !== MockIcon && el.type !== MockComposerPill) {
+        beginInstance(`${instancePrefix}#${idx.n++}`);
+        renderSubtree((el.type as (p: Record<string, unknown>) => unknown)(el.props), instancePrefix, buttons, idx);
+      }
+      renderSubtree(el.props.children, instancePrefix, buttons, idx);
+    }
+    return buttons;
+  }
+
+  const theme = { colors: { accent: "#3b82f6", foregroundMuted: "#666", statusSuccess: "#16a34a", statusDanger: "#dc2626" } };
+  const host = { id: "h1", label: "Host" };
+  const layout = { compact: false, platform: "android" as const };
+  const staleMeta = { "antigravity-accounts.account": "default", "antigravity-accounts.initialRoute": "default" };
+  const sampleSteps = [{ title: "Step 1", status: "done" as const }];
+
+  try {
+    assert.ok(boundToolCard);
+    const scenarios = [
+      { id: "a-codex-tl", provider: "codex", offline: false },
+      { id: "a-other-on-tl", provider: "other-acp", offline: false },
+      { id: "a-other-off-tl", provider: "other-acp", offline: true },
+    ] as const;
+
+    for (const sc of scenarios) {
+      agentsById[sc.id] = { id: sc.id, provider: sc.provider, status: "idle", workspaceId: "ws-1", metadata: staleMeta };
+      accountsState = sc.offline
+        ? { ...accountsState, data: undefined, error: new Error("offline"), isError: true, isFetching: false, errorUpdatedAt: 10 }
+        : { ...accountsState, data: { providers: ["team-agy"] }, error: null, isError: false, isFetching: false, dataUpdatedAt: 10 };
+
+      for (const toolData of [
+        {
+          name: "invoke_subagent",
+          status: "completed",
+          steps: null,
+          detail: "ok",
+          subagent: { kind: "invoke", action: "spawn", role: "Reviewer", typeName: "self", model: null, prompt: "Go", tasks: [], childConversationIds: [uuidFor(401)] },
+        },
+        {
+          name: "swarm",
+          status: "completed",
+          steps: null,
+          detail: "ok",
+          subagent: { kind: "swarm", action: "add", role: "Reviewer", typeName: "swarm", model: null, prompt: "Go", tasks: [], childConversationIds: [uuidFor(402)] },
+        },
+        {
+          name: "manage_subagents",
+          status: "completed",
+          steps: null,
+          detail: "ok",
+          subagent: { kind: "manage", action: "list", role: null, typeName: null, model: null, prompt: null, tasks: [], childConversationIds: [uuidFor(403)] },
+        },
+        {
+          name: "update_steps",
+          status: "completed",
+          steps: sampleSteps,
+          detail: null,
+        },
+      ]) {
+        setDataCalls.length = 0;
+        invalidatedKeys.length = 0;
+        enabledQueries.length = 0;
+        rpcCalls.length = 0;
+        const instKey = `non-agy-${sc.id}-${toolData.name}`;
+        const wrapper = boundToolCard!({
+          theme,
+          host,
+          layout,
+          agentId: sc.id,
+          timestamp: new Date("2026-12-17T13:00:00Z"),
+          item: { type: "plugin", kind: sharedTools.toolKind, version: 1, data: toolData },
+        });
+        const buttons = renderSubtree(wrapper, instKey);
+        assert.equal(rpcCalls.length, 0, `${sc.provider} (${sc.offline ? "offline" : "online"}) ${toolData.name} must issue 0 RPCs`);
+        assert.equal(setDataCalls.length, 0, `${sc.provider} ${toolData.name} must not write tasks cache`);
+        assert.equal(invalidatedKeys.length, 0, `${sc.provider} ${toolData.name} must not invalidate queries`);
+        assert.equal(enabledQueries.filter((q) => q.enabled).length, 0, `${sc.provider} ${toolData.name} must not mount enabled subagent queries`);
+        assert.equal(buttons.length, 0, `${sc.provider} ${toolData.name} must not expose subagent trace inspector buttons`);
+        for (const key of [...instances.keys()].filter((k) => k.startsWith(instKey))) unmountInstance(key);
+      }
+    }
+
+    // Custom AGY alias ToolCard: silent while accounts.list is pending, then syncs & mounts SubagentSpawnCard once managed flips true
+    const aliasCardAgent = "a-alias-deferred-card";
+    agentsById[aliasCardAgent] = { id: aliasCardAgent, provider: "team-agy", status: "idle", workspaceId: "ws-1", metadata: {} };
+    accountsState = { ...accountsState, data: undefined, error: null, isError: false, isFetching: true, dataUpdatedAt: 0 };
+    setDataCalls.length = 0;
+    invalidatedKeys.length = 0;
+    rpcCalls.length = 0;
+    const spawnCardProps = {
+      theme,
+      host,
+      layout,
+      agentId: aliasCardAgent,
+      timestamp: new Date("2026-12-17T13:05:00Z"),
+      item: {
+        type: "plugin",
+        kind: sharedTools.toolKind,
+        version: 1,
+        data: {
+          name: "invoke_subagent",
+          status: "completed",
+          steps: null,
+          detail: "ok",
+          subagent: { kind: "invoke", action: "spawn", role: "Worker", typeName: "self", model: null, prompt: "Go", tasks: [], childConversationIds: [uuidFor(404)] },
+        },
+      },
+    };
+    const pendingButtons = renderSubtree(boundToolCard!(spawnCardProps), "alias-spawn-card");
+    assert.equal(rpcCalls.length, 0);
+    assert.equal(invalidatedKeys.length, 0);
+    assert.equal(pendingButtons.length, 0);
+
+    // Once accounts.list confirms team-agy, re-rendering the same ToolCard invalidates subagents query and mounts SubagentSpawnCard
+    accountsState = { ...accountsState, data: { providers: ["team-agy"] }, error: null, isError: false, isFetching: false, dataUpdatedAt: 11 };
+    const readyButtons = renderSubtree(boundToolCard!(spawnCardProps), "alias-spawn-card");
+    assert.equal(invalidatedKeys.length, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(invalidatedKeys[0])), [...subExports.subagentsQueryKey(host.id, aliasCardAgent)]);
+    assert.equal(rpcCalls.filter((c) => c.name === "subagents.list").length, 1);
+    assert.ok(readyButtons.some((b) => b.label === "subagentViewTrace"));
+    for (const key of [...instances.keys()].filter((k) => k.startsWith("alias-spawn-card"))) unmountInstance(key);
   } finally {
     stopTools();
   }

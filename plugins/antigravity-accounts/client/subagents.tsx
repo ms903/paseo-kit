@@ -126,6 +126,29 @@ export function isManagedAgyAgent(
   return isAgy(agent.provider, aliases);
 }
 
+let accountsAliasRecoveryGen = 0;
+const accountsAliasRecoveryListeners = new Set<(gen: number) => void>();
+
+export function notifyAccountsAliasesRecovered(): number {
+  accountsAliasRecoveryGen += 1;
+  const gen = accountsAliasRecoveryGen;
+  for (const listener of [...accountsAliasRecoveryListeners]) {
+    try {
+      listener(gen);
+    } catch {
+      // Ignore individual listener failures so remaining observers still receive the recovery pulse.
+    }
+  }
+  return gen;
+}
+
+export function subscribeAccountsAliasesRecovered(listener: (gen: number) => void): () => void {
+  accountsAliasRecoveryListeners.add(listener);
+  return () => {
+    accountsAliasRecoveryListeners.delete(listener);
+  };
+}
+
 export function useManagedAgyAgent(hostId: string, agentId: string): {
   managed: boolean;
   status: string | null | undefined;
@@ -142,6 +165,68 @@ export function useManagedAgyAgent(hostId: string, agentId: string): {
   const accountsQuery = useAccounts(hostId, needAliases);
   const aliases = accountsQuery.data?.providers ?? [];
   const aliasesLoaded = accountsQuery.data !== undefined;
+  const waitingForAliases = needAliases && !aliasesLoaded;
+  const accountsFetching = Boolean(accountsQuery.isFetching);
+  const accountsError = Boolean(accountsQuery.isError || accountsQuery.error);
+  const accountsDataUpdatedAt = accountsQuery.dataUpdatedAt ?? 0;
+  const accountsErrorUpdatedAt = accountsQuery.errorUpdatedAt ?? 0;
+  const refetchAccounts = accountsQuery.refetch;
+
+  const wasWaitingRef = useRef(waitingForAliases);
+  const pendingRecoveryGenRef = useRef(accountsAliasRecoveryGen);
+  const consumedRecoveryGenRef = useRef(accountsAliasRecoveryGen);
+  if (!waitingForAliases || !wasWaitingRef.current) {
+    pendingRecoveryGenRef.current = accountsAliasRecoveryGen;
+    consumedRecoveryGenRef.current = accountsAliasRecoveryGen;
+  }
+  wasWaitingRef.current = waitingForAliases;
+
+  const isFetchingRef = useRef(accountsFetching);
+  isFetchingRef.current = accountsFetching;
+  const refetchRef = useRef(refetchAccounts);
+  refetchRef.current = refetchAccounts;
+
+  useEffect(() => {
+    if (!waitingForAliases) return;
+    const handleRecovered = (gen: number) => {
+      if (gen > pendingRecoveryGenRef.current) {
+        pendingRecoveryGenRef.current = gen;
+      }
+      if (!isFetchingRef.current && consumedRecoveryGenRef.current < pendingRecoveryGenRef.current) {
+        consumedRecoveryGenRef.current = pendingRecoveryGenRef.current;
+        if (typeof refetchRef.current === "function") {
+          void refetchRef.current({ cancelRefetch: false });
+        }
+      }
+    };
+    const unsubscribe = subscribeAccountsAliasesRecovered(handleRecovered);
+    if (accountsAliasRecoveryGen > pendingRecoveryGenRef.current) {
+      handleRecovered(accountsAliasRecoveryGen);
+    }
+    return unsubscribe;
+  }, [waitingForAliases]);
+
+  useEffect(() => {
+    if (!waitingForAliases || accountsFetching) return;
+    if (consumedRecoveryGenRef.current >= pendingRecoveryGenRef.current) return;
+    consumedRecoveryGenRef.current = pendingRecoveryGenRef.current;
+    if (typeof refetchRef.current === "function") {
+      void refetchRef.current({ cancelRefetch: false });
+    }
+  }, [waitingForAliases, accountsFetching, accountsDataUpdatedAt, accountsErrorUpdatedAt, refetchAccounts]);
+
+  useEffect(() => {
+    if (!waitingForAliases || !accountsError || accountsFetching) return;
+    if (typeof setTimeout !== "function") return;
+    const timer = setTimeout(() => {
+      if (typeof refetchRef.current === "function") {
+        void refetchRef.current({ cancelRefetch: false });
+      }
+    }, 10_000);
+    return () => {
+      if (typeof clearTimeout === "function") clearTimeout(timer);
+    };
+  }, [hostId, waitingForAliases, accountsError, accountsFetching, accountsErrorUpdatedAt]);
 
   const managed = isManagedAgyAgent(agent, { aliases, aliasesLoaded });
 
@@ -181,7 +266,6 @@ export function subagentListRefetchInterval({
   anyRunning,
   dataStatus,
   hasError = false,
-  itemCount,
 }: {
   agentStatus: string | null | undefined;
   interactive: boolean;
@@ -194,9 +278,9 @@ export function subagentListRefetchInterval({
   if (dataStatus === "unavailable" || dataStatus === "unsupported") return false;
   if (hasError && !hasData) return interactive ? 15_000 : 30_000;
   if (!anyRunning && agentStatus === "closed" && hasData) return false;
-  if (!interactive && hasData && itemCount === 0 && !anyRunning && agentStatus !== "running") return false;
+  if (!interactive && !anyRunning && agentStatus !== "running") return false;
   if (interactive || agentStatus === "running" || anyRunning) return 3_000;
-  return 15_000;
+  return false;
 }
 
 export function subagentDetailRefetchInterval({

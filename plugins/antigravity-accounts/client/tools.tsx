@@ -131,11 +131,13 @@ function SubagentSpawnCard({
   client,
   data,
   meta,
+  managed = true,
 }: PluginHostProps & {
   agentId: string;
   client: Pick<PluginClientContext, "workspaceLayout">;
   data: ToolCardData;
   meta: SubagentToolMeta;
+  managed?: boolean;
 }) {
   const { t } = useTranslation(messages);
   const k = kit(theme);
@@ -143,7 +145,7 @@ function SubagentSpawnCard({
   const [localModalChild, setLocalModalChild] = useState<string | null | undefined>(undefined);
   const workspaceId = useAgent(agentId, (agent) => agent.workspaceId);
 
-  const listQuery = useSubagentsList(host.id, agentId, false);
+  const listQuery = useSubagentsList(host.id, agentId, false, managed);
   const allItems = listQuery.data?.items ?? [];
   const byId = new Map<string, SubagentSummary>(allItems.map((entry) => [entry.conversationId, entry]));
 
@@ -190,9 +192,10 @@ function SubagentSpawnCard({
       ? `${t(statusKey(effectiveStatus))} · ${t("subagentSteps", { count: primary.stepCount })}`
       : t(statusKey(effectiveStatus));
 
-  const canInspect = !!primaryId || allItems.length > 0;
+  const canInspect = managed && (!!primaryId || allItems.length > 0);
 
   function openTrace(targetId: string | null, placement?: PluginTabPlacement) {
+    if (!managed) return;
     const opened = openSubagentInspector({
       client,
       agentId,
@@ -301,6 +304,7 @@ function SubagentSpawnCard({
                   <Pressable
                     key={worker.conversationId}
                     accessibilityRole="button"
+                    disabled={!managed}
                     onPress={() => openTrace(worker.conversationId, { type: "beside" })}
                     style={({ hovered, pressed }: PressState) => [
                       {
@@ -395,7 +399,7 @@ function SubagentSpawnCard({
         </View>
       ) : null}
 
-      {localModalChild !== undefined ? (
+      {managed && localModalChild !== undefined ? (
         <SubagentInspectorModal
           open
           onOpenChange={(nextOpen) => {
@@ -433,11 +437,13 @@ function SubagentControlCard({
   client,
   data,
   meta,
+  managed = true,
 }: PluginHostProps & {
   agentId: string;
   client: Pick<PluginClientContext, "workspaceLayout">;
   data: ToolCardData;
   meta: SubagentToolMeta;
+  managed?: boolean;
 }) {
   const { t } = useTranslation(messages);
   const k = kit(theme);
@@ -456,8 +462,10 @@ function SubagentControlCard({
   }
 
   const targetChildId = meta.childConversationIds[0] ?? null;
+  const canInspect = managed && !!targetChildId;
 
   function openTrace(targetId: string | null, placement?: PluginTabPlacement) {
+    if (!managed) return;
     const opened = openSubagentInspector({
       client,
       agentId,
@@ -486,7 +494,7 @@ function SubagentControlCard({
           </Text>
           {meta.tasks.length > 0 ? <Badge theme={theme} size="xs" label={String(meta.tasks.length)} /> : null}
         </Pressable>
-        {targetChildId ? (
+        {canInspect ? (
           <Button
             theme={theme}
             size="sm"
@@ -503,7 +511,7 @@ function SubagentControlCard({
           {data.detail || data.status}
         </Text>
       ) : null}
-      {localModalChild !== undefined ? (
+      {managed && localModalChild !== undefined ? (
         <SubagentInspectorModal
           open
           onOpenChange={(nextOpen) => {
@@ -698,6 +706,7 @@ function ToolCard({
 }: PluginTimelineItemProps<ToolCardData> & { client: Pick<PluginClientContext, "workspaceLayout"> }) {
   const { t } = useTranslation(messages);
   const queryClient = useQueryClient();
+  const { managed } = useManagedAgyAgent(host.id, agentId);
   const [expanded, setExpanded] = useState(false);
   const { steps, name, detail, subagent } = item.data;
 
@@ -718,7 +727,7 @@ function ToolCard({
 
   useEffect(() => {
     const currentSteps = stepsRef.current;
-    if (name !== "update_steps" || !currentSteps || stepsSignature === null) return;
+    if (!managed || name !== "update_steps" || !currentSteps || stepsSignature === null) return;
     const key = tasksQueryKey(host.id, agentId);
     const sessionKey = `${host.id}:${agentId}`;
     const prevTs = latestTaskCardTs.get(sessionKey);
@@ -748,17 +757,17 @@ function ToolCard({
         void queryClient.invalidateQueries({ queryKey: key });
       }
     }
-  }, [name, stepsSignature, item.data.status, host.id, agentId, cardTimestampMs, queryClient]);
+  }, [managed, name, stepsSignature, item.data.status, host.id, agentId, cardTimestampMs, queryClient]);
 
   useEffect(() => {
-    if (!isSubagentTool) return;
+    if (!managed || !isSubagentTool) return;
     notifySubagentsSignal(host.id, agentId);
     if (typeof queryClient.invalidateQueries === "function") {
       void queryClient.invalidateQueries({ queryKey: subagentsQueryKey(host.id, agentId) });
     }
-  }, [isSubagentTool, subagentSignature, host.id, agentId, queryClient]);
+  }, [managed, isSubagentTool, subagentSignature, host.id, agentId, queryClient]);
 
-  if (subagent && (name === "invoke_subagent" || (name === "swarm" && subagent.action === "add"))) {
+  if (managed && subagent && (name === "invoke_subagent" || (name === "swarm" && subagent.action === "add"))) {
     return (
       <SubagentSpawnCard
         theme={theme}
@@ -768,11 +777,12 @@ function ToolCard({
         client={client}
         data={item.data}
         meta={subagent}
+        managed={managed}
       />
     );
   }
 
-  if (subagent && (name === "manage_subagents" || name === "swarm")) {
+  if (managed && subagent && (name === "manage_subagents" || name === "swarm")) {
     return (
       <SubagentControlCard
         theme={theme}
@@ -782,6 +792,7 @@ function ToolCard({
         client={client}
         data={item.data}
         meta={subagent}
+        managed={managed}
       />
     );
   }

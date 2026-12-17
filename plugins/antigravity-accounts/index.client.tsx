@@ -3,6 +3,7 @@ import type { PluginClientContext, PluginComposerPillItemProps } from "@getpaseo
 import { AccountPopover, AccountsScreen, AccountsSettingsScreen, DraftAccount, QuotaShortcut } from "./client/accounts";
 import {
   isManagedAgyAgent,
+  notifyAccountsAliasesRecovered,
   SubagentComposerPill,
   subagentPanelParams,
   SubagentsPanel,
@@ -88,6 +89,9 @@ export default function contribute(client: PluginClientContext) {
         aliasesLoaded = true;
         clearAliasRetry();
         reconcileAll();
+        if (typeof notifyAccountsAliasesRecovered === "function") {
+          notifyAccountsAliasesRecovered();
+        }
         return true;
       },
       () => {
