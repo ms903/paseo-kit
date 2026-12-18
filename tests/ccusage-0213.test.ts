@@ -4409,11 +4409,87 @@ test("v0.10.0 Roster single-layer tree, Diagnostics 6-card grid with semantic re
     assert.equal(findAll(diagZh, n => n.props.testID === "usage-diagnostics-no-comparison").length, 0);
     assert.equal(findAll(diagZh, n => n.props.testID === "usage-diagnostics-backfilling").length, 1);
 
-    // Active turn with no completed sample renders 6 cards with "测量中…".
+    // Active turn with no completed sample renders 6 cards with "测量中…" and no idle noTurn banner.
     diagnosticsResponse = { turn: null, baseline: {}, backfilling: false };
     const diagActive = renderDiag("diag-active", { active: true });
     assert.equal(textContent(findAll(diagActive, n => n.props.testID === "usage-metric-value-first")[0]!), "测量中…");
     assert.equal(textContent(findAll(diagActive, n => n.props.testID === "usage-metric-value-cache")[0]!), "测量中…");
+    assert.equal(findAll(diagActive, n => n.props.testID === "usage-diagnostics-no-turn").length, 0);
+
+    // Idle session with no completed sample still renders the fixed 6-card grid in both zh-CN and en,
+    // with unsplit placeholder values, zero bare "—", borderless inset cards, and a single noTurn Notice.
+    const expectedMetricIds = [
+      "usage-metric-first",
+      "usage-metric-output",
+      "usage-metric-thinking",
+      "usage-metric-toolTime",
+      "usage-metric-success",
+      "usage-metric-cache",
+    ];
+    for (const cfg of [
+      {
+        locale: "zh-CN",
+        mountKey: "diag-idle-zh",
+        placeholder: "暂无测量",
+        footer: /近 14 天暂无同模型样本/,
+        noTurn: /暂无已完成的回合测量。/,
+      },
+      {
+        locale: "en",
+        mountKey: "diag-idle-en",
+        placeholder: "No sample yet",
+        footer: /No 14d baseline yet/,
+        noTurn: /No completed measurement yet\./,
+      },
+    ]) {
+      activeLocale = cfg.locale;
+      diagnosticsResponse = { turn: null, baseline: {}, backfilling: false };
+      agyResponse = null;
+      const idleTree = renderDiag(cfg.mountKey, { active: false });
+      const idleGrid = findAll(idleTree, n => n.props.testID === "usage-diagnostics-grid")[0]!;
+      assert.ok(idleGrid, `expected fixed diagnostics grid when idle (${cfg.locale})`);
+      const idleCards = findAll(
+        idleGrid,
+        n => typeof n.props.testID === "string" && n.props.testID.startsWith("usage-metric-") && !n.props.testID.startsWith("usage-metric-value-"),
+      );
+      assert.equal(idleCards.length, 6, `idle diagnostics must render all 6 KpiCards (${cfg.locale})`);
+      assert.deepEqual(idleCards.map(c => c.props.testID), expectedMetricIds);
+      assert.ok(!textContent(idleGrid).includes("—"), `idle diagnostics grid must never render bare em-dash (${cfg.locale})`);
+
+      for (const card of idleCards) {
+        assert.equal(flattenStyle(card.props.style).borderWidth, 0, `${card.props.testID} must be borderless under inset surface (${cfg.locale})`);
+        assert.match(textContent(card), cfg.footer);
+        const metricKey = String(card.props.testID).replace("usage-metric-", "");
+        const valNode = findAll(card, n => n.props.testID === `usage-metric-value-${metricKey}`)[0]!;
+        assert.equal(textContent(valNode), cfg.placeholder);
+        assert.equal(valNode.children.length, 1, `placeholder value must stay unsplit in a single Text node (${cfg.locale})`);
+        assert.equal(valNode.children[0]!.type, "#text");
+        assert.equal(flattenStyle(valNode.props.style).fontSize, 13);
+        assert.equal(flattenStyle(valNode.props.style).fontWeight, "500");
+      }
+
+      const noTurnNotices = findAll(idleTree, n => n.props.testID === "usage-diagnostics-no-turn");
+      assert.equal(noTurnNotices.length, 1, `expected single noTurn Notice below idle 6-card grid (${cfg.locale})`);
+      assert.match(textContent(noTurnNotices[0]!), cfg.noTurn);
+      const noTurnIcon = findAll(noTurnNotices[0]!, n => n.type === "Icon")[0];
+      assert.equal(noTurnIcon?.props.name, "Info");
+      assert.equal(findAll(idleTree, n => n.props.testID === "usage-diagnostics-no-comparison").length, 0, `noComparison must not stack with noTurn (${cfg.locale})`);
+      assert.equal(findAll(idleTree, n => n.props.testID === "usage-diagnostics-backfilling").length, 0);
+    }
+
+    // Idle session with 14d baseline retains per-metric 14d avg footer while keeping placeholder values.
+    activeLocale = "zh-CN";
+    diagnosticsResponse = {
+      turn: null,
+      baseline: { first: pt(450, "provider", 6) },
+      backfilling: false,
+    };
+    const diagIdleWithBaseline = renderDiag("diag-idle-baseline", { active: false });
+    assert.equal(textContent(findAll(diagIdleWithBaseline, n => n.props.testID === "usage-metric-value-first")[0]!), "暂无测量");
+    assert.match(textContent(findAll(diagIdleWithBaseline, n => n.props.testID === "usage-metric-first")[0]!), /14 天均值 450 毫秒 · 6 个样本/);
+    assert.match(textContent(findAll(diagIdleWithBaseline, n => n.props.testID === "usage-metric-cache")[0]!), /近 14 天暂无同模型样本/);
+    assert.equal(findAll(diagIdleWithBaseline, n => n.props.testID === "usage-diagnostics-no-turn").length, 1);
+    assert.equal(findAll(diagIdleWithBaseline, n => n.props.testID === "usage-diagnostics-no-comparison").length, 0);
 
     // Legacy v0.9.0 remote peer fallback in Paseo turn view merges same-model AGY cache/thinking + baselines;
     // switching to AGY requests view shows 6 cards with "仅回合视图统计" for toolTime & success.

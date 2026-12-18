@@ -46,7 +46,7 @@ function missingLabel(
     return t("metricNoTools");
   }
   if (reason === "no-thinking") return t("metricNoThinking");
-  if (active && !hasSample) return t("collecting");
+  if (!hasSample) return active ? t("collecting") : t("metricNoSample");
   return t("metricUnreported");
 }
 
@@ -384,9 +384,11 @@ export function PerformancePanel({ theme, hostId, currentHost, agentId, target, 
           theme={theme} copy={copy} requests={requests} dense={dense} surface={surface} />
         : q.isPending || native.isFetching ? <View style={{ flexDirection: "row", gap: 8 }}>{[0, 1].map(i => <View key={i} style={{ flex: 1 }}><Skeleton theme={theme} height={dense ? 56 : 92} /></View>)}</View>
         : q.isError ? <Notice theme={theme} tone="danger" body={t("diagnosticsError")} />
-        : active ? <Metrics values={{}} baseline={effectiveBaseline} active hasSample={false}
-          theme={theme} copy={copy} requests={false} dense={dense} surface={surface} />
-        : <EmptyState theme={theme} compact icon="Gauge" title={t("noTurn")} />}
+        : <>
+            <Metrics values={{}} baseline={effectiveBaseline} active={active} hasSample={false}
+              theme={theme} copy={copy} requests={false} dense={dense} surface={surface} />
+            {!active && <Notice testID="usage-diagnostics-no-turn" theme={theme} icon="Info" body={t("noTurn")} />}
+          </>}
       {sample && !hasAnyBaseline && (isBackfilling
         ? <Notice testID="usage-diagnostics-backfilling" theme={theme} icon="Hourglass" body={t("backfilling")} />
         : <Notice testID="usage-diagnostics-no-comparison" theme={theme} icon="Info" body={t("noComparison")} />)}
