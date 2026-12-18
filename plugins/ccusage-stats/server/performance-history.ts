@@ -267,7 +267,7 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
   }
 
   async function saveSamples(target: SpeedSession, input: TurnSample[], archive?: AgySample, scan: DiskScan = false,
-    sources?: GrokExport[]) {
+    sources?: GrokExport[]): Promise<Set<string> | void> {
     const day = utcDay(now());
     const latest = now() + 60_000;
     const inRange = (sample: TurnSample) => sample.at >= day - 45 * dayMs && sample.at <= latest;
@@ -284,6 +284,7 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
       db.prepare("DELETE FROM grok_sources WHERE at < ?").run(day - 45 * dayMs);
       lastPruned = day;
     }
+    const displaced = new Set<string>();
     db.exec("BEGIN IMMEDIATE");
     try {
       const put = db.prepare(`INSERT INTO turns VALUES(?,?,?,?,?,?) ON CONFLICT(provider,session,turn)
@@ -311,7 +312,6 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
           // Key the evidence by the original native ID, independent of whether
           // it is standalone, bound to Paseo or combined with a direct writer.
           const session = target.sessionId;
-          const displaced = new Set<string>();
           const claim = db.prepare("DELETE FROM grok_sources WHERE dir=? AND session<>? RETURNING session");
           // Partial evidence can enrich its own session, but a tentative new
           // owner must not double-count an export still held by another session.
@@ -333,6 +333,7 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
             for (const turn of source.turns) {
               if (!inRange(turn)) continue;
               const old = scan !== true && prior.get(session, source.dir, turn.id);
+              if (old && old.sample === JSON.stringify(turn)) continue;
               const sample = old ? mergeSample(turn, JSON.parse(String(old.sample)), undefined, true) : turn;
               save.run(session, source.dir, turn.id, sample.at, JSON.stringify(sample));
             }
@@ -354,13 +355,14 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
         }
       }
       db.exec("COMMIT");
+      if (displaced.size) return displaced;
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;
     }
   }
-  function save(target: SpeedSession, sample: TurnSample, archive?: AgySample) {
-    return saveSamples(target, [sample], archive);
+  async function save(target: SpeedSession, sample: TurnSample, archive?: AgySample) {
+    await saveSamples(target, [sample], archive);
   }
   async function hasTurn(target: SpeedSession) {
     const db = await open();
@@ -514,7 +516,7 @@ export function createSessionDiagnostics(history = createPerformanceHistory(), a
     const generation = epoch;
     if (target.provider === "grok") {
       await grok(target.sessionId, { directories: history.grokDirectories, async saveAll(turns, complete, sessionId, sources) {
-        if (generation === epoch) await history.saveSamples({ ...target, sessionId }, turns, undefined, complete ? true : "partial", sources);
+        if (generation === epoch) return history.saveSamples({ ...target, sessionId }, turns, undefined, complete ? true : "partial", sources);
       } }).catch(() => {});
     } else if (target.provider === "codex") {
       const native = await readCodexRolloutSpeed(target.sessionId, createdAt).catch(() => null);

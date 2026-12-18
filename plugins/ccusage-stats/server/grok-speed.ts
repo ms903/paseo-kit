@@ -7,46 +7,37 @@ import type { NativeRequest } from "../shared/requests";
 import { pricingDeadline } from "./price-catalog";
 import { point, type TurnSample } from "./performance";
 import { readGrokRequests, type GrokModel, type GrokSummary } from "./request-grok";
+import { RequestLines } from "./request-jsonl";
 import { object, text } from "./request-record";
 
 // A project folder may only expose the session ID on update events.
 async function headerSession(file: string) {
   const handle = await open(file, "r");
   try {
-    const limit = 1024 * 1024;
+    const limit = 256 * 1024 * 1024;
     const chunk = Buffer.allocUnsafe(64 * 1024);
-    let pending = Buffer.alloc(0), dropping = false, damaged = false;
-    function parse(line: Buffer) {
+    const lines = new RequestLines();
+    let damaged = false;
+    function parse(line: Buffer | null) {
+      if (line === null) { damaged = true; return; }
       try {
         const entry = object(JSON.parse(line.toString()));
         return text(object(entry.params).sessionId);
       } catch { damaged = true; }
     }
-    let budget = 256 * limit;
+    let budget = limit;
     while (budget) {
       const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, budget));
       if (!bytesRead) break;
       budget -= bytesRead;
-      let start = 0;
-      while (start < bytesRead) {
-        const end = chunk.subarray(0, bytesRead).indexOf(10, start);
-        const part = chunk.subarray(start, end < 0 ? bytesRead : end);
-        // Allow a trailing CR at the byte limit, even across a chunk boundary.
-        if (!dropping && pending.length + part.length <= limit + 1) {
-          pending = Buffer.concat([pending, part]);
-          if (pending.length > limit && pending[limit] !== 13) dropping = true;
-        } else dropping = true;
-        if (dropping) damaged = true;
-        if (end < 0) break;
-        const id = !dropping && parse(pending);
+      for (const line of lines.split(chunk.subarray(0, bytesRead))) {
+        const id = parse(line);
         if (id) return { id, damaged };
-        pending = Buffer.alloc(0);
-        dropping = false;
-        start = end + 1;
       }
     }
-    if (!budget && (await handle.stat()).size > 256 * limit) return { damaged: true };
-    const id = !dropping && pending.length ? parse(pending) : undefined;
+    if (!budget && (await handle.stat()).size > limit) return { damaged: true };
+    const tail = lines.flush();
+    const id = tail === undefined ? undefined : parse(tail);
     return { id, damaged };
   } finally { await handle.close(); }
 }
@@ -111,7 +102,7 @@ async function discover(root: string) {
   }
   if ((await lstat(root).catch(() => null))?.isDirectory()) await walk(root, 0).catch(() => { complete = false; });
   files.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0);
-  return { files, complete };
+  return { files, complete, displaced: new Set<string>() };
 }
 
 export const grokWindow = 5000;
@@ -195,7 +186,7 @@ export function combineExports(turns: Iterable<TurnSample>) {
 
 type GrokSink = ((turn: TurnSample) => Promise<void>) | {
   directories?(session: string): Promise<Set<string>>;
-  saveAll(turns: TurnSample[], complete: boolean, session: string, sources: GrokExport[]): Promise<void>;
+  saveAll(turns: TurnSample[], complete: boolean, session: string, sources: GrokExport[]): Promise<Set<string> | void>;
 };
 
 export function createGrokReader() {
@@ -208,42 +199,51 @@ export function createGrokReader() {
   async function scan(session: string, save: GrokSink) {
     const root = join(process.env.GROK_HOME?.trim() || join(homedir(), ".grok"), "sessions");
     const snapshot = await discover(root);
-    await ingest(session, save, snapshot);
+    await ingest(session, save, snapshot, new Set());
+    // A destination-first read may have displaced an unvisited session.
+    // A cycle can also leave an earlier partial scan waiting for the last
+    // claim. Finish those snapshots once, after the claims have committed.
+    for (const owner of snapshot.displaced) {
+      if (!signatures.has(owner)) await ingest(owner, save, snapshot, new Set());
+    }
   }
 
-  async function ingest(session: string, save: GrokSink, snapshot: Awaited<ReturnType<typeof discover>>) {
+  async function ingest(session: string, save: GrokSink,
+    snapshot: Awaited<ReturnType<typeof discover>>, visited: Set<string>) {
+    if (visited.has(session)) return;
+    visited.add(session);
     const cached = signatures.get(session);
-    const previous = cached?.dirs ?? (typeof save === "object" ? await save.directories?.(session) : undefined);
-    const moved = new Set(snapshot.files.filter(f => f.owner !== session && previous?.has(f.dir)));
-    if (!snapshot.files.some(f => f.owner === session)) {
-      // A missing directory is an archive. Follow a surviving export to its
-      // new owner so even a lookup of just the old session transfers it once.
-      if (!moved.size && cached?.digest === "[]") return;
-      signatures.delete(session);
-      const owners = new Set([...moved].filter(f => !f.damaged).map(f => f.owner));
-      for (const owner of owners) await ingest(owner, save, snapshot);
-      // Each destination has at least one file in this snapshot. Retain
-      // archived directory IDs to detect a later reappearance under a new ID.
-      const dirs = moved.size && typeof save === "object" ? await save.directories?.(session) : previous;
-      if (snapshot.complete && ![...moved].some(f => dirs?.has(f.dir))) remember(session, "[]", dirs ?? new Set());
-      return;
-    }
+    const directories = typeof save === "object" ? save.directories : undefined;
+    const previous = cached?.dirs ?? await directories?.(session);
+    const moved = snapshot.files.filter(f => f.owner !== session && previous?.has(f.dir));
+    const owners = new Set(moved.filter(f => !f.damaged).map(f => f.owner));
+    for (const owner of owners) await ingest(owner, save, snapshot, visited);
+
+    // Only a committed claim releases the old evidence. A damaged export
+    // or a transfer still in progress must keep this snapshot partial.
+    const remaining = moved.length ? await directories?.(session) : previous;
+    let complete = snapshot.complete && !moved.some(f => remaining?.has(f.dir));
     const files = [];
-    let complete = snapshot.complete;
     for (const entry of snapshot.files) {
-      if (entry.owner !== session && !moved.has(entry)) continue;
+      if (entry.owner !== session) continue;
       const log = await fingerprint(entry.file);
       if (!log.size || entry.damaged) complete = false;
       files.push({ ...entry, log: log.digest, empty: !log.size });
     }
-    const signature = JSON.stringify(files.filter(f => f.owner === session));
-    if (complete && !moved.size && cached?.digest === signature) return;
+    const signature = JSON.stringify(files);
+    if (complete && !moved.length && cached?.digest === signature) return;
     signatures.delete(session);
+    if (!files.length) {
+      // Physical removal archives the session. Retain its directory IDs
+      // so that a future reappearance under a new owner is still detected.
+      if (complete) remember(session, signature, remaining ?? new Set());
+      return;
+    }
     const sources: GrokExport[] = [];
-    for (const { dir, file, saved, owner, log, empty, damaged } of files) {
+    for (const { dir, file, saved, log, empty, damaged } of files) {
       const turns: TurnSample[] = [];
       const result = await readGrokRequests(file, 0, pricingDeadline(new AbortController().signal), (rows, main, turnId, start, context) => {
-        if (owner !== session || main.session !== session) return;
+        if (main.session !== session) return;
         const id = turnId ?? completionId(rows, context, start);
         let prompt = 0, cached = 0, output = 0;
         for (const row of rows) {
@@ -273,12 +273,18 @@ export function createGrokReader() {
       const healthy = !damaged && !empty && !!result && !result.skipped &&
         (await fingerprint(file).catch(() => null))?.digest === log;
       if (!healthy) complete = false;
-      if (owner === session) sources.push({ dir, healthy, turns: combineExports(turns) });
+      sources.push({ dir, healthy, turns: combineExports(turns) });
     }
     const turns = combineExports(sources.flatMap(s => s.turns));
     if (typeof save === "function") {
       for (const sample of grokNeighborhoods(turns)) await save(sample);
-    } else await save.saveAll(turns, complete, session, sources);
+    } else {
+      const displaced = await save.saveAll(turns, complete, session, sources);
+      for (const owner of displaced ?? []) {
+        signatures.delete(owner);
+        snapshot.displaced.add(owner);
+      }
+    }
     // A transfer can change a cached session without ever reading it.
     const claimed = sources.filter(s => s.healthy).map(s => s.dir);
     for (const [owner, signature] of signatures) {
@@ -287,13 +293,12 @@ export function createGrokReader() {
     if (complete) remember(session, signature, new Set(claimed));
   }
 
-  // Hook, backfill and interactive reads may race for the same session.
-  const pending = new Map<string, Promise<void>>();
-  return async (session: string, save: GrokSink) => {
-    const previous = pending.get(session);
-    const job = previous ? previous.catch(() => {}).then(() => scan(session, save)) : scan(session, save);
-    pending.set(session, job);
-    try { await job; }
-    finally { if (pending.get(session) === job) pending.delete(session); }
+  // Claims span sessions. Queue whole scans, including discovery, so a
+  // concurrent read cannot replay an older snapshot after a transfer.
+  let pending = Promise.resolve();
+  return (session: string, save: GrokSink) => {
+    const job = pending.then(() => scan(session, save));
+    pending = job.catch(() => {});
+    return job;
   };
 }
