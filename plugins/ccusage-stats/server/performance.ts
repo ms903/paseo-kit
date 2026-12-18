@@ -37,28 +37,51 @@ export function toolDuration(calls: ToolWindow[], partial = false) {
   return result;
 }
 
-function toolCalls(rows: readonly Pick<Row, "timestamp" | "item">[]) {
-  const calls = new Map<string, ToolWindow & { status: string }>();
-  for (const [index, { item, timestamp }] of rows.entries()) {
-    if (item.type !== "tool_call" || !item.callId || !measuredTool(item)) continue;
-    const time = Date.parse(timestamp);
-    const call = calls.get(item.callId) ?? { status: "running" };
-    if (call.status !== "running") continue;
-    call.status = item.status;
-    if (Number.isFinite(time)) {
-      if (item.status === "running") call.start ??= time;
-      else {
-        call.end = time;
-        const prev = rows[index - 1];
-        if (call.start === undefined && prev && prev.item.type !== "tool_call" && (item.status === "completed" || item.status === "failed")) {
-          const start = Date.parse(prev.timestamp);
-          if (time > start && time - start <= 600_000) { call.start = start; call.inferred = true; }
+type ToolCall = ToolWindow & { status: string };
+type ToolItem = Extract<Row["item"], { type: "tool_call" }>;
+
+// Folded rows and live events use the same identity rules. Without an ID, pair
+// terminal events with the oldest open call of that name, never a named call.
+export function trackTools(limit = Infinity) {
+  const calls = new Map<string | symbol, ToolCall>();
+  const pending = new Map<string, symbol[]>();
+  let opened = 0, overflow = false;
+  function add(item: ToolItem, time: number, prev?: Pick<Row, "item" | "timestamp">) {
+    const running = item.status === "running";
+    const key = item.callId || (!running && pending.get(item.name)?.shift()) || Symbol();
+    let call = calls.get(key);
+    if (!call) {
+      if (calls.size >= limit) { overflow = true; return; }
+      call = { status: "running", inferred: !item.callId };
+      calls.set(key, call);
+      if (running) {
+        opened++;
+        if (typeof key === "symbol") {
+          const queue = pending.get(item.name) ?? [];
+          queue.push(key);
+          pending.set(item.name, queue);
         }
       }
+    } else if (call.status !== "running") return;
+    else if (!running) opened--;
+    call.status = item.status;
+    if (!Number.isFinite(time)) return;
+    if (running) { call.start ??= time; return; }
+    call.end = time;
+    if (call.start === undefined && prev && prev.item.type !== "tool_call" && (item.status === "completed" || item.status === "failed")) {
+      const start = Date.parse(prev.timestamp);
+      if (time > start && time - start <= 600_000) { call.start = start; call.inferred = true; }
     }
-    calls.set(item.callId, call);
   }
-  return [...calls.values()];
+  return { calls, add, get opened() { return opened; }, get overflow() { return overflow; } };
+}
+
+function toolCalls(rows: readonly Pick<Row, "timestamp" | "item">[]) {
+  const tracker = trackTools();
+  for (const [index, { item, timestamp }] of rows.entries()) {
+    if (item.type === "tool_call" && measuredTool(item)) tracker.add(item, Date.parse(timestamp), rows[index - 1]);
+  }
+  return [...tracker.calls.values()];
 }
 export function activityPhase(status: string, pending: boolean, rows: readonly Pick<Row, "timestamp" | "item">[]): AgentPhase {
   if (status !== "running") return "idle";
@@ -100,9 +123,13 @@ function textTiming(rows: readonly Pick<Row, "timestamp" | "item">[]) {
 
 export function thinkingSpeed(rows: readonly Pick<Row, "timestamp" | "item">[]) { return textTiming(rows).thinking ?? null; }
 
+// Only the persistence layer needs the model source. Unmarked native samples
+// (Codex rollout and Grok response) already carry a turn-level model.
+export type TurnSample = TurnPerformance & { fallbackModel?: boolean };
+
 export function diagnoseTurn(rows: readonly Pick<Row, "timestamp" | "item">[], footer: Row | undefined, info: {
-  id: string; at: number; model?: string | null; start?: number; complete: boolean;
-}): TurnPerformance {
+  id: string; at: number; model?: string | null; start?: number; complete: boolean; sawTools?: boolean;
+}): TurnSample {
   const values: Measures = {};
   const metrics = new Map(footer?.turnMetrics?.map(m => [m.label, m.value]));
   const first = durationMs(metrics.get("TTFT"));
@@ -126,25 +153,31 @@ export function diagnoseTurn(rows: readonly Pick<Row, "timestamp" | "item">[], f
   const toolTime = durationMs(metrics.get("Tool time"));
   if (toolTime !== undefined) values.toolTime = point(toolTime, "provider");
   const calls = toolCalls(rows);
-  const duration = toolDuration(calls, !info.complete || rows.some(({ item }) =>
-    item.type === "tool_call" && !item.callId && measuredTool(item)));
+  const duration = toolDuration(calls, !info.complete);
   if (duration && !values.toolTime) values.toolTime = duration;
   if (info.complete) {
     const decided = calls.filter(c => c.status === "completed" || c.status === "failed");
     if (decided.length) values.success = point(decided.filter(c => c.status === "completed").length / decided.length, "observed", decided.length, decided.length);
-    if (!calls.length && !values.toolTime?.value) {
+    if (!calls.length && !info.sawTools && !values.toolTime?.value) {
       delete values.toolTime;
       missing.toolTime = missing.success = "no-tools";
+    } else {
+      if (!values.toolTime) missing.toolTime = "unreported";
+      if (!values.success) missing.success = "unreported";
     }
     if (!values.thinking && !rows.some(r => r.item.type === "reasoning")) missing.thinking = "no-thinking";
   }
   const pct = /^(\d+(?:\.\d+)?)%$/.exec(metrics.get("Cache") ?? "");
   if (pct && Number(pct[1]) <= 100) values.cache = point(Number(pct[1]) / 100, "reportedCache");
   return { id: info.id, at: info.at, model: metrics.get("Model") || info.model || null, values,
+    ...(!metrics.get("Model") ? { fallbackModel: true } : {}),
     ...(Object.keys(missing).length ? { missing } : {}) };
 }
 
 export const agyWindow = 600_000;
+export function agyDistance(at: number, first: number, last: number) {
+  return Math.max(0, Math.min(first, last) - at, at - last);
+}
 export type AgyTurn = Pick<TurnPerformance, "at" | "model"> & { allowNewer?: boolean };
 
 // The request view follows the session. A turn follows its own model, even if only
@@ -156,7 +189,7 @@ export function agyRequestPerformance(observations: readonly UsageObservation[],
     if (o.conversation !== session || o.last > now) continue;
     if (!latest || o.last > latest.last) latest = o;
     if (!turn || turn.model && (o.sourceModel ?? o.model) !== turn.model) continue;
-    const delta = Math.abs(o.last - turn.at);
+    const delta = agyDistance(turn.at, o.first, o.last);
     if (delta < distance || delta === distance && (!nearest || o.last > nearest.last)) {
       nearest = o;
       distance = delta;
@@ -187,7 +220,8 @@ export function agyRequestPerformance(observations: readonly UsageObservation[],
     if (o.decodeSeconds > 0 && o.decodedTokens > 0) merge(into, "output", point(o.decodedTokens / o.decodeSeconds, "decode", o.decodeSeconds, o.decodeSamples ?? 1));
     if (o.input + o.cached > 0) merge(into, "cache", point(o.cached / (o.input + o.cached), "countedCache", o.input + o.cached, o.requests || 1));
   }
-  return { model: model || bucket?.model || "", at, mode, requests, values, baseline };
+  return { model: model || bucket?.model || "", at, mode, requests, values, baseline,
+    ...(turn && bucket && bucket.first < bucket.last ? { first: bucket.first } : {}) };
 }
 
 export function latestRequestMeta(observations: readonly UsageObservation[], now: number) {

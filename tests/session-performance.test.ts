@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createPerformanceHistory, createSessionDiagnostics } from "../plugins/ccusage-stats/server/performance-history";
-import { activityPhase, agyRequestPerformance, dayMs, diagnoseTurn, point, type Row } from "../plugins/ccusage-stats/server/performance";
+import { activityPhase, agyWindow, agyRequestPerformance, dayMs, diagnoseTurn, point, type Row } from "../plugins/ccusage-stats/server/performance";
 import { createAgentRoster, executionMode, resolveLocalListenAddress } from "../plugins/ccusage-stats/server/agent-roster";
+import { createSessionSpeed } from "../plugins/ccusage-stats/server/session-speed";
 import { observeTurn } from "../plugins/ccusage-stats/server/turn-observation";
 import type { UsageObservation } from "../plugins/ccusage-stats/server/antigravity-attribution";
 import { recordSessionSpeedRpc } from "../plugins/ccusage-stats/shared/speed";
@@ -789,4 +790,186 @@ test("AGY completion archives native observations and clears contradictory missi
   assert.equal(saved.turn?.missing?.output, "unreported");
   assert.deepEqual(saved.turn?.values.cache, values.cache);
   assert.ok(diagnosticsRpc.output.safeParse(saved).success);
+});
+
+test("anonymous calls retain decisions, infer only bounded windows and pair by name in the stream", () => {
+  const text = row(0, { type: "assistant_message", text: "start" });
+  for (const status of ["completed", "failed", "running", "canceled"]) {
+    const call = tool(600000, "", status);
+    const decided = status === "completed" || status === "failed";
+    const turn = diagnoseTurn([text, call], undefined, info);
+    assert.deepEqual(turn.values.success, decided ? point(Number(status === "completed"), "observed") : undefined);
+    assert.deepEqual(turn.values.toolTime, decided ? { ...point(600000, "observed"), approximate: true } : undefined);
+    assert.notEqual(turn.missing?.toolTime, "no-tools");
+    assert.notEqual(turn.missing?.success, "no-tools");
+  }
+  assert.equal(diagnoseTurn([text, tool(600001, "", "failed")], undefined, info).values.toolTime, undefined);
+  const rows = [tool(10, "", "running"), tool(20, "", "running", "read"), tool(30, "", "failed", "read")];
+  assert.equal(activityPhase("running", false, rows), "tool");
+  const partial = diagnoseTurn(rows, undefined, info);
+  assert.deepEqual(partial.values.toolTime, { ...point(10, "observed"), approximate: true });
+  rows.push(tool(50, "", "completed"));
+  const turn = diagnoseTurn(rows, undefined, info);
+  assert.deepEqual(turn.values.success, point(.5, "observed", 2, 2));
+  assert.deepEqual(turn.values.toolTime, { ...point(40, "observed"), approximate: true });
+  let receive!: (event: object) => void;
+  const probe = observeTurn({ refresh: async () => ({}), timeline: { subscribe(fn: typeof receive) {
+    receive = fn;
+    return { ready: Promise.resolve(), release: async () => {} };
+  } } } as never, "turn", now);
+  for (const r of rows) receive({ event: { type: "timeline", item: r.item, turnId: "turn" }, timestamp: r.timestamp });
+  assert.deepEqual(probe.measures([], true).toolTime, turn.values.toolTime);
+  assert.equal(probe.phase(), "working");
+  probe.stop();
+});
+
+const agyModel = "gemini-2.5-pro";
+function mixedRequests(session: string, at: number, delay: number) {
+  return [
+    request(session, at - 30000, { model: agyModel, decodedTokens: 42 }),
+    request(session, at + delay, { model: "other", decodedTokens: 99 }),
+    request("past", now - 14 * dayMs, { model: agyModel, decodedTokens: 21, decodeSamples: 3 }),
+    request("past", now - dayMs, { model: "other", decodedTokens: 55 }),
+  ];
+}
+
+test("cold diagnostics recover the last inactive turn before consulting the multi-model AGY fallback", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "kit-cold-"));
+  const history = createPerformanceHistory(dir, () => now);
+  const at = now - 3600000;
+  let delay = 10000;
+  const diagnostics = createSessionDiagnostics(history, async (session, turn) =>
+    agyRequestPerformance(mixedRequests(session, at, delay), session, now, turn));
+  t.after(async () => { await diagnostics.stop(); await rm(dir, { recursive: true, force: true }); });
+  for (const byId of [true, false]) for (const scenario of ["near", "boundary", "late", "empty", "error", "external"]) {
+    if (byId && scenario === "external") continue;
+    delay = scenario === "late" ? agyWindow + 1 : scenario === "boundary" ? agyWindow : 10000;
+    const target = { provider: "antigravity", sessionId: scenario + byId };
+    const agent = { id: "agent", persistence: target, runtimeInfo: { model: "other" }, activeTurn: { turnId: "open" } };
+    const footer = { ...row(at - now, { type: "assistant_message", text: "done" }), turnId: "t2",
+      turnMetrics: [{ label: "Model", value: agyModel }] };
+    const active = { ...footer, turnId: "open" };
+    const limits: number[] = [];
+    const api = { agents: {
+      list: async () => ({ entries: scenario === "external" ? [] : [{ agent }], pageInfo: {} }),
+      ref: () => ({ refresh: async () => ({ agent }), timeline: { refetch: async ({ limit }: { limit: number }) => {
+        limits.push(limit);
+        if (scenario === "error") throw new Error("offline");
+        const entries = scenario === "empty" || limit === 32 ? [active] : [footer, active];
+        return { agent, entries, epoch: "epoch", hasOlder: false };
+      } } }),
+    } } as never;
+    const input = byId ? { agentId: agent.id } : target;
+    const result = diagnosticsRpc.output.parse(await diagnostics.read(api, input));
+    const recovered = ["near", "boundary", "late"].includes(scenario);
+    assert.equal((await history.read(target)).turn?.id, recovered ? "t2" : undefined, target.sessionId);
+    const real = recovered && scenario !== "late";
+    assert.equal(result.turn?.id, real ? "t2" : "agy:" + (at + delay));
+    assert.equal(result.turn?.model, real ? agyModel : "other");
+    assert.equal(result.turn?.values.output?.value, real ? 42 : 99);
+    assert.equal(result.baseline.output?.samples, real ? 3 : 1);
+    if (recovered) {
+      assert.ok(limits.includes(64) && limits.includes(128));
+      limits.length = 0;
+      await diagnostics.read(api, input);
+      assert.deepEqual(limits, []);
+    }
+  }
+});
+
+test("AGY matches the closed interval of an hourly bucket, including archived observations", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "kit-bucket-"));
+  const history = createPerformanceHistory(dir, () => now);
+  t.after(async () => { await history.close(); await rm(dir, { recursive: true, force: true }); });
+  const first = now - 3300000, last = now - 900000;
+  const bucket = request("s", last, { first, requests: 2 });
+  for (const at of [first - agyWindow - 1, first - agyWindow, first + 100, last + agyWindow, last + agyWindow + 1]) {
+    const match = at >= first - agyWindow && at <= last + agyWindow;
+    const turn = { id: "turn", at, model: "m", values: { success: point(1, "observed") } };
+    const native = agyRequestPerformance([bucket], "s", now, turn)!;
+    assert.equal(native.requests, match ? 2 : 0);
+    const target = { provider: "antigravity", sessionId: String(at) };
+    await history.save(target, turn, native);
+    assert.equal((await history.read(target)).turn?.values.first?.value, match ? 400 : undefined);
+  }
+});
+
+test("speed RPC reports prefer a turn footer and later snapshots cannot move the model or AGY baseline", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "kit-model-order-"));
+  const history = createPerformanceHistory(dir, () => now);
+  const at = now - 60000;
+  const diagnostics = createSessionDiagnostics(history, async (session, turn) =>
+    agyRequestPerformance(mixedRequests(session, at, 10000), session, now, turn));
+  const speed = createSessionSpeed({ now: () => at, onObservation: diagnostics.observed });
+  t.after(async () => { await speed.stop(); await diagnostics.stop(); await rm(dir, { recursive: true, force: true }); });
+  for (const clientFirst of [true, false]) for (const earlyFooter of [true, false]) {
+    const id = JSON.stringify({ clientFirst, earlyFooter });
+    const target = { provider: "antigravity", sessionId: id };
+    const agent = { id, persistence: target, runtimeInfo: { model: "other" } };
+    const footer = { ...row(at - now, { type: "assistant_message", text: "answer" }), turnId: "t2",
+      turnMetrics: [{ label: "Model", value: agyModel }] };
+    const api = { agents: { ref: () => ({ refresh: async () => ({ agent }), timeline: {
+      refetch: async ({ limit }: { limit: number }) => ({ agent, epoch: "e", hasOlder: false, entries: [
+        { ...footer, turnId: "t1", turnMetrics: [{ label: "Model", value: "previous" }] },
+        limit === 24 && !earlyFooter ? { ...footer, turnMetrics: undefined } : footer,
+      ] }),
+    } }) } } as never;
+    const payload = recordSessionSpeedRpc.input.parse({ agentId: id, samples: [], observation: { turnId: "t2", firstMs: 123 } });
+    await speed.complete(api, id, "t2");
+    const client = async () => assert.ok(await speed.record(payload));
+    const hook = async () => {
+      diagnostics.end(api, id, "t2");
+      await t.waitFor(async () => assert.equal((await history.read(target)).turn?.missing?.success, "no-tools"));
+    };
+    if (clientFirst) {
+      await client();
+      assert.equal((await history.read(target)).turn?.model, earlyFooter ? agyModel : "other");
+      await hook();
+    } else { await hook(); await client(); }
+    await diagnostics.observed(target, { at, model: "late" }, payload);
+    const result = diagnosticsRpc.output.parse(await diagnostics.read(api, target));
+    assert.equal(result.turn?.model, agyModel, id);
+    assert.equal(result.turn?.values.output?.value, 42);
+    assert.equal(result.baseline.output?.samples, 3);
+    assert.equal((await history.read(target)).turn?.values.output?.value, 42);
+  }
+});
+
+test("fallback models are sticky until a turn model replaces them and evicts the old AGY archive", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "kit-fallback-"));
+  const history = createPerformanceHistory(dir, () => now);
+  const diagnostics = createSessionDiagnostics(history);
+  t.after(async () => { await diagnostics.stop(); await rm(dir, { recursive: true, force: true }); });
+  const target = { provider: "antigravity", sessionId: "session" };
+  const at = now - dayMs;
+  const report = (model: string | null) => diagnostics.observed(target, { at, model }, {
+    agentId: "a", samples: [], observation: { turnId: "turn", firstMs: 120 },
+  });
+  await report(null);
+  await report("B");
+  await history.save(target, diagnoseTurn([], undefined, { ...info, at, model: "B" }),
+    { model: "B", at, values: { output: point(99, "decode") } });
+  await report("C");
+  const before = await history.read(target);
+  assert.equal(before.turn?.model, "B");
+  assert.equal(before.turn?.values.output?.value, 99);
+  assert.ok(diagnosticsRpc.output.safeParse(before).success);
+  const reference = { ...target, sessionId: "reference" };
+  await history.save(reference, { id: "today", model: "B", at: now, values: { first: point(30, "clientStream") } });
+  assert.deepEqual((await history.read(reference)).baseline, { first: point(120, "clientStream") });
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(join(dir, (await readdir(dir)).find(name => name.endsWith(".sqlite"))!), { readOnly: true });
+  try {
+    const stored = () => JSON.parse(String(db.prepare("SELECT metrics FROM turns WHERE session=?").get(target.sessionId)?.metrics));
+    assert.equal(stored()._fallbackModel, true);
+    assert.equal(stored()._agy.model, "B");
+    const footer = row(-dayMs, { type: "assistant_message", text: "answer" });
+    footer.turnMetrics = [{ label: "Model", value: "A" }];
+    await history.save(target, diagnoseTurn([], footer, { ...info, at, complete: false }));
+    await report("B");
+    assert.equal((await history.read(target)).turn?.model, "A");
+    assert.equal(stored()._fallbackModel, undefined);
+    assert.equal(stored()._agy, undefined);
+    assert.deepEqual((await history.read(reference)).baseline, {});
+  } finally { db.close(); }
 });

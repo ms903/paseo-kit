@@ -85,7 +85,8 @@ export async function readCompletedTurnSpeed(agent: Pick<AgentHandle, "timeline"
   const result = await agent.timeline.refetch({ direction: "tail", limit: 24 });
   const rows = result.entries.filter((row) => row.turnId === turnId);
   if (!result.agent || !rows.length) return;
-  return { agent: result.agent, samples: rows.flatMap((row) => recordedTurnSpeeds(row, result.epoch)) };
+  const model = rows.flatMap(row => row.turnMetrics ?? []).find(m => m.label === "Model" && m.value)?.value;
+  return { agent: result.agent, model, at: Date.parse(rows.at(-1)!.timestamp), samples: rows.flatMap((row) => recordedTurnSpeeds(row, result.epoch)) };
 }
 
 export async function readSpeedHistory(agent: Pick<AgentHandle, "timeline">, expected: SpeedSession): Promise<SpeedHistory> {

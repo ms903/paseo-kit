@@ -1,5 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createPerformanceHistory, createSessionDiagnostics } from "../plugins/ccusage-stats/server/performance-history";
+import { agyRequestPerformance, dayMs, point } from "../plugins/ccusage-stats/server/performance";
+import { createSessionSpeed } from "../plugins/ccusage-stats/server/session-speed";
+import { createUsageStore } from "../plugins/ccusage-stats/server/usage-store";
+import { recordSessionSpeedRpc } from "../plugins/ccusage-stats/shared/speed";
 import { createTurnSpeedRuntime } from "../plugins/ccusage-stats/client/turn-speed/runtime";
 import type { AgentInfo } from "../plugins/ccusage-stats/client/turn-speed/observe";
 
@@ -313,4 +321,91 @@ test("a strict v0.9 host can still record the original observation after rejecti
   assert.ok(!("toolApproximate" in attempts[1].observation));
   assert.deepEqual(attempts[1].samples, attempts[0].samples);
   assert.equal(attempts[1].observation.firstMs, 100);
+});
+
+test("runtime and completion hook converge on anonymous tool coverage and the recorded AGY model in either order", async t => {
+  const now = Date.parse("2026-12-01T12:00:00Z");
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now });
+  const dir = await mkdtemp(join(tmpdir(), "kit-runtime-"));
+  const history = createPerformanceHistory(dir);
+  const diagnostics = createSessionDiagnostics(history, async (session, turn) => {
+    const request = (conversation: string, model: string, last: number, tokens: number) => ({
+      conversation, model, first: last, last, hour: Math.floor(last / 3600000) * 3600000, day: "", file: "",
+      input: 0, cached: 0, output: tokens, cost: 0, requests: 1, firstSeconds: 0, firstSamples: 0,
+      decodeSeconds: 0, decodedTokens: 0, thinkingSamples: 1, thinkingTokens: tokens, thinkingMs: 1000,
+    });
+    return agyRequestPerformance([request(session, "A", now - 30000, 20), request(session, "B", now, 80),
+      request("past", "A", now - dayMs, 10), request("past", "B", now - dayMs, 40)], session, Date.now(), turn);
+  });
+  const speed = createSessionSpeed({ store: createUsageStore("UTC", dir), onObservation: diagnostics.observed });
+  t.after(async () => { await speed.stop(); await diagnostics.stop(); await rm(dir, { recursive: true, force: true }); });
+  for (const scenario of ["folded", "pair", "first", "none", "interactive", "delegate"]) for (const clientFirst of [true, false]) {
+    const id = scenario + clientFirst, turnId = "t2";
+    const target = { provider: "antigravity", sessionId: id };
+    const agent = { id, status: "idle", provider: target.provider, persistence: target, runtimeInfo: { sessionId: id, model: "B" } };
+    let receive!: (event: object) => void;
+    const entries: { item: object; timestamp: string; turnId: string; turnMetrics?: object[] }[] = [];
+    const paseo = { agents: { ref: () => ({ refresh: async () => ({ agent }), timeline: {
+      subscribe(fn: typeof receive) { receive = fn; return { ready: Promise.resolve(), release: async () => {} }; },
+      refetch: async () => ({ agent, entries, epoch: "e", hasOlder: false }),
+    } }) } };
+    const reports: ReturnType<typeof recordSessionSpeedRpc.input.parse>[] = [];
+    const runtime = createTurnSpeedRuntime({ paseo, rpc: async (method: { name: string }, input: unknown) => {
+      if (method.name === recordSessionSpeedRpc.name) reports.push(recordSessionSpeedRpc.input.parse(input));
+      return { recorded: true, status: "ready", values: { calibration: {} } };
+    } } as never);
+    try {
+      runtime.upsert(agent);
+      runtime.watch(id, () => {});
+      await new Promise(resolve => setImmediate(resolve));
+      const send = (type: string, item?: object) => {
+        const timestamp = new Date().toISOString();
+        if (item) entries.push({ item, turnId, timestamp });
+        receive({ event: { type, turnId, item }, timestamp });
+      };
+      const call = (status: string, name = "shell") => send("timeline", { type: "tool_call", name, status,
+        detail: { type: "unknown" }, ...(scenario === "pair" ? {} : { callId: "" }) });
+      send("turn_started");
+      if (scenario === "first") call("completed");
+      t.mock.timers.tick(100);
+      send("timeline", { type: "assistant_message", text: "answer" });
+      if (scenario === "pair") call("running");
+      if (scenario === "delegate") {
+        call("running", "sub_agent");
+        assert.equal(runtime.read(id, 3)?.summary.delegated, true);
+      }
+      if (scenario === "interactive") for (const name of ["ask_question", "AskUserQuestion", "request_user_input"])
+        call("running", name);
+      t.mock.timers.tick(500);
+      if (scenario === "pair" || scenario === "folded") call("completed");
+      if (scenario === "delegate") {
+        call("completed", "sub_agent");
+        assert.equal(runtime.read(id, 3)?.summary.delegated, false);
+      }
+      entries.at(-1)!.turnMetrics = [{ label: "Model", value: "A" }];
+      send("turn_completed");
+      assert.equal(reports.length, 1, id);
+      const report = reports[0];
+      assert.equal(report.observation?.toolMs, scenario === "pair" ? 500 : undefined, id);
+      assert.equal(report.observation?.toolApproximate, scenario === "pair" ? true : undefined);
+      await speed.complete(paseo as never, id, turnId);
+      const client = async () => assert.ok(await speed.record(report));
+      const hook = async () => {
+        diagnostics.end(paseo as never, id, turnId);
+        await t.waitFor(async () => assert.equal((await history.read(target)).turn?.values.thinking?.value, 20));
+      };
+      for (const write of clientFirst ? [client, hook] : [hook, client]) await write();
+      const { turn, baseline } = await diagnostics.read(paseo as never, target);
+      assert.equal(turn?.model, "A", id);
+      assert.equal(turn?.values.thinking?.value, 20);
+      assert.deepEqual(baseline.thinking, point(10, "requests", 1000));
+      const measured = !["none", "interactive"].includes(scenario);
+      const timed = measured && scenario !== "first";
+      assert.deepEqual(turn?.values.toolTime, timed
+        ? { ...point(500, scenario === "pair" ? "clientStream" : "observed"), approximate: true } : undefined, id);
+      assert.deepEqual(turn?.values.success, measured ? point(1, "observed") : undefined);
+      assert.equal(turn?.missing?.toolTime, timed ? undefined : measured ? "unreported" : "no-tools");
+      assert.equal(turn?.missing?.success, measured ? undefined : "no-tools");
+    } finally { runtime.dispose(); }
+  }
 });

@@ -1,7 +1,7 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { AgentPhase, Measures } from "../shared/performance";
 import { DEFAULT_CHARS_PER_TOKEN, REASONING_CHARS_PER_TOKEN } from "../shared/token-estimates";
-import { measuredTool, point, toolDuration, type Row } from "./performance";
+import { measuredTool, point, toolDuration, trackTools, type Row } from "./performance";
 
 type Handle = ReturnType<PluginHandlerContext["paseo"]["agents"]["ref"]>;
 type Event = Parameters<Parameters<Handle["timeline"]["subscribe"]>[0]>[0];
@@ -13,9 +13,7 @@ export function observeTurn(handle: Handle, id: string, arrival: number) {
   let start = arrival, first: { at: number; seq?: number } | undefined, phase: AgentPhase = "working";
   let epoch: string | undefined, gap = false, lastKey = "", lastSize = 0, lastTail = "", lastAt = 0;
   let chars = 0, ms = 0, thinkingChars = 0, thinkingMs = 0;
-  const calls = new Map<string, { start?: number; end?: number }>();
-  let toolOverflow = false;
-  let opened = 0;
+  const tools = trackTools(4096);
   const sub = handle.timeline.subscribe((message: Event) => {
     const ev = message.event;
     if (ev.type === "replacement" || ev.type === "subscription_restored" || ev.type === "error") { gap = true; return; }
@@ -43,15 +41,9 @@ export function observeTurn(handle: Handle, id: string, arrival: number) {
       lastKey = key; lastAt = at; lastSize = item.text.length; lastTail = item.text.slice(-48);
     } else if (item.type === "tool_call") {
       lastKey = "";
-      if (!item.callId || !measuredTool(item)) return;
+      if (!measuredTool(item)) return;
       phase = "working";
-      if (!calls.has(item.callId) && calls.size >= 4096) { toolOverflow = true; return; }
-      const call = calls.get(item.callId) ?? {};
-      if (item.status === "running" && call.start === undefined && call.end === undefined) { call.start = at; opened++; }
-      if (item.status !== "running" && call.end === undefined) {
-        if (call.start !== undefined) opened--; call.end = at;
-      }
-      calls.set(item.callId, call);
+      tools.add(item, at);
     }
   });
   void sub.ready.catch(() => { gap = true; });
@@ -73,7 +65,8 @@ export function observeTurn(handle: Handle, id: string, arrival: number) {
   function thinking() {
     return !gap && thinkingMs >= 100 ? point(thinkingChars * 1000 / (thinkingMs * REASONING_CHARS_PER_TOKEN), "estimated", thinkingMs) : null;
   }
-  return { id, firstLatency, firstSeen: () => !gap && !!first, get start() { return start; }, phase: () => gap ? undefined : opened ? "tool" as const : phase, thinking,
+  return { id, firstLatency, firstSeen: () => !gap && !!first, get start() { return start; }, phase: () => gap ? undefined : tools.opened ? "tool" as const : phase, thinking,
+    get sawTools() { return tools.calls.size > 0; },
     measures(rows: Row[], complete: boolean): Measures {
       if (gap) return {};
       const result: Measures = {};
@@ -83,7 +76,7 @@ export function observeTurn(handle: Handle, id: string, arrival: number) {
       const rate = thinking();
       if (rate) result.thinking = rate;
       const expected = new Set(rows.flatMap(({ item }) => item.type === "tool_call" && measuredTool(item) ? [item.callId] : []));
-      const duration = toolDuration([...calls.values()], !complete || toolOverflow || [...expected].some(key => !calls.has(key)));
+      const duration = toolDuration([...tools.calls.values()], !complete || tools.overflow || [...expected].some(key => !tools.calls.has(key)));
       if (duration) result.toolTime = duration;
       return result;
     },

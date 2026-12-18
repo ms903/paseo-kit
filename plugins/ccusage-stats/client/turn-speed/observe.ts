@@ -39,14 +39,15 @@ export function observeAgent(handle: Handle, store: AgentSpeedStore, initial: Ag
   let freshIdentity = 0;
   let usageSignature: string | undefined;
   const approvals = new Set<string>();
-  const tools = new Set<string>();
+  const tools = new Set<string | symbol>();
   const finishedTools = new Set<string>();
   let toolApproximate = false;
-  const delegates = new Set<string>();
+  const delegates = new Set<string | symbol>();
+  const anonymous = new Map<string, symbol[]>();
   function clearWaits() {
     // A provisional idle snapshot can close the waits before the terminal event arrives.
     toolApproximate ||= tools.size > 0;
-    approvals.clear(); tools.clear(); delegates.clear(); finishedTools.clear();
+    approvals.clear(); tools.clear(); delegates.clear(); finishedTools.clear(); anonymous.clear();
   }
   function syncWaits() {
     if (!store.isRunning()) return;
@@ -140,8 +141,23 @@ export function observeAgent(handle: Handle, store: AgentSpeedStore, initial: Ag
         } else if (item.type === "tool_call") {
           const child = item.detail.type === "sub_agent" || /^sub[-_. ]?agent$/i.test(item.name);
           if (item.detail.type === "sub_agent" && item.detail.childSessionId) deps.linkSession(item.detail.childSessionId);
-          if (!item.callId) { toolApproximate = true; break; }
-          if (child) {
+          if (!item.callId) {
+            toolApproximate = true;
+            if (/^(ask_question|AskUserQuestion|request_user_input)$/i.test(item.name)) break;
+            const waits = child ? delegates : tools;
+            const key = (child ? "child:" : "tool:") + item.name;
+            const queue = anonymous.get(key) ?? [];
+            if (item.status === "running") {
+              const token = Symbol();
+              queue.push(token);
+              anonymous.set(key, queue);
+              waits.add(token);
+            } else {
+              const token = queue.shift();
+              if (token) waits.delete(token);
+              if (!queue.length) anonymous.delete(key);
+            }
+          } else if (child) {
             if (item.status === "running") delegates.add(item.callId);
             else delegates.delete(item.callId);
           } else if (!finishedTools.has(item.callId)) {

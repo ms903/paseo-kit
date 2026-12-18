@@ -39,11 +39,17 @@ function sessionKey(provider: string, sessionId: string) {
   return JSON.stringify([provider, sessionId]);
 }
 
+export interface ObservationInfo {
+  at: number;
+  model: string | null;
+  authoritativeModel?: boolean;
+}
+
 interface CompletedTurn {
   expiresAt: number;
   measuredAt: string;
   target: Promise<SpeedSession | undefined>;
-  model: Promise<string | null>;
+  info: Promise<ObservationInfo>;
 }
 
 function keepNewest<K, V>(map: Map<K, V>, key: K, value: V, limit: number) {
@@ -99,7 +105,7 @@ export const emptySpeed: SessionSpeed = { status: "unavailable", active: false, 
 
 export function createSessionSpeed({ now = Date.now, store = createUsageStore("UTC"), onObservation }: {
   now?: () => number; store?: ReturnType<typeof createUsageStore>;
-  onObservation?(target: SpeedSession, info: { at: number; model: string | null }, input: RpcInput<typeof recordSessionSpeedRpc>): Promise<void>;
+  onObservation?(target: SpeedSession, info: ObservationInfo, input: RpcInput<typeof recordSessionSpeedRpc>): Promise<void>;
 } = {}) {
   const recorded = store.fileIndex("turn-speed", z.array(sessionSpeedSample).max(MAX_SAMPLES));
   const completions = new Map<string, CompletedTurn>();
@@ -138,12 +144,16 @@ export function createSessionSpeed({ now = Date.now, store = createUsageStore("U
     const handle = paseo.agents.ref(agentId);
     const measured = readCompletedTurnSpeed(handle, turnId).catch(() => undefined);
     const resolved = measured.then(result => speedSession(result?.agent));
-    const model = measured.then(result => result?.agent?.runtimeInfo?.model ?? result?.agent?.model ?? null);
+    const info = measured.then(result => ({
+      at: result && Number.isFinite(result.at) ? result.at : completedAt,
+      model: result?.model ?? result?.agent.runtimeInfo?.model ?? result?.agent.model ?? null,
+      authoritativeModel: !!result?.model,
+    }));
 
     keepNewest(completions, completionKey, {
       expiresAt: completedAt + COMPLETION_MS,
       measuredAt: new Date(completedAt).toISOString(),
-      target: resolved, model,
+      target: resolved, info,
     }, MAX_COMPLETIONS);
 
     const [target, result] = await Promise.all([resolved, measured]);
@@ -161,7 +171,7 @@ export function createSessionSpeed({ now = Date.now, store = createUsageStore("U
     const target = await completion.target;
     if (!target || currentGeneration !== generation) return false;
     if (input.observation && onObservation) {
-      await onObservation(target, { at: Date.parse(completion.measuredAt), model: await completion.model }, input);
+      await onObservation(target, await completion.info, input);
     }
     if (!input.samples.length) return !!onObservation;
     return save(sessionKey(target.provider, target.sessionId), { observed: input.samples.map((sample) => ({
