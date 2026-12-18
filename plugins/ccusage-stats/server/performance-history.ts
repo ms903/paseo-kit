@@ -185,22 +185,33 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
   return { save, read, hasTurn, async close() { closed = true; const previous = opened; opened = undefined; (await previous)?.close(); } };
 }
 
-async function turnRows(ref: Handle, id: string, expected?: SpeedSession) {
-  let cursor: Page["startCursor"] = null, epoch: string | undefined;
+type Recovery = { target: SpeedSession; page: Page; cursor: Page["startCursor"] };
+
+function validPage(page: Page, cursor: Page["startCursor"], epoch?: string, expected?: SpeedSession) {
+  if (expected) {
+    const actual = speedSession(page.agent);
+    if (actual?.provider !== expected.provider || actual.sessionId !== expected.sessionId) return false;
+  }
+  if ((expected || epoch !== undefined) && (page.reset || page.staleCursor || page.gap)) return false;
+  if (epoch !== undefined && page.epoch !== epoch) return false;
+  return !cursor || !page.startCursor || page.startCursor.seq < cursor.seq;
+}
+
+async function turnRows(ref: Handle, id: string, recovery?: Recovery) {
+  // Replay the page containing the completed turn, leaving the full page budget for its own rows.
+  let cursor = recovery?.cursor ?? null, epoch = recovery?.page.epoch;
   const rows: Row[] = [];
   for (let page = 0; page < 6; page++) {
     const result: Page = await ref.timeline.refetch({ projection: "canonical", direction: cursor ? "before" : "tail",
       ...(cursor ? { cursor } : {}), limit: 128 });
-    const target = speedSession(result.agent);
-    if (expected && (target?.provider !== expected.provider || target.sessionId !== expected.sessionId)) return { rows: [], complete: false, epoch: null };
-    if (epoch !== undefined && (epoch !== result.epoch || result.reset || result.staleCursor || result.gap)) return { rows: [], complete: false, epoch: null };
+    if (!validPage(result, cursor, epoch, recovery?.target)) return { rows: [], complete: false, epoch: null };
     epoch = result.epoch;
     const matching = result.entries.filter(row => row.turnId === id);
     rows.unshift(...matching);
     const first = result.entries.findIndex(row => row.turnId === id);
     if (!result.hasOlder || first > 0 || matching.some(r => r.item.type === "user_message") ||
       (!matching.length && rows.length)) return { rows, complete: true, epoch };
-    if (!result.startCursor || cursor?.seq === result.startCursor.seq) break;
+    if (!result.startCursor) break;
     cursor = result.startCursor;
   }
   return { rows, complete: false, epoch };
@@ -224,21 +235,20 @@ export function createSessionDiagnostics(history = createPerformanceHistory(), a
     }
     starts.set(agentId, observeTurn(paseo.agents.ref(agentId), id, Date.now()));
   }
-  async function capture(ref: Handle, id: string, live: boolean, observation?: TurnObservation, expected?: SpeedSession) {
+  async function capture(ref: Handle, id: string, observation?: TurnObservation, recovery?: Recovery) {
     const generation = epoch;
     const [tail, canonical] = await Promise.all([
-      ref.timeline.refetch({ direction: "tail", limit: 32 }), turnRows(ref, id, expected),
+      recovery?.page ?? ref.timeline.refetch({ direction: "tail", limit: 32 }), turnRows(ref, id, recovery),
     ]);
     const target = speedSession(tail.agent);
-    if (!target || generation !== epoch || canonical.epoch !== tail.epoch ||
-        expected && (target.provider !== expected.provider || target.sessionId !== expected.sessionId)) return;
+    if (!target || generation !== epoch || canonical.epoch !== tail.epoch) return;
     const rows = canonical.rows;
     const footer = tail.entries.find(r => r.turnId === id && r.turnMetrics?.length)
       ?? rows.find(r => r.turnMetrics?.length);
     const at = Date.parse(rows.at(-1)?.timestamp ?? footer?.timestamp ?? "");
-    const model = live ? tail.agent?.runtimeInfo?.model ?? tail.agent?.model ?? null : null;
+    const model = recovery ? null : tail.agent?.runtimeInfo?.model ?? tail.agent?.model ?? null;
     if (!Number.isFinite(at)) {
-      if (!live) return;
+      if (recovery) return;
       const native = await lookupAgy(target, agyPerformance, { at: Date.now(), model });
       if (native?.requests && generation === epoch && native.at >= (observation?.start ?? Date.now() - agyWindow))
         await history.save(target, { id, at: native.at, model: native.model, fallbackModel: true, values: {} },
@@ -292,7 +302,7 @@ export function createSessionDiagnostics(history = createPerformanceHistory(), a
     if (!id) return;
     const ref = paseo.agents.ref(agentId);
     const job = Promise.allSettled([
-      capture(ref, id, true, start?.id === id ? start : undefined),
+      capture(ref, id, start?.id === id ? start : undefined),
       ref.refresh().then(async snapshot => { const target = speedSession(snapshot?.agent); if (target) await rollout(target, snapshot?.agent?.createdAt); }),
     ]).then(() => {});
     jobs.add(job);
@@ -348,12 +358,23 @@ export function createSessionDiagnostics(history = createPerformanceHistory(), a
     return true;
   }
   async function recover(paseo: Paseo, input: PerformanceTarget, target: SpeedSession) {
+    const generation = epoch;
     const id = "agentId" in input ? input.agentId : (await findAgent(paseo, target))?.id;
     if (!id) return;
     const ref = paseo.agents.ref(id);
-    const tail = await ref.timeline.refetch({ direction: "tail", limit: 64 });
-    const last = [...tail.entries].reverse().find(row => row.turnId && row.turnId !== tail.agent?.activeTurn?.turnId);
-    if (last?.turnId) return capture(ref, last.turnId, false, undefined, target);
+    let cursor: Page["startCursor"] = null, epochSeen: string | undefined, active: string | undefined;
+    for (let n = 0; n < 16; n++) {
+      const page: Page = await ref.timeline.refetch(cursor
+        ? { direction: "before", cursor, limit: 128 } : { direction: "tail", limit: 64 });
+      if (generation !== epoch || !validPage(page, cursor, epochSeen, target)) return;
+      epochSeen = page.epoch;
+      const current = page.agent?.activeTurn?.turnId;
+      if (n === 0) active = current;
+      const last = page.entries.findLast(row => row.turnId && row.turnId !== active && row.turnId !== current);
+      if (last?.turnId) return capture(ref, last.turnId, undefined, { target, page, cursor });
+      if (!page.hasOlder || !page.startCursor) return;
+      cursor = page.startCursor;
+    }
   }
   async function read(paseo: Paseo, input: PerformanceTarget, scan = false) {
     const snapshot = "agentId" in input ? (await paseo.agents.ref(input.agentId).refresh())?.agent : undefined;

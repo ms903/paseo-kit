@@ -139,11 +139,11 @@ export function observeAgent(handle: Handle, store: AgentSpeedStore, initial: Ag
         } else if (item.type === "compaction") {
           store.dispatch({ t: "compaction", at });
         } else if (item.type === "tool_call") {
+          if (/^(ask_question|AskUserQuestion|request_user_input)$/i.test(item.name)) break;
           const child = item.detail.type === "sub_agent" || /^sub[-_. ]?agent$/i.test(item.name);
           if (item.detail.type === "sub_agent" && item.detail.childSessionId) deps.linkSession(item.detail.childSessionId);
           if (!item.callId) {
             toolApproximate = true;
-            if (/^(ask_question|AskUserQuestion|request_user_input)$/i.test(item.name)) break;
             const waits = child ? delegates : tools;
             const key = (child ? "child:" : "tool:") + item.name;
             const queue = anonymous.get(key) ?? [];

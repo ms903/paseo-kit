@@ -323,7 +323,7 @@ test("a strict v0.9 host can still record the original observation after rejecti
   assert.equal(attempts[1].observation.firstMs, 100);
 });
 
-test("runtime and completion hook converge on anonymous tool coverage and the recorded AGY model in either order", async t => {
+test("runtime and completion hook exclude questions and agree on tool coverage and the AGY model in either order", async t => {
   const now = Date.parse("2026-12-01T12:00:00Z");
   t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now });
   const dir = await mkdtemp(join(tmpdir(), "kit-runtime-"));
@@ -339,7 +339,18 @@ test("runtime and completion hook converge on anonymous tool coverage and the re
   });
   const speed = createSessionSpeed({ store: createUsageStore("UTC", dir), onObservation: diagnostics.observed });
   t.after(async () => { await speed.stop(); await diagnostics.stop(); await rm(dir, { recursive: true, force: true }); });
-  for (const scenario of ["folded", "pair", "first", "none", "interactive", "delegate"]) for (const clientFirst of [true, false]) {
+  const scenarios: { scenario: string; questionId?: string; execId?: string; name?: string }[] = [
+    { scenario: "folded" }, { scenario: "pair" }, { scenario: "first" }, { scenario: "none" }, { scenario: "delegate" },
+    { scenario: "named-only", questionId: "q" },
+    { scenario: "anonymous-only", questionId: "" },
+    { scenario: "named-anonymous", questionId: "q", execId: "" },
+    { scenario: "anonymous-named", questionId: "", execId: "e" },
+    { scenario: "named-named", questionId: "q", execId: "e" },
+    { scenario: "anonymous-anonymous", questionId: "", execId: "" },
+    { scenario: "ask-user", questionId: "q", name: "ASKUSERQUESTION" },
+    { scenario: "request-input", questionId: "", execId: "e", name: "Request_User_Input" },
+  ];
+  for (const { scenario, questionId, execId, name = "ask_question" } of scenarios) for (const clientFirst of [true, false]) {
     const id = scenario + clientFirst, turnId = "t2";
     const target = { provider: "antigravity", sessionId: id };
     const agent = { id, status: "idle", provider: target.provider, persistence: target, runtimeInfo: { sessionId: id, model: "B" } };
@@ -363,8 +374,8 @@ test("runtime and completion hook converge on anonymous tool coverage and the re
         if (item) entries.push({ item, turnId, timestamp });
         receive({ event: { type, turnId, item }, timestamp });
       };
-      const call = (status: string, name = "shell") => send("timeline", { type: "tool_call", name, status,
-        detail: { type: "unknown" }, ...(scenario === "pair" ? {} : { callId: "" }) });
+      const call = (status: string, name = "shell", callId = "") => send("timeline", { type: "tool_call", name, status,
+        detail: { type: "unknown" }, ...(scenario === "pair" ? {} : { callId }) });
       send("turn_started");
       if (scenario === "first") call("completed");
       t.mock.timers.tick(100);
@@ -374,9 +385,14 @@ test("runtime and completion hook converge on anonymous tool coverage and the re
         call("running", "sub_agent");
         assert.equal(runtime.read(id, 3)?.summary.delegated, true);
       }
-      if (scenario === "interactive") for (const name of ["ask_question", "AskUserQuestion", "request_user_input"])
-        call("running", name);
+      if (questionId !== undefined) {
+        call("running", name, questionId);
+        t.mock.timers.tick(200);
+        call("completed", name, questionId);
+      }
+      if (execId !== undefined) call("running", "exec", execId);
       t.mock.timers.tick(500);
+      if (execId !== undefined) call("completed", "exec", execId);
       if (scenario === "pair" || scenario === "folded") call("completed");
       if (scenario === "delegate") {
         call("completed", "sub_agent");
@@ -386,8 +402,10 @@ test("runtime and completion hook converge on anonymous tool coverage and the re
       send("turn_completed");
       assert.equal(reports.length, 1, id);
       const report = reports[0];
-      assert.equal(report.observation?.toolMs, scenario === "pair" ? 500 : undefined, id);
-      assert.equal(report.observation?.toolApproximate, scenario === "pair" ? true : undefined);
+      const streamed = scenario === "pair" || execId !== undefined;
+      const approximate = scenario === "pair" || execId === "";
+      assert.equal(report.observation?.toolMs, streamed ? 500 : undefined, id);
+      assert.equal(report.observation?.toolApproximate, approximate ? true : undefined, id);
       await speed.complete(paseo as never, id, turnId);
       const client = async () => assert.ok(await speed.record(report));
       const hook = async () => {
@@ -399,10 +417,11 @@ test("runtime and completion hook converge on anonymous tool coverage and the re
       assert.equal(turn?.model, "A", id);
       assert.equal(turn?.values.thinking?.value, 20);
       assert.deepEqual(baseline.thinking, point(10, "requests", 1000));
-      const measured = !["none", "interactive"].includes(scenario);
+      const measured = questionId !== undefined ? streamed : scenario !== "none";
       const timed = measured && scenario !== "first";
-      assert.deepEqual(turn?.values.toolTime, timed
-        ? { ...point(500, scenario === "pair" ? "clientStream" : "observed"), approximate: true } : undefined, id);
+      const timing = point(500, streamed ? "clientStream" : "observed");
+      if (!streamed || approximate) timing.approximate = true;
+      assert.deepEqual(turn?.values.toolTime, timed ? timing : undefined, id);
       assert.deepEqual(turn?.values.success, measured ? point(1, "observed") : undefined);
       assert.equal(turn?.missing?.toolTime, timed ? undefined : measured ? "unreported" : "no-tools");
       assert.equal(turn?.missing?.success, measured ? undefined : "no-tools");

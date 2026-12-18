@@ -877,6 +877,77 @@ test("cold diagnostics recover the last inactive turn before consulting the mult
   }
 });
 
+test("cold recovery pages past active tools and keeps both the displayed footer and canonical tool rows", async t => {
+  const at = now - 3600000;
+  // 64 + 7 * 128 - 1 active rows leave the footer at the start of a page, apart from its tools.
+  for (const count of [64, 959]) for (const byId of [true, false]) {
+    const dir = await mkdtemp(join(tmpdir(), "kit-paged-"));
+    const history = createPerformanceHistory(dir, () => now);
+    const diagnostics = createSessionDiagnostics(history, async (session, turn) =>
+      agyRequestPerformance(mixedRequests(session, at, 10000), session, now, turn));
+    t.after(async () => { await diagnostics.stop(); await rm(dir, { recursive: true, force: true }); });
+    const target = { provider: "antigravity", sessionId: "paged" + count + byId };
+    const agent = { id: "agent", persistence: target, runtimeInfo: { model: "other" }, activeTurn: { turnId: "open" } };
+    const rows = [
+      row(at - now - 900, { type: "user_message", text: "prompt" }),
+      tool(at - now - 800, "exec", "running"), tool(at - now - 100, "exec", "completed"),
+      row(at - now, { type: "assistant_message", text: "done" }),
+      ...Array.from({ length: count }, (_, i) => tool(at - now + i + 1, String(i), "running")),
+    ].map((r, i) => ({ ...r, turnId: i < 4 ? "done" : "open", seqStart: i + 1, seqEnd: i + 1 }));
+    let before = 0;
+    type Fetch = { direction: string; limit: number; cursor?: { seq: number }; projection?: string };
+    const api = { agents: {
+      list: async () => ({ entries: [{ agent }], pageInfo: {} }),
+      ref: () => ({ refresh: async () => ({ agent }), timeline: { refetch: async ({ direction, limit, cursor, projection }: Fetch) => {
+        const end = direction === "before" ? cursor!.seq - 1 : rows.length;
+        if (direction === "before" && !projection) before++;
+        const start = Math.max(0, end - limit);
+        const entries = rows.slice(start, end).map(r => !projection && r.seqStart === 4
+          ? { ...r, turnMetrics: [{ label: "Model", value: agyModel }] } : r);
+        return { agent, entries, epoch: "e", hasOlder: start > 0, startCursor: { epoch: "e", seq: start + 1 } };
+      } } }),
+    } } as never;
+    const result = diagnosticsRpc.output.parse(await diagnostics.read(api, byId ? { agentId: agent.id } : target));
+    assert.equal(result.turn?.id, "done", target.sessionId);
+    assert.ok(before >= (count === 64 ? 1 : 7));
+    assert.equal(result.turn.model, agyModel);
+    assert.deepEqual(result.turn.values.toolTime, point(700, "observed"));
+    assert.deepEqual(result.turn.values.success, point(1, "observed"));
+    assert.deepEqual(result.turn.values.output, point(42, "decode"));
+    assert.deepEqual(result.baseline.output, point(21, "decode", 1, 3));
+    assert.equal((await history.read(target)).turn?.values.output?.value, 42);
+  }
+});
+
+test("cold recovery excludes both active IDs and rejects discontinuous pages before saving", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "kit-page-guards-"));
+  const history = createPerformanceHistory(dir, () => now);
+  const diagnostics = createSessionDiagnostics(history);
+  t.after(async () => { await diagnostics.stop(); await rm(dir, { recursive: true, force: true }); });
+  for (const fault of ["none", "session", "epoch", "reset", "gap", "staleCursor", "repeat", "forward", "canonical"]) {
+    const target = { provider: "antigravity", sessionId: fault };
+    const agent = { id: "agent", persistence: target, activeTurn: { turnId: "open" } };
+    const entry = (turnId: string) => ({ ...row(0, { type: "assistant_message", text: "answer" }), turnId });
+    let calls = 0;
+    const api = { agents: { ref: () => ({ refresh: async () => ({ agent }), timeline: {
+      refetch: async ({ direction, projection }: { direction: string; projection?: string }) => {
+        calls++;
+        if (direction === "tail") return { agent, entries: [entry("open")], epoch: "e", hasOlder: true,
+          startCursor: { epoch: "e", seq: 5 } };
+        const persistence = fault === "session" ? { ...target, sessionId: "different" } : target;
+        const epoch = fault === "epoch" || fault === "canonical" && projection ? "changed" : "e";
+        return { agent: { ...agent, persistence, activeTurn: { turnId: "next" } }, epoch,
+          entries: ["done", "open", "next"].map(entry), hasOlder: false,
+          reset: fault === "reset", staleCursor: fault === "staleCursor", gap: fault === "gap",
+          startCursor: { epoch, seq: fault === "repeat" ? 5 : fault === "forward" ? 6 : 2 } };
+      },
+    } }) } } as never;
+    await diagnostics.read(api, { agentId: agent.id });
+    assert.equal((await history.read(target)).turn?.id, fault === "none" ? "done" : undefined, fault);
+    assert.equal(calls, fault === "none" || fault === "canonical" ? 3 : 2, fault);
+  }
+});
+
 test("AGY matches the closed interval of an hourly bucket, including archived observations", async t => {
   const dir = await mkdtemp(join(tmpdir(), "kit-bucket-"));
   const history = createPerformanceHistory(dir, () => now);
