@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFile, mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -1387,6 +1387,7 @@ for (const runtime of [false, true]) test(
   type Exports = {
     A: string; B: string; expected?: [model: string, first: number, rate: number][];
     summary?: "full" | "late" | "rewrite";
+    rewrite?: string;
   };
   const shared: Exports = {
     A: simultaneous("A", 100, { helper: 1, A: 10 }), B: simultaneous("B", 200, { helper: 1, B: 20 }),
@@ -1432,7 +1433,7 @@ for (const runtime of [false, true]) test(
         await writeFile(path, JSON.stringify({ info: { id: "s" }, current_model_id: model }));
         await utimes(path, new Date(now), new Date(now));
       }
-      if (lines.summary === "full") await writeSummary("b");
+      if (lines.summary === "full" || lines.rewrite) await writeSummary("b");
       if (lines.summary === "rewrite") await writeSummary("a");
       if (mode === "full") await writeFile(file, lines.A + lines.B);
       for (const step of order) {
@@ -1441,8 +1442,8 @@ for (const runtime of [false, true]) test(
             const other = join(root, "sessions", "two");
             await mkdir(other);
             await writeFile(join(other, "updates.jsonl"), lines[step]);
-            t.mock.timers.tick(15001); // Refresh the directory index.
           } else if (mode !== "full") await appendFile(file, lines[step]);
+          if (lines.rewrite) await utimes(file, new Date(now), new Date(now));
           await diagnostics.read(paseo, target);
           continue;
         }
@@ -1471,6 +1472,18 @@ for (const runtime of [false, true]) test(
           ? "a" : order.includes("p") ? "snapshot" : null);
         await writeSummary("b");
       }
+      if (lines.rewrite) {
+        const initial = await diagnostics.read(paseo, target);
+        assert.equal(initial.turn?.model, "a");
+        const identity = async () => {
+          const { dev, ino, size, mtimeNs } = await stat(file, { bigint: true });
+          return [dev, ino, size, mtimeNs];
+        };
+        const before = await identity();
+        await writeFile(file, lines.rewrite);
+        await utimes(file, new Date(now), new Date(now));
+        assert.deepEqual(await identity(), before);
+      }
       const result = await diagnostics.read(paseo, target);
       assert.deepEqual(await diagnostics.read(paseo, { agentId: agent.id }), result);
       assert.deepEqual(await diagnostics.read(paseo, target), result);
@@ -1478,11 +1491,15 @@ for (const runtime of [false, true]) test(
       try {
         const snapshot = () => db.prepare("SELECT * FROM turns ORDER BY at,turn").all();
         const rows = snapshot();
-        if (lines.summary) {
+        if (lines.summary || lines.rewrite) {
           assert.deepEqual(rows.map(r => r.model), ["b"]);
           const metrics = JSON.parse(String(rows[0].metrics));
           assert.equal(metrics._fallbackModel, undefined);
-          assert.equal(order.includes("p") ? metrics._native.modelSource : metrics._modelSource, "session");
+          assert.equal(order.includes("p") ? metrics._native.modelSource : metrics._modelSource,
+            lines.A.includes("modelId") ? "event" : "session");
+          t.mock.timers.tick(15001);
+          assert.deepEqual(await diagnostics.read(paseo, target), result);
+          assert.deepEqual(snapshot(), rows);
           await diagnostics.stop();
           const reopened = createPerformanceHistory(root, () => clock);
           const replay = createSessionDiagnostics(reopened);
@@ -1554,6 +1571,24 @@ for (const runtime of [false, true]) test(
         assert.deepEqual(await run(order, "append", { A, B: "", summary }), full);
     }
   }
+  for (const multi of [false, true]) for (const context of [true, false]) {
+    const line = (at: number, update: object) => JSON.stringify({ params: { sessionId: "s",
+      _meta: { agentTimestampMs: at }, update } }) + "\n";
+    function log(model: string) {
+      const changed = !context && model === "b";
+      const outputTokens = changed ? 90 : 80;
+      const usage = multi ? { modelUsage: { a: { outputTokens: 20 }, b: { outputTokens } } } : { outputTokens };
+      return line(now - (changed ? 1200 : 1000), { sessionUpdate: "turn_started" }) +
+        (context ? line(now - 500, { sessionUpdate: "current_model_update", currentModelId: model }) : "") +
+        line(now, { sessionUpdate: "turn_completed", modelId: context ? undefined : model,
+          durationMs: changed ? 1200 : 1000, ttftMs: changed ? 220 : 110, usage });
+    }
+    for (const order of runtime ? ["Ap"] : ["A", "Ap"]) {
+      const fresh = await run(order, "append", { A: log("b"), B: "", summary: "full" });
+      const hot = await run(order, "append", { A: log("a"), B: "", rewrite: log("b") });
+      assert.deepEqual(hot, fresh, [multi, context, order].join("-"));
+    }
+  }
   const original = await run("Ap", "append", mirror);
   assert.deepEqual(original.rows.map(r => r.turn), ["p"]);
   assert.deepEqual(await run("ApB", "exports", mirror), original);
@@ -1566,6 +1601,117 @@ for (const runtime of [false, true]) test(
     for (const order of ["AB", "BA"]) assert.deepEqual(await run(order, mode, shared), native);
     for (const order of ["ABab", "AbaB", "BbaA"]) assert.deepEqual(await run(order, mode, shared), paired);
   }
+});
+
+test("Grok reconciles mirror membership immediately and only prunes complete disk snapshots", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const dir = await mkdtemp(join(tmpdir(), "kit-grok-snapshot-"));
+  const previous = process.env.GROK_HOME;
+  process.env.GROK_HOME = dir;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.GROK_HOME; else process.env.GROK_HOME = previous;
+    await rm(dir, { recursive: true, force: true });
+  });
+  const target = { provider: "grok", sessionId: "s" };
+  const base = join(dir, "sessions", "one"), mirror = join(dir, "sessions", "nested", "two");
+  const file = join(base, "updates.jsonl"), other = join(mirror, "updates.jsonl"), meta = join(mirror, "summary.json");
+  const line = (eventId: string, sessionId = "s") => JSON.stringify({ params: { sessionId,
+    _meta: { eventId, agentTimestampMs: now }, update: { sessionUpdate: "turn_completed",
+      ttftMs: 110, durationMs: 1000, usage: { outputTokens: 80 } } } }) + "\n";
+  const contents = (id: string) => line("base", id) + line("p", id) + line("extra", id) + line("shared", id);
+  async function rewrite(path: string, content: string) {
+    await writeFile(path, content);
+    await utimes(path, new Date(now), new Date(now));
+  }
+  const summary = (id: string, model: string) => rewrite(meta, JSON.stringify({ info: { id }, current_model_id: model }));
+  async function open() {
+    const root = await mkdtemp(join(dir, "db-"));
+    const history = createPerformanceHistory(root, () => now);
+    await history.save(target, { id: "p", at: now, model: "snapshot", fallbackModel: true,
+      values: { first: point(150, "clientStream") } });
+    await history.saveSamples(target, ["direct", "shared"].map(id => ({ id, at: now, model: "api",
+      grok: { unkeyed: false }, values: { cache: point(0.5, "countedCache", 20) } })));
+    let writes = 0;
+    const diagnostics = createSessionDiagnostics({ ...history, async saveSamples(...args) {
+      writes++;
+      await history.saveSamples(...args);
+    } });
+    const db = new DatabaseSync(join(root, (await readdir(root)).find(n => n.endsWith(".sqlite"))!), { readOnly: true });
+    return {
+      writes: () => writes,
+      async read() {
+        await diagnostics.read({} as never, target);
+        return db.prepare("SELECT * FROM turns ORDER BY turn").all();
+      },
+      async close() { db.close(); await diagnostics.stop(); },
+    };
+  }
+  const hot = await open();
+  t.after(() => hot.close());
+  async function compare(count: number) {
+    const rows = await hot.read();
+    assert.equal(rows.length, count);
+    const fresh = await open();
+    try { assert.deepEqual(rows, await fresh.read()); } finally { await fresh.close(); }
+    const writes = hot.writes();
+    assert.deepEqual(await hot.read(), rows);
+    assert.equal(hot.writes(), writes);
+    return rows;
+  }
+  await mkdir(base, { recursive: true });
+  await rewrite(file, line("base"));
+  const original = await compare(4);
+  const beforeTouch = hot.writes();
+  await utimes(file, new Date(now + 1000), new Date(now + 1000));
+  assert.deepEqual(await hot.read(), original);
+  assert.equal(hot.writes(), beforeTouch);
+  await mkdir(mirror, { recursive: true });
+  await rewrite(other, contents("x"));
+  await rewrite(meta, '{"info":');
+  assert.deepEqual(await hot.read(), original);
+  assert.equal(hot.writes(), beforeTouch); // The intact header belongs to another session.
+  await rewrite(other, contents("s"));
+  await summary("s", "a");
+  const paired = await compare(5);
+  assert.equal(paired.find(r => r.turn === "p")?.model, "a");
+  await summary("s", "b");
+  assert.equal((await compare(5)).find(r => r.turn === "p")?.model, "b");
+  await summary("x", "b");
+  assert.deepEqual(await compare(4), original);
+  await summary("s", "a");
+  assert.deepEqual(await compare(5), paired);
+  await rm(meta);
+  await compare(5);
+  await rewrite(other, contents("x"));
+  assert.deepEqual(await compare(4), original);
+  await rewrite(other, contents("s"));
+  await compare(5);
+  await rewrite(other, '{"params":');
+  assert.ok((await hot.read()).some(r => r.turn === "extra"));
+  await rewrite(other, contents("s"));
+  await compare(5);
+
+  // A broken tail or sidecar can add evidence but cannot evict missing IDs.
+  for (const broken of ["tail", "sidecar"]) {
+    await rewrite(other, line("partial") + (broken === "tail" ? "{" : ""));
+    if (broken === "sidecar") await rewrite(meta, '{"info":');
+    const writes = hot.writes();
+    for (let i = 0; i < 2; i++) {
+      const rows = await hot.read();
+      assert.ok(rows.some(r => r.turn === "extra"));
+      assert.ok(rows.some(r => r.turn === "partial"));
+    }
+    assert.equal(hot.writes(), writes + 2);
+    if (broken === "sidecar") await rm(meta);
+    await rewrite(other, contents("s"));
+    await compare(5);
+  }
+  await rm(mirror, { recursive: true });
+  assert.deepEqual(await compare(4), original);
+  await rm(file);
+  assert.deepEqual(await hot.read(), original); // All exports archived.
+  await rewrite(file, JSON.stringify({ params: { sessionId: "s", update: { sessionUpdate: "turn_started" } } }));
+  assert.deepEqual((await compare(3)).map(r => r.turn), ["direct", "p", "shared"]);
 });
 
 test("Grok mirrors share an event ID and prefer session evidence in either discovery order", async t => {

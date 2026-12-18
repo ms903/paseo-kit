@@ -55,42 +55,67 @@ function mergeValues(turn: TurnPerformance, incoming: Measures, deterministic = 
 }
 
 // Keep the v1 database and its existing metric keys. Metadata never participates in aggregation.
-type Component = TurnSample & { archive?: AgySample; toolObservation?: Point };
+type Component = TurnSample & {
+  archive?: AgySample; toolObservation?: Point;
+  _disk?: true;
+  _sources?: { direct: Component; disk: Component };
+};
+type DiskScan = boolean | "partial";
 type Stored = Component & { native?: Component; paseo?: Component };
 function unpack(row: DbRow): Stored {
   const data = JSON.parse(row.metrics) as Measures & {
     _missing?: Missing; _agy?: AgySample; _fallbackModel?: boolean; _question?: boolean; _toolObservation?: Point;
     _modelSource?: TurnSample["modelSource"]; _start?: number; _nativeId?: string; _unkeyed?: TurnSample["grok"];
-    _native?: TurnSample; _paseo?: Component;
+    _native?: Component; _paseo?: Component; _disk?: true; _sources?: Component["_sources"];
   };
   const values: Measures = {};
   for (const id of metricIds) if (data[id]) values[id] = data[id];
   return { id: row.turn, at: row.at, model: row.model, fallbackModel: data._fallbackModel, modelSource: data._modelSource, values,
     missing: data._missing, sawQuestion: data._question, toolObservation: data._toolObservation, archive: data._agy,
     start: data._start, native: data._native, paseo: data._paseo,
-    grok: data._unkeyed ?? (data._nativeId && !data._native ? { unkeyed: false } : undefined) };
+    grok: data._unkeyed ?? (data._nativeId && !data._native ? { unkeyed: false } : undefined),
+    _disk: data._disk, _sources: data._sources };
 }
 
 // Split the previous projection before applying any new evidence. A Paseo
 // component can never inherit the timestamp, model or measures of a time match.
-function reconcileGrok(rows: DbRow[], samples: TurnSample[], replaceNative: boolean) {
+function reconcileGrok(rows: DbRow[], samples: TurnSample[], scan: DiskScan) {
   const natives = new Map<string, Component>(), paseos = new Map<string, Component>();
+  const disk = new Map<string, Component>();
+  function restore(n: Component) {
+    if (!n._disk) natives.set(n.id, n);
+    if (n._sources) natives.set(n.id, n._sources.direct);
+    if (n._disk && scan !== true) disk.set(n.id, n._sources?.disk ?? n);
+  }
   for (const row of rows) {
     const { native, paseo, ...turn } = unpack(row);
     if (native) {
-      natives.set(native.id, native);
+      restore(native);
       // Older exact matches stored only the combined view and the native side.
       if (!paseo) for (const id of metricIds) if (native.values[id]) delete turn.values[id];
       paseos.set(turn.id, paseo ?? turn);
-    } else if (turn.grok) natives.set(turn.id, turn);
+    } else if (turn.grok) restore(turn);
     else paseos.set(turn.id, turn);
   }
-  // A disk scan has already reconciled every mirror for each incoming ID.
-  // Drop only those previous components, including ones split out of a pair.
+  // Partial scans replace only the IDs they saw. A complete snapshot starts
+  // with an empty disk pool, even if the last completion disappeared.
   for (const sample of samples) {
-    const pool = sample.grok ? natives : paseos;
-    const prior = replaceNative && sample.grok ? undefined : pool.get(sample.id);
-    pool.set(sample.id, mergeSample(sample, prior, undefined, true));
+    if (scan && sample.grok) {
+      disk.set(sample.id, { ...mergeSample(sample, undefined, undefined, true), _disk: true });
+    } else {
+      const pool = sample.grok ? natives : paseos;
+      pool.set(sample.id, mergeSample(sample, pool.get(sample.id), undefined, true));
+    }
+  }
+  for (const n of disk.values()) {
+    const direct = natives.get(n.id);
+    if (!direct) natives.set(n.id, n);
+    else {
+      // A direct writer can use the very same key. Keep its original evidence
+      // so that removing the disk copy also removes just its measurements.
+      const merged = mergeSample(n, { ...direct, values: { ...direct.values } }, undefined, true);
+      natives.set(n.id, { ...merged, _disk: true, _sources: { direct, disk: n } });
+    }
   }
 
   // Reserve every exact ID before considering time, including a hash that
@@ -207,6 +232,7 @@ function encode(turn: Component, grok: boolean, native?: Component): DbRow {
     _modelSource: turn.modelSource,
     _start: grok ? turn.start : undefined,
     _unkeyed: turn.grok?.unkeyed ? turn.grok : undefined,
+    _disk: turn._disk, _sources: turn._sources,
     _nativeId: native?.id ?? (turn.grok && !turn.grok.unkeyed ? turn.id : undefined),
     _native: native, _paseo: native ? turn : undefined });
   const at = Math.max(turn.at, native?.at ?? turn.at);
@@ -232,7 +258,7 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
     }).catch(error => { opened = undefined; throw error; });
     return opened;
   }
-  async function saveSamples(target: SpeedSession, input: TurnSample[], archive?: AgySample, replaceNative = false) {
+  async function saveSamples(target: SpeedSession, input: TurnSample[], archive?: AgySample, scan: DiskScan = false) {
     const day = utcDay(now());
     const samples = input.filter(sample => {
       if (sample.at < day - 45 * dayMs || sample.at > now() + 60_000) return false;
@@ -240,7 +266,7 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
       return target.provider === "grok" || archive || sample.model && !sample.fallbackModel ||
         sample.sawQuestion || Object.keys(sample.values).length || Object.keys(sample.missing ?? {}).length;
     });
-    if (!samples.length) return;
+    if (!samples.length && !(target.provider === "grok" && scan === true)) return;
     const db = await open();
     if (lastPruned !== day) {
       db.prepare("DELETE FROM turns WHERE at < ?").run(day - 45 * dayMs);
@@ -256,7 +282,7 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
       if (target.provider === "grok") {
         const rows = db.prepare("SELECT turn,at,model,metrics FROM turns WHERE provider='grok' AND session=?")
           .all(target.sessionId) as DbRow[];
-        const next = reconcileGrok(rows, samples, replaceNative);
+        const next = reconcileGrok(rows, samples, scan);
         // Free all displaced unique bindings before inserting any replacements.
         const remove = db.prepare("DELETE FROM turns WHERE provider='grok' AND session=? AND turn=?");
         for (const row of rows) {
@@ -433,8 +459,8 @@ export function createSessionDiagnostics(history = createPerformanceHistory(), a
   async function rollout(target: SpeedSession, createdAt?: string) {
     const generation = epoch;
     if (target.provider === "grok") {
-      await grok(target.sessionId, { async saveAll(turns) {
-        if (generation === epoch) await history.saveSamples(target, turns, undefined, true);
+      await grok(target.sessionId, { async saveAll(turns, complete) {
+        if (generation === epoch) await history.saveSamples(target, turns, undefined, complete ? true : "partial");
       } }).catch(() => {});
     } else if (target.provider === "codex") {
       const native = await readCodexRolloutSpeed(target.sessionId, createdAt).catch(() => null);

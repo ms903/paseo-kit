@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
-import { lstat, open, opendir } from "node:fs/promises";
+import { lstat, open, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { Point } from "../shared/performance";
 import type { NativeRequest } from "../shared/requests";
 import { pricingDeadline } from "./price-catalog";
 import { point, type TurnSample } from "./performance";
-import { readGrokRequests, readGrokSummary, type GrokModel, type GrokSummary } from "./request-grok";
+import { readGrokRequests, type GrokModel, type GrokSummary } from "./request-grok";
 import { object, text } from "./request-record";
 
 // A project folder may only expose the session ID on update events.
@@ -15,36 +15,87 @@ async function headerSession(file: string) {
   try {
     const header = Buffer.alloc(64 * 1024);
     const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    let damaged = false;
     for (const line of header.toString("utf8", 0, bytesRead).split("\n")) {
+      if (!line) continue;
       try {
         const id = text(object(JSON.parse(line).params).sessionId);
-        if (id) return id;
-      } catch { /* Ignore malformed and truncated lines. */ }
+        if (id) return { id, damaged: false };
+      } catch { damaged = true; }
     }
+    return { id: undefined, damaged };
   } finally { await handle.close(); }
 }
 
-// Build the lookup from disk, never from a path supplied by an RPC caller.
-async function discover(root: string) {
-  const folders = new Map<string, string[]>();
-  let visited = 0;
-  async function walk(dir: string, depth: number) {
-    if (depth > 8 || ++visited > 10000) return;
-    const entries = await opendir(dir).catch(() => null);
-    if (!entries) return;
-    for await (const entry of entries) {
-      if (entry.isDirectory()) await walk(join(dir, entry.name), depth + 1);
-      if (!entry.isFile() || entry.name !== "updates.jsonl") continue;
-      const summary = join(dir, "summary.json");
-      const meta = await lstat(summary).catch(() => null);
-      if (meta && !meta.isFile()) continue;
-      const saved = meta && await readGrokSummary(summary, meta.size);
-      const id = saved?.session ?? await headerSession(join(dir, entry.name)).catch(() => undefined) ?? basename(dir);
-      folders.set(id, [...folders.get(id) ?? [], dir]);
+// Retain only the bounded summary, never the log. Parse exactly the bytes
+// that contributed to the digest, even if the sidecar is replaced meanwhile.
+async function fingerprint(file: string, summary = false) {
+  const handle = await open(file, "r");
+  try {
+    const meta = await handle.stat();
+    if (!meta.isFile()) throw new Error("Invalid Grok export");
+    const hash = createHash("sha256");
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    let size = 0;
+    const retain = summary && meta.size <= buffer.length;
+    while (size < meta.size) {
+      const offset = retain ? size : 0;
+      const { bytesRead } = await handle.read(buffer, offset, Math.min(buffer.length - offset, meta.size - size));
+      if (!bytesRead) throw new Error("Truncated Grok export");
+      hash.update(buffer.subarray(offset, offset + bytesRead));
+      size += bytesRead;
     }
+    if ((await handle.stat()).size !== size) throw new Error("Grok export changed during read");
+    const digest = size + ":" + hash.digest("hex");
+    let saved: GrokSummary = null;
+    if (retain) {
+      try {
+        const data = JSON.parse(buffer.toString("utf8", 0, size));
+        if (data && typeof data === "object" && !Array.isArray(data))
+          saved = { session: text(object(data.info).id), model: text(data.current_model_id) };
+      } catch { /* A partial summary cannot authorize a replacement. */ }
+    }
+    return { digest, saved };
+  } finally { await handle.close(); }
+}
+
+// Directory timestamps can tie too. Validate membership from directory
+// entries and bounded ownership metadata on every lookup, including misses.
+// Only stream full logs for the requested session.
+async function discover(root: string, session: string, owners: Map<string, string>) {
+  const files: { file: string; saved: GrokSummary; summary?: string; log: string }[] = [];
+  let visited = 0, complete = true;
+  async function walk(dir: string, depth: number) {
+    if (depth > 8 || ++visited > 10000) { complete = false; return; }
+    const entries = await readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isDirectory()) await walk(join(dir, entry.name), depth + 1).catch(() => { complete = false; });
+    }
+    const updates = entries.find(e => e.name === "updates.jsonl");
+    if (!updates) return;
+    const file = join(dir, "updates.jsonl");
+    const sidecar = entries.find(e => e.name === "summary.json");
+    if (!updates.isFile() || sidecar && !sidecar.isFile()) { complete = false; return; }
+    const summary = sidecar && await fingerprint(join(dir, sidecar.name), true);
+    const saved = summary?.saved ?? null;
+    const header = saved?.session ? undefined : await headerSession(file);
+    const id = saved?.session ?? header?.id ?? basename(dir);
+    // A damaged ownership record cannot prove that a mirror moved. Protect
+    // both its last known owner and its fallback owner, or all if unknown.
+    if (summary && !saved || header?.damaged) {
+      const previous = owners.get(dir) ?? header?.id;
+      if (!previous || previous === session || id === session) complete = false;
+    } else {
+      owners.set(dir, id);
+      if (owners.size > 10000) owners.delete(owners.keys().next().value!);
+    }
+    if (id !== session) return;
+    const { digest: log } = await fingerprint(file);
+    files.push({ file, saved, summary: summary?.digest, log });
   }
-  if ((await lstat(root).catch(() => null))?.isDirectory()) await walk(root, 0);
-  return folders;
+  if ((await lstat(root).catch(() => null))?.isDirectory()) await walk(root, 0).catch(() => { complete = false; });
+  files.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0);
+  return { files, complete };
 }
 
 export const grokWindow = 5000;
@@ -115,37 +166,26 @@ function mergeExports(a: TurnSample, b: TurnSample): TurnSample {
   return { ...source, at: Math.max(a.at, b.at), start, grok: { unkeyed: false }, values };
 }
 
-type GrokSink = ((turn: TurnSample) => Promise<void>) | { saveAll(turns: TurnSample[]): Promise<void> };
+type GrokSink = ((turn: TurnSample) => Promise<void>) | { saveAll(turns: TurnSample[], complete: boolean): Promise<void> };
 
 export function createGrokReader() {
-  let index: ReturnType<typeof discover> | undefined, until = 0;
+  const owners = new Map<string, string>();
   const signatures = new Map<string, string>();
-  return async (session: string, save: GrokSink) => {
-    if (!index || Date.now() >= until) {
-      index = discover(join(process.env.GROK_HOME?.trim() || join(homedir(), ".grok"), "sessions"));
-      until = Date.now() + 15_000;
-    }
-    const dirs = (await index).get(session) ?? [];
-    const files: { file: string; signature: string; saved: GrokSummary }[] = [];
-    for (const dir of [...dirs].sort()) {
-      const file = join(dir, "updates.jsonl");
-      const meta = await lstat(file).catch(() => null);
-      const path = join(dir, "summary.json");
-      const summary = await lstat(path).catch(() => null);
-      if (!meta?.isFile() || summary && !summary.isFile()) continue;
-      const signature = [meta.dev, meta.ino, meta.size, meta.mtimeMs, meta.ctimeMs,
-        summary?.dev, summary?.ino, summary?.size, summary?.mtimeMs, summary?.ctimeMs].join(":");
-      // Same-size rewrites can share both timestamps. Include the parsed
-      // context and use that exact snapshot when reading the completions.
-      files.push({ file, signature, saved: summary && await readGrokSummary(path, summary.size) });
-    }
+  async function scan(session: string, save: GrokSink) {
+    const root = join(process.env.GROK_HOME?.trim() || join(homedir(), ".grok"), "sessions");
+    const snapshot = await discover(root, session, owners);
+    const { files } = snapshot;
+    let complete = snapshot.complete;
     if (!files.length) { signatures.delete(session); return; }
     const signature = JSON.stringify(files);
-    if (signatures.get(session) === signature) return;
+    if (complete && signatures.get(session) === signature) return;
+    // Partial imports can change the database even if a later scan returns
+    // to the last known good bytes.
+    signatures.delete(session);
     // Neighboring completions may be in different exports of the same session.
     const samples = new Map<string, TurnSample>();
-    for (const { file, saved } of files) {
-      await readGrokRequests(file, 0, pricingDeadline(new AbortController().signal), (rows, main, turnId, start, context) => {
+    for (const { file, saved, log } of files) {
+      const result = await readGrokRequests(file, 0, pricingDeadline(new AbortController().signal), (rows, main, turnId, start, context) => {
         if (main.session !== session) return;
         const id = turnId ?? completionId(rows, context, start);
         let prompt = 0, cached = 0, output = 0;
@@ -171,14 +211,28 @@ export function createGrokReader() {
         const sample: TurnSample = { id, at: main.at, start, grok, model, modelSource, fallbackModel: !model, values };
         const prior = samples.get(id);
         samples.set(id, prior ? mergeExports(prior, sample) : sample);
-      }, saved);
+      }, saved).catch(() => null);
+      // The requests reader opens its own stream. A concurrent rewrite must
+      // not authorize deletion of earlier turns or poison the signature.
+      if (!result || result.skipped || (await fingerprint(file).catch(() => null))?.digest !== log) complete = false;
     }
     // History computes boundaries with previously persisted exports in one transaction.
     const turns = [...samples.values()];
     if (typeof save === "function") {
       for (const sample of grokNeighborhoods(turns)) await save(sample);
-    } else await save.saveAll(turns.sort(compareTurns));
+    } else await save.saveAll(turns.sort(compareTurns), complete);
+    if (!complete) return;
     signatures.set(session, signature);
     if (signatures.size > 1024) signatures.delete(signatures.keys().next().value!);
+  }
+
+  // Hook, backfill and interactive reads may race for the same session.
+  const pending = new Map<string, Promise<void>>();
+  return async (session: string, save: GrokSink) => {
+    const previous = pending.get(session);
+    const job = previous ? previous.catch(() => {}).then(() => scan(session, save)) : scan(session, save);
+    pending.set(session, job);
+    try { await job; }
+    finally { if (pending.get(session) === job) pending.delete(session); }
   };
 }
