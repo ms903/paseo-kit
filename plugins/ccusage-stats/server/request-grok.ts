@@ -5,7 +5,8 @@ import { readRequestLines } from "./request-jsonl";
 import { usdTicks, milliseconds, object, record, safeError, splitUsage, stamp, text } from "./request-record";
 
 /** Grok Build's updates.jsonl is authoritative at turn/model granularity. */
-export async function readGrokRequests(file: string, since: number, signal: AbortSignal) {
+export async function readGrokRequests(file: string, since: number, signal: AbortSignal,
+  onRow?: (row: NativeRequest, turnId: string, primary: boolean) => void) {
   let session = basename(dirname(file)), model: string | null = null;
   try {
     const summary = join(dirname(file), "summary.json");
@@ -31,6 +32,8 @@ export async function readGrokRequests(file: string, since: number, signal: Abor
     if (name !== "turn_completed" && !failed && !compact) return;
     const usage = object(update.usage), models = object(usage.modelUsage);
     const entries = Object.keys(models).length ? Object.entries(models).map(([id, data]) => [id, object(data)] as const) : [[model, usage] as const];
+    let turnId = text(meta.eventId) ?? text(update.turnId) ?? text(params.turnId);
+    const primary = text(update.modelId) ?? text(update.model) ?? model;
     for (const [id, raw] of entries) {
       const tokens = Object.keys(raw).length ? splitUsage(raw, true) : { input: null, cached: null, cacheWrite: null, output: null };
       if (!failed && !compact && !Object.values(tokens).some(value => value !== null && value > 0)) continue;
@@ -47,7 +50,12 @@ export async function readGrokRequests(file: string, since: number, signal: Abor
         recordedCost: cost,
         error: failed ? safeError(update.error ?? update.message) : null,
       });
-      if (at >= since && !rows.has(row.id)) rows.set(row.id, row);
+      // Keep the request table's per-model hash independent of the turn key.
+      turnId ??= row.id;
+      if (at >= since && !rows.has(row.id)) {
+        rows.set(row.id, row);
+        onRow?.(row, turnId, id === primary);
+      }
     }
     while (rows.size > 50000) { rows.delete(rows.keys().next().value!); limited = true; }
     if (name === "turn_completed" || failed) { started = null; first = null; }

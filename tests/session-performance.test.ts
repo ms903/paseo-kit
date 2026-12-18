@@ -1044,3 +1044,227 @@ test("fallback models are sticky until a turn model replaces them and evicts the
     assert.deepEqual((await history.read(reference)).baseline, {});
   } finally { db.close(); }
 });
+
+test("Codex attributes each request gap to executions, excluding questions and ambiguous waits", async t => {
+  const { readCodexRolloutSpeed } = await import("../plugins/ccusage-stats/server/codex-speed");
+  const dir = await mkdtemp(join(tmpdir(), "kit-codex-gaps-"));
+  const previous = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = dir;
+  const history = createPerformanceHistory(dir, () => now);
+  t.after(async () => {
+    if (previous === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previous;
+    await history.close(); await rm(dir, { recursive: true, force: true });
+  });
+  const sessionId = "10000000-0000-4000-8000-000000000011";
+  await mkdir(join(dir, "archived_sessions"));
+  const lines: string[] = [];
+  function rollout(turn_id: string, steps: string[][], eventOnly = false) {
+    let at = 0;
+    const emit = (type: string, payload: object, offset = 0) =>
+      lines.push(JSON.stringify({ type, payload, timestamp: stamp(at + offset) }));
+    const request = (step: number) => emit("token_usage_record", {
+      response_id: turn_id + step, model: "m", usage: { output_tokens: 10 }, duration_ms: 200,
+    });
+    emit("event_msg", { type: "task_started", turn_id });
+    for (const [i, names] of steps.entries()) {
+      at += 200;
+      const calls = names.map((name, j) => ({ name, call_id: i + "-" + j }));
+      for (const call of calls) if (!eventOnly) emit("response_item", { type: "function_call", ...call }, -10);
+      request(i);
+      if (eventOnly) for (const call of calls) emit("event_msg", { type: "item_started", item: { type: "DynamicToolCall", ...call } });
+      at += names.every(name => name === "exec") ? 432 : 821;
+      for (const { name, call_id } of calls) {
+        if (turn_id !== "Request_User_Input") emit("event_msg", { type: "item_completed", item: {
+          type: "DynamicToolCall", call_id, status: name === "exec" ? "completed" : "failed",
+        } });
+        if (!eventOnly) emit("response_item", { type: "function_call_output", call_id });
+      }
+    }
+    at += 200;
+    request(steps.length);
+    emit("event_msg", { type: "task_complete", turn_id });
+  }
+  const questions = ["Request_User_Input", "ASK_QUESTION", "AskUserQuestion"];
+  for (const name of questions) rollout(name, [[name]], name === "ASK_QUESTION");
+  rollout("split", [["exec"], ["request_user_input"]]);
+  rollout("reverse", [["ask_question"], ["exec"]]);
+  rollout("mixed", [["exec", "AskUserQuestion"]]);
+  rollout("exec", [["exec"]]);
+  await writeFile(join(dir, "archived_sessions", "rollout-test-" + sessionId + ".jsonl"), lines.join("\n"));
+  const { performances } = await readCodexRolloutSpeed(sessionId);
+  assert.equal(performances.length, 7);
+  for (const sample of performances) for (const nativeFirst of [true, false]) {
+    const target = { provider: "codex", sessionId: sample.id + nativeFirst };
+    const onlyQuestion = questions.includes(sample.id);
+    const client = { ...info, id: sample.id, model: null, values: onlyQuestion ? { first: point(10, "clientStream") }
+      : { toolTime: point(395, "clientStream") } };
+    for (const data of nativeFirst ? [sample, client] : [client, sample]) await history.save(target, data);
+    const { turn } = await history.read(target);
+    if (onlyQuestion) {
+      assert.equal(turn?.missing?.toolTime, "no-tools", sample.id);
+      assert.equal(turn?.missing?.success, "no-tools");
+      assert.equal(turn?.values.toolTime, undefined);
+      assert.equal(turn?.values.success, undefined);
+    } else {
+      assert.deepEqual(turn?.values.success, point(1, "observed"), sample.id);
+      assert.deepEqual(turn?.values.toolTime, sample.id === "mixed" ? point(395, "clientStream") : point(432, "provider"), sample.id);
+    }
+  }
+});
+
+test("question evidence survives footer backfill and either client/hook order, including live-only questions", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "kit-footer-"));
+  const history = createPerformanceHistory(dir, () => now), diagnostics = createSessionDiagnostics(history);
+  t.after(async () => { await diagnostics.stop(); await rm(dir, { recursive: true, force: true }); });
+  for (const [name, questionId] of [["AsK_QuEsTiOn", ""], ["askuserquestion", "q"], ["REQUEST_USER_INPUT", ""]])
+    for (const execId of [undefined, "e", ""]) for (const clientFirst of [true, false]) {
+      const id = JSON.stringify([name, execId, clientFirst]);
+      const target = { provider: "claude", sessionId: id };
+      const agent = { id, persistence: target };
+      const footer = row(1300, { type: "assistant_message", text: "answer" });
+      const real = execId !== undefined;
+      footer.turnMetrics = [{ label: "Model", value: "m" }, { label: "Tool time", value: real ? "1253ms" : "821ms" }];
+      const question = [tool(0, questionId, "running", name), tool(821, questionId, "completed", name)];
+      const exec = real ? [tool(821, execId, "running"), tool(1253, execId, "completed")] : [];
+      const liveOnly = name === "askuserquestion";
+      const entries = liveOnly ? [footer] : [...question, ...exec, footer];
+      let receive!: (ev: object) => void;
+      const api = { agents: { ref: () => ({ refresh: async () => ({ agent }), timeline: {
+        subscribe(fn: typeof receive) { receive = fn; return { ready: Promise.resolve(), release: async () => {} }; },
+        refetch: async () => ({ agent, entries, epoch: "e", hasOlder: false }),
+      } }) } } as never;
+      if (liveOnly) {
+        diagnostics.begin(api, id, "turn");
+        for (const r of [...question, ...exec]) receive({ event: { type: "timeline", turnId: "turn", item: r.item }, timestamp: r.timestamp });
+      }
+      const backfill = () => history.save(target, diagnoseTurn([], footer, { ...info, complete: false }));
+      await backfill();
+      assert.equal((await history.read(target)).turn?.values.toolTime?.basis, "provider");
+      const client = () => diagnostics.observed(target, { at: now, model: "m" }, { agentId: id, samples: [],
+        observation: { turnId: "turn", firstMs: 42, ...(real ? { toolMs: 432, toolApproximate: !execId } : {}) } });
+      const hook = async () => {
+        diagnostics.end(api, id, "turn");
+        await t.waitFor(async () => assert.equal((await history.read(target)).turn?.missing?.thinking, "no-thinking"));
+      };
+      for (const write of clientFirst ? [client, hook] : [hook, client]) await write();
+      await backfill();
+      const { turn } = await history.read(target);
+      assert.deepEqual(turn?.values.toolTime, real ? { ...point(432, "clientStream"), ...(!execId ? { approximate: true } : {}) } : undefined, id);
+      assert.deepEqual(turn?.values.success, real ? point(1, "observed") : undefined, id);
+      assert.equal(turn?.missing?.toolTime, real ? undefined : "no-tools");
+      assert.equal(turn?.missing?.success, real ? undefined : "no-tools");
+      assert.deepEqual(diagnoseTurn(exec, footer, info).values.toolTime, point(real ? 1253 : 821, "provider"));
+    }
+});
+
+test("Grok turn IDs merge native, hook and RPC/runtime writes across completion clock skew", async t => {
+  const { createTurnSpeedRuntime } = await import("../plugins/ccusage-stats/client/turn-speed/runtime");
+  const { createUsageStore } = await import("../plugins/ccusage-stats/server/usage-store");
+  const { DatabaseSync } = await import("node:sqlite");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const dir = await mkdtemp(join(tmpdir(), "kit-grok-order-"));
+  const previous = process.env.GROK_HOME;
+  process.env.GROK_HOME = dir;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.GROK_HOME; else process.env.GROK_HOME = previous;
+    await rm(dir, { recursive: true, force: true });
+  });
+  const turnId = "turn-abc", target = { provider: "grok", sessionId: "s" };
+  const folder = join(dir, "sessions", "s");
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, "updates.jsonl"), [now - dayMs, now].map((at, index) => JSON.stringify({ params: {
+    sessionId: "s", _meta: { agentTimestampMs: at, eventId: index ? turnId : "prior" }, turnId: "ignore",
+    update: { sessionUpdate: "turn_completed", turnId: "secondary", durationMs: 2000, ttftMs: 150 + index,
+      usage: { modelUsage: { "grok-4": { inputTokens: 100, cachedReadTokens: 70, outputTokens: 100 } } } },
+  } })).join("\n"));
+  for (const skew of [-50, 0, 50]) for (const runtime of [false, true]) for (const clientFirst of [true, false]) {
+    const id = [skew, runtime, clientFirst].join("-");
+    const dbDir = join(dir, id);
+    const history = createPerformanceHistory(dbDir, () => now), diagnostics = createSessionDiagnostics(history);
+    const speed = createSessionSpeed({ store: createUsageStore("UTC", dbDir), onObservation: diagnostics.observed });
+    const agent = { id, provider: "grok", status: "idle", persistence: target, runtimeInfo: { sessionId: "s", model: "grok-3" } };
+    const entry = { ...row(skew, { type: "assistant_message", text: "answer" }), provider: "grok", turnId };
+    let receive!: (msg: object) => void;
+    const paseo = { agents: { ref: () => ({ refresh: async () => ({ agent }), timeline: {
+      subscribe(fn: typeof receive) { receive = fn; return { ready: Promise.resolve(), release: async () => {} }; },
+      refetch: async () => ({ agent, entries: [entry], epoch: "e", hasOlder: false }),
+    } }) } } as never;
+    const reports: ReturnType<typeof recordSessionSpeedRpc.input.parse>[] = [];
+    const meter = createTurnSpeedRuntime({ paseo, rpc: async (method: { name: string }, input: unknown) => {
+      if (method.name === recordSessionSpeedRpc.name) reports.push(recordSessionSpeedRpc.input.parse(input));
+      return { recorded: true, status: "ready", values: { calibration: {} } };
+    } } as never);
+    try {
+      if (runtime) {
+        meter.upsert(agent);
+        meter.watch(id, () => {});
+        await new Promise(resolve => setImmediate(resolve));
+        receive({ event: { type: "turn_started", turnId }, timestamp: new Date().toISOString() });
+        t.mock.timers.tick(100);
+        receive({ event: { type: "timeline", turnId, item: entry.item }, timestamp: new Date().toISOString() });
+        receive({ event: { type: "turn_completed", turnId }, timestamp: new Date().toISOString() });
+      } else reports.push(recordSessionSpeedRpc.input.parse({ agentId: id, observation: { turnId, firstMs: 100 }, samples: [] }));
+      assert.equal(reports.length, 1, id);
+      await speed.complete(paseo, id, turnId);
+      const client = async () => assert.ok(await speed.record(reports[0]));
+      const server = async () => {
+        await diagnostics.read(paseo, target);
+        diagnostics.end(paseo, id, turnId);
+        await t.waitFor(async () => assert.equal((await history.read(target)).turn?.missing?.success, "no-tools"));
+      };
+      if (clientFirst) { await client(); await server(); } else { await server(); await client(); }
+      const { turn, baseline } = diagnosticsRpc.output.parse(await diagnostics.read(paseo, target));
+      assert.equal(turn?.id, turnId, id);
+      assert.equal(turn?.model, "grok-4", id);
+      assert.equal(turn?.at, now + Math.max(0, skew), id);
+      assert.deepEqual(turn?.values.first, point(151, "provider"));
+      assert.deepEqual(baseline, { first: point(150, "provider"), output: point(50, "whole-turn", 2000),
+        cache: point(0.7, "countedCache", 100) }, id);
+      const db = new DatabaseSync(join(dbDir, (await readdir(dbDir)).find(name => name.endsWith(".sqlite"))!), { readOnly: true });
+      try {
+        assert.deepEqual(db.prepare("SELECT turn FROM turns ORDER BY at").all().map(r => r.turn), ["prior", turnId]);
+      } finally { db.close(); }
+    } finally { meter.dispose(); await speed.stop(); await diagnostics.stop(); }
+  }
+});
+
+test("Grok model usage shares one interval and raw turn key without changing request hashes", async t => {
+  const { readGrokRequests } = await import("../plugins/ccusage-stats/server/request-grok");
+  const { createGrokReader } = await import("../plugins/ccusage-stats/server/grok-speed");
+  const { createHash } = await import("node:crypto");
+  const dir = await mkdtemp(join(tmpdir(), "kit-grok-keys-"));
+  const previous = process.env.GROK_HOME;
+  process.env.GROK_HOME = dir;
+  const history = createPerformanceHistory(dir, () => now);
+  t.after(async () => {
+    if (previous === undefined) delete process.env.GROK_HOME; else process.env.GROK_HOME = previous;
+    await history.close(); await rm(dir, { recursive: true, force: true });
+  });
+  const folder = join(dir, "sessions", "s"), file = join(folder, "updates.jsonl");
+  await mkdir(folder, { recursive: true });
+  const usage = { inputTokens: 100, cachedReadTokens: 70, cacheCreationTokens: 10, outputTokens: 100 };
+  const entries = [
+    { update: { sessionUpdate: "turn_completed", usage } },
+    { update: { sessionUpdate: "current_model_update", currentModelId: "main" } },
+    { turnId: "params", update: { sessionUpdate: "turn_completed", usage } },
+    { turnId: "ignore", update: { sessionUpdate: "turn_completed", turnId: "update", durationMs: 2000,
+      usage: { modelUsage: { helper: { inputTokens: 40, outputTokens: 20 }, main: usage } } } },
+  ];
+  await writeFile(file, entries.map((params, i) => JSON.stringify({ params: { sessionId: "s", ...params,
+    _meta: { agentTimestampMs: now + i } } })).join("\n"));
+  const { rows } = await readGrokRequests(file, 0, new AbortController().signal);
+  assert.equal(rows.length, 4);
+  for (const r of rows) assert.match(r.id, /^grok:[a-f0-9]{64}$/);
+  const nativeId = [now + 3, JSON.stringify({ input: 20, cached: 70, cacheWrite: 10, output: 100 }), "main", "usage"].join(":");
+  assert.equal(rows[3].id, "grok:" + createHash("sha256").update("s\0" + nativeId).digest("hex"));
+  const turns: Parameters<typeof history.save>[1][] = [];
+  await createGrokReader()("s", async turn => { turns.push(turn); });
+  assert.deepEqual(turns.map(turn => [turn.id, turn.model, !!turn.fallbackModel]), [
+    [rows[0].id, null, true], ["params", "main", false], ["update", "main", false],
+  ]);
+  assert.deepEqual(turns[2].values, { output: point(60, "whole-turn", 2000), cache: point(0.5, "countedCache", 140) });
+  const target = { provider: "grok", sessionId: "s" };
+  await history.save(target, { ...turns[2], id: "snapshot", fallbackModel: true, model: "other" });
+  await history.save(target, turns[2]);
+  assert.equal((await history.read(target)).turn?.id, "update");
+});

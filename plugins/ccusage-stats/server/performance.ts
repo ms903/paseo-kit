@@ -19,8 +19,11 @@ function merge(values: Measures, id: MetricId, next: Point) {
   values[id] = point((prev.value * prev.weight + next.value * next.weight) / weight, next.basis, weight, prev.samples + next.samples);
 }
 
+export function questionTool(name: string) {
+  return /^(ask_question|AskUserQuestion|request_user_input)$/i.test(name);
+}
 export function measuredTool(item: Pick<Row, "item">["item"]) {
-  return item.type === "tool_call" && !/^(ask_question|AskUserQuestion|request_user_input)$/i.test(item.name);
+  return item.type === "tool_call" && !questionTool(item.name);
 }
 type ToolWindow = { start?: number; end?: number; inferred?: boolean };
 export function toolDuration(calls: ToolWindow[], partial = false) {
@@ -76,6 +79,12 @@ export function trackTools(limit = Infinity) {
   return { calls, add, get opened() { return opened; }, get overflow() { return overflow; } };
 }
 
+export function toolSuccess(calls: ToolCall[]) {
+  const decided = calls.filter(c => c.status === "completed" || c.status === "failed");
+  if (decided.length) return point(decided.filter(c => c.status === "completed").length / decided.length,
+    "observed", decided.length, decided.length);
+}
+
 function toolCalls(rows: readonly Pick<Row, "timestamp" | "item">[]) {
   const tracker = trackTools();
   for (const [index, { item, timestamp }] of rows.entries()) {
@@ -123,12 +132,11 @@ function textTiming(rows: readonly Pick<Row, "timestamp" | "item">[]) {
 
 export function thinkingSpeed(rows: readonly Pick<Row, "timestamp" | "item">[]) { return textTiming(rows).thinking ?? null; }
 
-// Only the persistence layer needs the model source. Unmarked native samples
-// (Codex rollout and Grok response) already carry a turn-level model.
-export type TurnSample = TurnPerformance & { fallbackModel?: boolean };
+// Internal evidence used by history when multiple writers report the same turn.
+export type TurnSample = TurnPerformance & { fallbackModel?: boolean; sawQuestion?: boolean };
 
 export function diagnoseTurn(rows: readonly Pick<Row, "timestamp" | "item">[], footer: Row | undefined, info: {
-  id: string; at: number; model?: string | null; start?: number; complete: boolean; sawTools?: boolean;
+  id: string; at: number; model?: string | null; start?: number; complete: boolean; sawTools?: boolean; sawQuestion?: boolean;
 }): TurnSample {
   const values: Measures = {};
   const metrics = new Map(footer?.turnMetrics?.map(m => [m.label, m.value]));
@@ -150,14 +158,16 @@ export function diagnoseTurn(rows: readonly Pick<Row, "timestamp" | "item">[], f
   const thinking = /^(\d+(?:\.\d+)?) tok\/s$/.exec(metrics.get("Thinking speed") ?? "");
   if (thinking) values.thinking = point(Number(thinking[1]), "provider");
   const missing: NonNullable<TurnPerformance["missing"]> = {};
-  const toolTime = durationMs(metrics.get("Tool time"));
+  const sawQuestion = info.sawQuestion || (footer?.item.type === "tool_call" && !measuredTool(footer.item)) ||
+    rows.some(({ item }) => item.type === "tool_call" && !measuredTool(item));
+  const toolTime = sawQuestion ? undefined : durationMs(metrics.get("Tool time"));
   if (toolTime !== undefined) values.toolTime = point(toolTime, "provider");
   const calls = toolCalls(rows);
   const duration = toolDuration(calls, !info.complete);
   if (duration && !values.toolTime) values.toolTime = duration;
   if (info.complete) {
-    const decided = calls.filter(c => c.status === "completed" || c.status === "failed");
-    if (decided.length) values.success = point(decided.filter(c => c.status === "completed").length / decided.length, "observed", decided.length, decided.length);
+    const success = toolSuccess(calls);
+    if (success) values.success = success;
     if (!calls.length && !info.sawTools && !values.toolTime?.value) {
       delete values.toolTime;
       missing.toolTime = missing.success = "no-tools";
@@ -170,6 +180,7 @@ export function diagnoseTurn(rows: readonly Pick<Row, "timestamp" | "item">[], f
   const pct = /^(\d+(?:\.\d+)?)%$/.exec(metrics.get("Cache") ?? "");
   if (pct && Number(pct[1]) <= 100) values.cache = point(Number(pct[1]) / 100, "reportedCache");
   return { id: info.id, at: info.at, model: metrics.get("Model") || info.model || null, values,
+    ...(sawQuestion ? { sawQuestion: true } : {}),
     ...(!metrics.get("Model") ? { fallbackModel: true } : {}),
     ...(Object.keys(missing).length ? { missing } : {}) };
 }

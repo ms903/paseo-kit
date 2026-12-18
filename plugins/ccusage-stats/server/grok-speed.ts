@@ -1,9 +1,9 @@
 import { lstat, open, opendir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import type { TurnPerformance } from "../shared/performance";
+import type { NativeRequest } from "../shared/requests";
 import { pricingDeadline } from "./price-catalog";
-import { point } from "./performance";
+import { point, type TurnSample } from "./performance";
 import { readGrokRequests } from "./request-grok";
 import { object, text } from "./request-record";
 
@@ -52,7 +52,7 @@ async function discover(root: string) {
 export function createGrokReader() {
   let index: ReturnType<typeof discover> | undefined, until = 0;
   const signatures = new Map<string, string>();
-  return async (session: string, save: (turn: TurnPerformance) => Promise<void>) => {
+  return async (session: string, save: (turn: TurnSample) => Promise<void>) => {
     if (!index || Date.now() >= until) {
       index = discover(join(process.env.GROK_HOME?.trim() || join(homedir(), ".grok"), "sessions"));
       until = Date.now() + 15_000;
@@ -64,20 +64,30 @@ export function createGrokReader() {
       if (!meta?.isFile() || summary && !summary.isFile()) continue;
       const signature = [meta.dev, meta.ino, meta.size, meta.mtimeMs, meta.ctimeMs, summary?.mtimeMs].join(":");
       if (signatures.get(file) === signature) continue;
-      const { rows } = await readGrokRequests(file, 0, pricingDeadline(new AbortController().signal));
+      const metadata = new WeakMap<NativeRequest, { id: string; primary: boolean }>();
+      const { rows } = await readGrokRequests(file, 0, pricingDeadline(new AbortController().signal),
+        (row, id, primary) => metadata.set(row, { id, primary }));
+      const turns = new Map<string, { main: NativeRequest; prompt: number; cached: number; output: number }>();
       for (const row of rows) {
         if (row.session !== session || row.kind !== "turn" || row.status !== "success") continue;
-        const values: TurnPerformance["values"] = {};
-        if (row.ttftMs !== null) values.first = point(row.ttftMs, "provider");
-        if (row.output && row.durationMs) {
-          const rate = row.output * 1000 / row.durationMs;
-          if (rate <= 5000) values.output = point(rate, "whole-turn", row.durationMs);
+        const { id, primary } = metadata.get(row)!;
+        const turn = turns.get(id) ?? { main: row, prompt: 0, cached: 0, output: 0 };
+        if (primary) turn.main = row;
+        turn.prompt += (row.input ?? 0) + (row.cached ?? 0) + (row.cacheWrite ?? 0);
+        turn.cached += row.cached ?? 0;
+        turn.output += row.output ?? 0;
+        turns.set(id, turn);
+      }
+      // Each model row repeats the same turn timing. Count that interval only once.
+      for (const [id, { main, prompt, cached, output }] of turns) {
+        const values: TurnSample["values"] = {};
+        if (main.ttftMs !== null) values.first = point(main.ttftMs, "provider");
+        if (output && main.durationMs) {
+          const rate = output * 1000 / main.durationMs;
+          if (rate <= 5000) values.output = point(rate, "whole-turn", main.durationMs);
         }
-        if (row.input !== null && row.cached !== null && row.input + row.cached > 0) {
-          const prompt = row.input + row.cached;
-          values.cache = point(row.cached / prompt, "countedCache", prompt);
-        }
-        await save({ id: row.id, at: row.at, model: row.model, values });
+        if (prompt) values.cache = point(cached / prompt, "countedCache", prompt);
+        await save({ id, at: main.at, model: main.model, fallbackModel: main.modelBasis === "unknown", values });
       }
       signatures.set(file, signature);
       if (signatures.size > 1024) signatures.delete(signatures.keys().next().value!);

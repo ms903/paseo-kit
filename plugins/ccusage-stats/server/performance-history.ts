@@ -53,10 +53,11 @@ function mergeValues(turn: TurnPerformance, incoming: Measures) {
 
 // Keep the v1 database and its existing metric keys. Metadata never participates in aggregation.
 function unpack(metrics: string) {
-  const { _missing: missing, _agy: archive, _fallbackModel: fallbackModel, ...values } = JSON.parse(metrics) as Measures & {
-    _missing?: Missing; _agy?: AgySample; _fallbackModel?: boolean;
+  const { _missing: missing, _agy: archive, _fallbackModel: fallbackModel,
+    _question: sawQuestion, _toolObservation: toolObservation, ...values } = JSON.parse(metrics) as Measures & {
+    _missing?: Missing; _agy?: AgySample; _fallbackModel?: boolean; _question?: boolean; _toolObservation?: Point;
   };
-  return { values, missing, archive, fallbackModel };
+  return { values, missing, archive, fallbackModel, sawQuestion, toolObservation };
 }
 
 function preferBaseline(current: Point | undefined, prev: Point | undefined, next: Point) {
@@ -101,7 +102,7 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
     if (sample.at < day - 45 * dayMs || sample.at > now() + 60_000) return;
     // A model-only footer can still correct a previous snapshot and its archive.
     const turnModel = sample.model && !sample.fallbackModel;
-    if (!archive && !turnModel && !Object.keys(sample.values).length && !Object.keys(sample.missing ?? {}).length) return;
+    if (!archive && !turnModel && !sample.sawQuestion && !Object.keys(sample.values).length && !Object.keys(sample.missing ?? {}).length) return;
     const db = await open();
     if (lastPruned !== day) {
       db.prepare("DELETE FROM turns WHERE at < ?").run(day - 45 * dayMs);
@@ -119,13 +120,28 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
       const model = keepModel ? old.model : sample.model || null;
       const fallbackModel = keepModel ? prior?.fallbackModel : sample.fallbackModel;
       const turn = { ...sample, values: prior?.values ?? {}, missing: { ...prior?.missing, ...sample.missing } };
-      mergeValues(turn, sample.values);
+      // A footer can arrive before the tool rows. Keep the best individual timing
+      // behind it until we know whether the aggregate includes a question.
+      const sawQuestion = prior?.sawQuestion || sample.sawQuestion;
+      const incoming = { ...sample.values };
+      const prev = turn.values.toolTime, next = incoming.toolTime;
+      let observed = prev?.basis === "provider" ? prior?.toolObservation : prev;
+      if (next && next.basis !== "provider" && (!observed || preferMeasurement("toolTime", observed, next))) observed = next;
+      if (sawQuestion) {
+        // Only a rollout that itself filtered questions can supply a clean provider gap.
+        if (prev?.basis === "provider" && !prior?.sawQuestion) delete turn.values.toolTime;
+        if (next?.basis === "provider" && !sample.sawQuestion) delete incoming.toolTime;
+        if (observed && incoming.toolTime?.basis !== "provider") incoming.toolTime = observed;
+      }
+      mergeValues(turn, incoming);
       // Several turns may share one AGY hour. Keep its fallback snapshot out of per-turn averages.
       const metrics = JSON.stringify({ ...turn.values, _missing: Object.keys(turn.missing).length ? turn.missing : undefined,
+        _question: sawQuestion || undefined,
+        _toolObservation: !sawQuestion && turn.values.toolTime?.basis === "provider" ? observed : undefined,
         _fallbackModel: model && fallbackModel ? true : undefined,
         _agy: [archive, prior?.archive].find(a => a && (!model || a.model === model)) });
       db.prepare(`INSERT INTO turns VALUES(?,?,?,?,?,?) ON CONFLICT(provider,session,turn)
-        DO UPDATE SET model=excluded.model,metrics=excluded.metrics`)
+        DO UPDATE SET at=MAX(turns.at, excluded.at),model=excluded.model,metrics=excluded.metrics`)
         .run(target.provider, target.sessionId, sample.id, Math.trunc(sample.at), model, metrics);
       db.exec("COMMIT");
     } catch (error) {
@@ -139,7 +155,8 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
   }
   async function read(target: SpeedSession, lookup?: ReportCache["agyPerformance"] | Agy) {
     const db = await open();
-    const row = db.prepare("SELECT turn,at,model,metrics FROM turns WHERE provider=? AND session=? ORDER BY at DESC LIMIT 1")
+    const row = db.prepare(`SELECT turn,at,model,metrics FROM turns WHERE provider=? AND session=?
+      ORDER BY at DESC, (model IS NOT NULL AND json_extract(metrics,'$._fallbackModel') IS NOT TRUE) DESC LIMIT 1`)
       .get(target.provider, target.sessionId) as DbRow | undefined;
     const native = typeof lookup === "function"
       ? await lookupAgy(target, lookup, row && { at: row.at, model: row.model, allowNewer: true })
@@ -160,7 +177,7 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
         1.0 * SUM(json_extract(j.value,'$.value') * json_extract(j.value,'$.weight')) / SUM(json_extract(j.value,'$.weight')) AS value,
         MAX(json_extract(j.value,'$.approximate')) AS approximate, SUM(json_extract(j.value,'$.weight')) AS weight, SUM(json_extract(j.value,'$.samples')) AS samples
         FROM turns, json_each(turns.metrics) j WHERE provider=? AND model=? AND at>=? AND at<?
-          AND j.key NOT IN ('_missing','_agy','_fallbackModel') AND NOT (session=? AND turn=?) GROUP BY j.key,basis`)
+          AND j.key NOT GLOB '_*' AND NOT (session=? AND turn=?) GROUP BY j.key,basis`)
         .all(target.provider, turn.model, end - 14 * dayMs, end, target.sessionId, turn.id);
       for (const r of rows) {
         const id = r.metric as MetricId;
@@ -258,7 +275,7 @@ export function createSessionDiagnostics(history = createPerformanceHistory(), a
     const prompt = rows.find(row => row.item.type === "user_message");
     const promptAt = prompt && Date.parse(prompt.timestamp);
     const turn = diagnoseTurn(rows, footer, { id, at, start: observation?.start ?? promptAt, complete: canonical.complete,
-      model, sawTools: observation?.sawTools });
+      model, sawTools: observation?.sawTools, sawQuestion: observation?.sawQuestion });
     if (observation) {
       const streamed = observation.measures(rows, canonical.complete);
       for (const key of metricIds) {
@@ -275,7 +292,7 @@ export function createSessionDiagnostics(history = createPerformanceHistory(), a
     if (nearby) turn.model ||= nearby.model;
     if (generation === epoch) await history.save(target, turn, nearby);
     if (nearby) enrichAgy(turn, nearby);
-    const { fallbackModel, ...result } = turn;
+    const { fallbackModel, sawQuestion, ...result } = turn;
     return result;
   }
   let grok = createGrokReader();
