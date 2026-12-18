@@ -1,5 +1,5 @@
 import type { ReportCache } from "./report";
-import { compareTurns, createGrokReader, grokModelSource, grokNeighborhoods, preferGrokMeasurement } from "./grok-speed";
+import { combineExports, compareTurns, createGrokReader, type GrokExport, grokModelSource, grokNeighborhoods, preferGrokMeasurement } from "./grok-speed";
 import { readCodexRolloutSpeed } from "./codex-speed";
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
@@ -97,11 +97,11 @@ function reconcileGrok(rows: DbRow[], samples: TurnSample[], scan: DiskScan) {
     } else if (turn.grok) restore(turn);
     else paseos.set(turn.id, turn);
   }
-  // Partial scans replace only the IDs they saw. A complete snapshot starts
+  // Partial scans only add evidence. A complete snapshot starts
   // with an empty disk pool, even if the last completion disappeared.
   for (const sample of samples) {
     if (scan && sample.grok) {
-      disk.set(sample.id, { ...mergeSample(sample, undefined, undefined, true), _disk: true });
+      disk.set(sample.id, { ...mergeSample(sample, disk.get(sample.id), undefined, true), _disk: true });
     } else {
       const pool = sample.grok ? natives : paseos;
       pool.set(sample.id, mergeSample(sample, pool.get(sample.id), undefined, true));
@@ -253,45 +253,99 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
         CREATE INDEX IF NOT EXISTS model_days ON turns(provider,model,at);
         CREATE INDEX IF NOT EXISTS latest_session ON turns(provider,session,at DESC);
         CREATE UNIQUE INDEX IF NOT EXISTS grok_binding ON turns(session,json_extract(metrics,'$._nativeId'))
-          WHERE provider='grok';`);
+          WHERE provider='grok';
+        CREATE TABLE IF NOT EXISTS grok_sources(session TEXT NOT NULL, dir TEXT NOT NULL, turn TEXT NOT NULL,
+          at INTEGER NOT NULL, sample TEXT NOT NULL, PRIMARY KEY(session,dir,turn)) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS grok_owners ON grok_sources(dir,session);`);
       return db;
     }).catch(error => { opened = undefined; throw error; });
     return opened;
   }
-  async function saveSamples(target: SpeedSession, input: TurnSample[], archive?: AgySample, scan: DiskScan = false) {
+  async function grokDirectories(session: string) {
+    const db = await open();
+    return new Set(db.prepare("SELECT DISTINCT dir FROM grok_sources WHERE session=?").all(session).map(r => String(r.dir)));
+  }
+
+  async function saveSamples(target: SpeedSession, input: TurnSample[], archive?: AgySample, scan: DiskScan = false,
+    sources?: GrokExport[]) {
     const day = utcDay(now());
+    const latest = now() + 60_000;
+    const inRange = (sample: TurnSample) => sample.at >= day - 45 * dayMs && sample.at <= latest;
     const samples = input.filter(sample => {
-      if (sample.at < day - 45 * dayMs || sample.at > now() + 60_000) return false;
+      if (!inRange(sample)) return false;
       // A model-only footer can still correct a previous snapshot and its archive.
       return target.provider === "grok" || archive || sample.model && !sample.fallbackModel ||
         sample.sawQuestion || Object.keys(sample.values).length || Object.keys(sample.missing ?? {}).length;
     });
-    if (!samples.length && !(target.provider === "grok" && scan === true)) return;
+    if (!samples.length && !(target.provider === "grok" && (scan === true || sources?.some(s => s.healthy)))) return;
     const db = await open();
     if (lastPruned !== day) {
       db.prepare("DELETE FROM turns WHERE at < ?").run(day - 45 * dayMs);
+      db.prepare("DELETE FROM grok_sources WHERE at < ?").run(day - 45 * dayMs);
       lastPruned = day;
     }
     db.exec("BEGIN IMMEDIATE");
     try {
       const put = db.prepare(`INSERT INTO turns VALUES(?,?,?,?,?,?) ON CONFLICT(provider,session,turn)
         DO UPDATE SET at=excluded.at,model=excluded.model,metrics=excluded.metrics`);
-      function write(row: DbRow) {
-        put.run(target.provider, target.sessionId, row.turn, row.at, row.model, row.metrics);
+      function write(row: DbRow, session = target.sessionId) {
+        put.run(target.provider, session, row.turn, row.at, row.model, row.metrics);
       }
       if (target.provider === "grok") {
-        const rows = db.prepare("SELECT turn,at,model,metrics FROM turns WHERE provider='grok' AND session=?")
-          .all(target.sessionId) as DbRow[];
-        const next = reconcileGrok(rows, samples, scan);
-        // Free all displaced unique bindings before inserting any replacements.
+        const read = db.prepare("SELECT turn,at,model,metrics FROM turns WHERE provider='grok' AND session=?");
         const remove = db.prepare("DELETE FROM turns WHERE provider='grok' AND session=? AND turn=?");
-        for (const row of rows) {
-          const updated = next.get(row.turn);
-          if (updated && row.at === updated.at && row.model === updated.model && row.metrics === updated.metrics)
-            next.delete(row.turn);
-          else remove.run(target.sessionId, row.turn);
+        function project(session: string, batch: TurnSample[], mode: DiskScan) {
+          const rows = read.all(session) as DbRow[];
+          const next = reconcileGrok(rows, batch, mode);
+          // Free all displaced unique bindings before inserting any replacements.
+          for (const row of rows) {
+            const updated = next.get(row.turn);
+            if (updated && row.at === updated.at && row.model === updated.model && row.metrics === updated.metrics)
+              next.delete(row.turn);
+            else remove.run(session, row.turn);
+          }
+          for (const row of next.values()) write(row, session);
         }
-        for (const row of next.values()) write(row);
+        let batch = samples;
+        if (sources) {
+          // Key the evidence by the original native ID, independent of whether
+          // it is standalone, bound to Paseo or combined with a direct writer.
+          const session = target.sessionId;
+          const displaced = new Set<string>();
+          const claim = db.prepare("DELETE FROM grok_sources WHERE dir=? AND session<>? RETURNING session");
+          // Partial evidence can enrich its own session, but a tentative new
+          // owner must not double-count an export still held by another session.
+          if (scan !== true) {
+            const foreign = db.prepare("SELECT 1 FROM grok_sources WHERE dir=? AND session<>? LIMIT 1");
+            const accepted = sources.filter(s => s.healthy || !foreign.get(s.dir, session));
+            if (accepted.length !== sources.length) {
+              sources = accepted;
+              batch = combineExports(accepted.flatMap(s => s.turns)).filter(inRange);
+            }
+          }
+          const prior = db.prepare("SELECT sample FROM grok_sources WHERE session=? AND dir=? AND turn=?");
+          const save = db.prepare("INSERT OR REPLACE INTO grok_sources VALUES(?,?,?,?,?)");
+          if (scan === true) db.prepare("DELETE FROM grok_sources WHERE session=?").run(session);
+          for (const source of sources) {
+            if (source.healthy) {
+              for (const row of claim.all(source.dir, session)) displaced.add(String(row.session));
+            }
+            for (const turn of source.turns) {
+              if (!inRange(turn)) continue;
+              const old = scan !== true && prior.get(session, source.dir, turn.id);
+              const sample = old ? mergeSample(turn, JSON.parse(String(old.sample)), undefined, true) : turn;
+              save.run(session, source.dir, turn.id, sample.at, JSON.stringify(sample));
+            }
+          }
+          // A surviving mirror can have different model or timing evidence.
+          // Rebuild from its own samples before publishing either session.
+          const remaining = db.prepare("SELECT sample FROM grok_sources WHERE session=?");
+          for (const owner of displaced) {
+            const retained = remaining.all(owner).map(r => JSON.parse(String(r.sample)) as TurnSample);
+            project(owner, combineExports(retained), true);
+          }
+        }
+        project(target.sessionId, batch, scan);
       } else {
         for (const sample of samples) {
           const old = db.prepare("SELECT turn,at,model,metrics FROM turns WHERE provider=? AND session=? AND turn=?")
@@ -358,7 +412,7 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
     }
     return { turn, baseline };
   }
-  return { save, saveSamples, read, hasTurn, async close() { closed = true; const previous = opened; opened = undefined; (await previous)?.close(); } };
+  return { save, saveSamples, read, hasTurn, grokDirectories, async close() { closed = true; const previous = opened; opened = undefined; (await previous)?.close(); } };
 }
 
 type Recovery = { target: SpeedSession; page: Page; cursor: Page["startCursor"] };
@@ -459,8 +513,8 @@ export function createSessionDiagnostics(history = createPerformanceHistory(), a
   async function rollout(target: SpeedSession, createdAt?: string) {
     const generation = epoch;
     if (target.provider === "grok") {
-      await grok(target.sessionId, { async saveAll(turns, complete) {
-        if (generation === epoch) await history.saveSamples(target, turns, undefined, complete ? true : "partial");
+      await grok(target.sessionId, { directories: history.grokDirectories, async saveAll(turns, complete, sessionId, sources) {
+        if (generation === epoch) await history.saveSamples({ ...target, sessionId }, turns, undefined, complete ? true : "partial", sources);
       } }).catch(() => {});
     } else if (target.provider === "codex") {
       const native = await readCodexRolloutSpeed(target.sessionId, createdAt).catch(() => null);

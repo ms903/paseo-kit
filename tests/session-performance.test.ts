@@ -1952,3 +1952,188 @@ test("unkeyed Grok neighbors pair once in every order, including partial Paseo h
     assert.deepEqual(rows(sessionId), [[first.id, at + 50, "m", 11, 1, first.id]]);
   }
 });
+
+async function grokExportFixture(t: import("node:test").TestContext, model = "M") {
+  const { DatabaseSync } = await import("node:sqlite");
+  const dir = await mkdtemp(join(tmpdir(), "kit-grok-exports-"));
+  const previous = process.env.GROK_HOME;
+  process.env.GROK_HOME = dir;
+  const folder = join(dir, "sessions", "export"), file = join(folder, "updates.jsonl"), meta = join(folder, "summary.json");
+  await mkdir(folder, { recursive: true });
+  const target = (sessionId: string) => ({ provider: "grok", sessionId });
+  const completion = (eventId: string, sessionId?: string, modelId?: string, ttftMs = 125) =>
+    JSON.stringify({ params: { sessionId, _meta: { agentTimestampMs: now, eventId },
+      update: { sessionUpdate: "turn_completed", modelId, durationMs: 1000, ttftMs, usage: { outputTokens: 50 } } } }) + "\n";
+  async function summary(id: string) {
+    await writeFile(meta, JSON.stringify({ info: { id }, current_model_id: model }));
+    await utimes(meta, new Date(now), new Date(now));
+  }
+  async function base(modelId: string) {
+    const other = join(dir, "sessions", "base");
+    await mkdir(other);
+    await writeFile(join(other, "updates.jsonl"), completion("base", "s", modelId, 75));
+  }
+  const active = new Set<() => Promise<void>>();
+  t.after(async () => {
+    for (const close of active) await close();
+    if (previous === undefined) delete process.env.GROK_HOME; else process.env.GROK_HOME = previous;
+    await rm(dir, { recursive: true, force: true });
+  });
+  async function open(name: string) {
+    const root = join(dir, name);
+    const history = createPerformanceHistory(root, () => now + dayMs);
+    const today = target("today");
+    if (!await history.hasTurn(today)) await history.save(today, { id: "probe", at: now + dayMs, model, values: {} });
+    let writes = 0;
+    const diagnostics = createSessionDiagnostics({ ...history, async saveSamples(...args) {
+      writes++;
+      await history.saveSamples(...args);
+    } });
+    const db = new DatabaseSync(join(root, (await readdir(root)).find(n => n.endsWith(".sqlite"))!), { readOnly: true });
+    async function close() {
+      active.delete(close);
+      db.close();
+      await diagnostics.stop();
+    }
+    active.add(close);
+    async function snapshot() {
+      const rows = db.prepare("SELECT * FROM turns WHERE session <> 'today' ORDER BY session,turn").all();
+      return { rows, baseline: (await history.read(today)).baseline };
+    }
+    return { close, snapshot, history, writes: () => writes, async read(session = "s") {
+      await diagnostics.read({} as never, target(session));
+      return snapshot();
+    } };
+  }
+  return { open, base, summary, completion, file, meta, folder, target };
+}
+
+for (const order of ["sx", "x", "s", "reopen"]) test("Grok sole export changes owner via " + order, async t => {
+  const { open, summary, completion, file, meta, folder } = await grokExportFixture(t);
+  await writeFile(file, completion("e"));
+  await summary("s");
+  let hot = await open("hot");
+  const initial = await hot.read();
+  assert.deepEqual(initial.rows.map(r => [r.session, r.turn]), [["s", "e"]]);
+  const attrs = async () => {
+    const { dev, ino, size, mtimeNs } = await stat(meta, { bigint: true });
+    return { dev, ino, size, mtimeNs };
+  };
+  const before = await attrs();
+  await summary("x");
+  assert.deepEqual(await attrs(), before);
+  if (order === "reopen") { await hot.close(); hot = await open("hot"); }
+  const path = order === "reopen" ? "s" : order;
+  const expected = await (await open("fresh")).read("x");
+  assert.deepEqual(expected.rows.map(r => [r.session, r.turn]), [["x", "e"]]);
+  assert.deepEqual(expected.baseline.first, point(125, "provider"));
+  assert.deepEqual(expected.baseline.output, point(50, "whole-turn", 1000));
+  for (const session of path) {
+    assert.deepEqual(await hot.read(session), expected);
+    const writes = hot.writes();
+    assert.deepEqual(await hot.read(session), expected);
+    assert.equal(hot.writes(), writes);
+  }
+  await hot.close();
+  hot = await open("hot");
+  assert.deepEqual(await hot.snapshot(), expected);
+  await rm(folder, { recursive: true });
+  assert.deepEqual(await hot.read("x"), expected);
+});
+
+test("Grok resolves long JSONL headers across directories without a summary", async t => {
+  const { open, base, summary, completion, file, meta } = await grokExportFixture(t);
+  await base("M");
+  const chunk = (text: string) => JSON.stringify({ params: { sessionId: "s",
+    update: { sessionUpdate: "agent_message_chunk", content: { text } } } });
+  const hot = await open("hot");
+  for (const size of [65535, 65536, 65537, 70000, 1024 * 1024]) {
+    const first = chunk("a".repeat(size - Buffer.byteLength(chunk(""))));
+    await writeFile(file, first + (size % 2 ? "\n" : "\r\n") + completion("extra", undefined, "M"));
+    await summary("s");
+    const full = await hot.read();
+    assert.deepEqual(full.rows.map(r => r.turn), ["base", "extra"]);
+    assert.deepEqual(full.baseline.first, { ...point(100, "provider", 2), samples: 2 });
+    await rm(meta);
+    assert.deepEqual(await hot.read(), full);
+    const cold = await open("cold-" + size);
+    assert.deepEqual(await cold.read(), full, String(size));
+    await summary("s");
+    assert.deepEqual(await cold.read(), full);
+    await cold.close();
+  }
+});
+
+for (const broken of ["summary", "empty"]) test("Grok preserves historical model and samples during " + broken + " rewrite", async t => {
+  const { open, base, summary, completion, file, meta } = await grokExportFixture(t, "A");
+  await base("B");
+  await summary("s");
+  await writeFile(file, completion("extra", "s"));
+  const hot = await open("hot");
+  const full = await hot.read();
+  assert.equal(full.rows.find(r => r.turn === "extra")?.model, "A");
+  assert.deepEqual(full.baseline.first, point(125, "provider"));
+  assert.deepEqual(full.baseline.output, point(50, "whole-turn", 1000));
+  if (broken === "summary") await writeFile(meta, '{"info":');
+  else await writeFile(file, "");
+  assert.deepEqual(await hot.read(), full);
+  await summary("s");
+  await writeFile(file, completion("extra", "s"));
+  assert.deepEqual(await hot.read(), await (await open("recovered")).read());
+  await writeFile(file, JSON.stringify({ params: { sessionId: "s", update: { sessionUpdate: "turn_started" } } }));
+  const fresh = await (await open("fresh")).read();
+  assert.deepEqual(fresh.rows.map(r => r.turn), ["base"]);
+  assert.deepEqual(await hot.read(), fresh);
+});
+
+test("Grok does not transfer a damaged export until the new owner has a complete log", async t => {
+  const { open, summary, completion, file, meta } = await grokExportFixture(t);
+  await summary("s");
+  await writeFile(file, completion("e"));
+  const hot = await open("hot");
+  const original = await hot.read();
+  await rm(meta);
+  // A bad or oversized header still permits discovery of a later valid ID,
+  // but cannot authorize a transfer, even when the new owner is read first.
+  const valid = completion("e", "x", "M");
+  for (const prefix of ["{\n", "a".repeat(1024 * 1024 + 1) + "\r\n"]) {
+    await writeFile(file, prefix + valid);
+    assert.deepEqual(await hot.read("x"), original);
+    assert.deepEqual(await hot.read("s"), original);
+    const fresh = await open("partial-" + prefix.length);
+    assert.deepEqual((await fresh.read("x")).rows.map(r => r.session), ["x"]);
+  }
+  await summary("x");
+  await writeFile(file, valid + "{");
+  assert.deepEqual(await hot.read("s"), original);
+  assert.deepEqual(await hot.read("x"), original);
+  await writeFile(file, valid);
+  assert.deepEqual(await hot.read("s"), await (await open("fresh")).read("x"));
+});
+
+test("Grok transfers only the claimed mirror after reopen, retaining Paseo and direct evidence", async t => {
+  const { open, base, summary, completion, file, target } = await grokExportFixture(t);
+  await base("B");
+  await summary("s");
+  await writeFile(file, completion("base", undefined, "A") + completion("shared") + completion("paired"));
+  let hot = await open("hot");
+  const seed: TurnSample[] = [
+    { id: "paired", at: now, model: "client", values: { first: point(150, "clientStream") } },
+    { id: "shared", at: now, model: "direct", grok: { unkeyed: false }, values: { cache: point(.5, "countedCache", 20) } },
+  ];
+  await hot.history.saveSamples(target("s"), seed);
+  const before = await hot.read();
+  assert.equal(before.rows.find(r => r.turn === "base")?.model, "A");
+  await hot.close();
+  await summary("x");
+  hot = await open("hot");
+  const moved = await hot.read("x");
+  const fresh = await open("fresh");
+  await fresh.history.saveSamples(target("s"), seed);
+  await fresh.read("s");
+  assert.deepEqual(moved, await fresh.read("x"));
+  assert.deepEqual(moved.rows.filter(r => r.session === "s").map(r => [r.turn, r.model]),
+    [["base", "B"], ["paired", "client"], ["shared", "direct"]]);
+  await summary("s");
+  assert.deepEqual(await hot.read("s"), before);
+});
