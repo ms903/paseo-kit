@@ -133,7 +133,12 @@ function textTiming(rows: readonly Pick<Row, "timestamp" | "item">[]) {
 export function thinkingSpeed(rows: readonly Pick<Row, "timestamp" | "item">[]) { return textTiming(rows).thinking ?? null; }
 
 // Internal evidence used by history when multiple writers report the same turn.
-export type TurnSample = TurnPerformance & { fallbackModel?: boolean; sawQuestion?: boolean };
+export type TurnSample = TurnPerformance & {
+  fallbackModel?: boolean;
+  sawQuestion?: boolean;
+  start?: number;
+  grok?: { unkeyed: false } | { unkeyed: true; minMatchAt: number; maxMatchAt: number };
+};
 
 export function diagnoseTurn(rows: readonly Pick<Row, "timestamp" | "item">[], footer: Row | undefined, info: {
   id: string; at: number; model?: string | null; start?: number; complete: boolean; sawTools?: boolean; sawQuestion?: boolean;
@@ -179,7 +184,11 @@ export function diagnoseTurn(rows: readonly Pick<Row, "timestamp" | "item">[], f
   }
   const pct = /^(\d+(?:\.\d+)?)%$/.exec(metrics.get("Cache") ?? "");
   if (pct && Number(pct[1]) <= 100) values.cache = point(Number(pct[1]) / 100, "reportedCache");
+  // A lone assistant message marks completion. Only a real start can rule out an overlap.
+  const start = info.start !== undefined && info.start < info.at ? info.start :
+    Date.parse(rows.find(row => row.item.type === "user_message")?.timestamp ?? "");
   return { id: info.id, at: info.at, model: metrics.get("Model") || info.model || null, values,
+    ...(start < info.at ? { start } : {}),
     ...(sawQuestion ? { sawQuestion: true } : {}),
     ...(!metrics.get("Model") ? { fallbackModel: true } : {}),
     ...(Object.keys(missing).length ? { missing } : {}) };

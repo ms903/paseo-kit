@@ -49,6 +49,8 @@ async function discover(root: string) {
   return folders;
 }
 
+export const grokWindow = 5000;
+
 export function createGrokReader() {
   let index: ReturnType<typeof discover> | undefined, until = 0;
   const signatures = new Map<string, string>();
@@ -57,16 +59,23 @@ export function createGrokReader() {
       index = discover(join(process.env.GROK_HOME?.trim() || join(homedir(), ".grok"), "sessions"));
       until = Date.now() + 15_000;
     }
-    for (const dir of (await index).get(session) ?? []) {
+    const dirs = (await index).get(session) ?? [];
+    const files = new Map<string, string>();
+    for (const dir of dirs) {
       const file = join(dir, "updates.jsonl");
       const meta = await lstat(file).catch(() => null);
       const summary = await lstat(join(dir, "summary.json")).catch(() => null);
       if (!meta?.isFile() || summary && !summary.isFile()) continue;
       const signature = [meta.dev, meta.ino, meta.size, meta.mtimeMs, meta.ctimeMs, summary?.mtimeMs].join(":");
-      if (signatures.get(file) === signature) continue;
-      const metadata = new WeakMap<NativeRequest, { id: string; primary: boolean }>();
+      files.set(file, signature);
+    }
+    if ([...files].every(([file, signature]) => signatures.get(file) === signature)) return;
+    // Neighboring completions may be in different exports of the same session.
+    const samples = new Map<string, TurnSample>();
+    for (const file of files.keys()) {
+      const metadata = new WeakMap<NativeRequest, { id: string; primary: boolean; unkeyed: boolean; start?: number }>();
       const { rows } = await readGrokRequests(file, 0, pricingDeadline(new AbortController().signal),
-        (row, id, primary) => metadata.set(row, { id, primary }));
+        (row, id, primary, unkeyed, start) => metadata.set(row, { id, primary, unkeyed, start }));
       const turns = new Map<string, { main: NativeRequest; prompt: number; cached: number; output: number }>();
       for (const row of rows) {
         if (row.session !== session || row.kind !== "turn" || row.status !== "success") continue;
@@ -87,8 +96,24 @@ export function createGrokReader() {
           if (rate <= 5000) values.output = point(rate, "whole-turn", main.durationMs);
         }
         if (prompt) values.cache = point(cached / prompt, "countedCache", prompt);
-        await save({ id, at: main.at, model: main.model, fallbackModel: main.modelBasis === "unknown", values });
+        const { unkeyed, start } = metadata.get(main)!;
+        const grok: TurnSample["grok"] = unkeyed
+          ? { unkeyed, minMatchAt: main.at - grokWindow, maxMatchAt: main.at + grokWindow }
+          : { unkeyed };
+        samples.set(id, { id, at: main.at, start, grok, model: main.model, fallbackModel: main.modelBasis === "unknown", values });
       }
+    }
+    const sorted = [...samples.values()].sort((a, b) => a.at - b.at);
+    for (const [i, sample] of sorted.entries()) {
+      const range = sample.grok;
+      if (range?.unkeyed) {
+        // Assign an exact midpoint to the earlier completion only (SQLite stores integer ms).
+        if (i) range.minMatchAt = Math.max(range.minMatchAt, Math.floor((sorted[i - 1].at + sample.at) / 2) + 1);
+        if (i + 1 < sorted.length) range.maxMatchAt = Math.min(range.maxMatchAt, Math.floor((sample.at + sorted[i + 1].at) / 2));
+      }
+      await save(sample);
+    }
+    for (const [file, signature] of files) {
       signatures.set(file, signature);
       if (signatures.size > 1024) signatures.delete(signatures.keys().next().value!);
     }

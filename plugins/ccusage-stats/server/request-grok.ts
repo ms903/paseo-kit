@@ -6,7 +6,7 @@ import { usdTicks, milliseconds, object, record, safeError, splitUsage, stamp, t
 
 /** Grok Build's updates.jsonl is authoritative at turn/model granularity. */
 export async function readGrokRequests(file: string, since: number, signal: AbortSignal,
-  onRow?: (row: NativeRequest, turnId: string, primary: boolean) => void) {
+  onRow?: (row: NativeRequest, turnId: string, primary: boolean, unkeyed: boolean, start?: number) => void) {
   let session = basename(dirname(file)), model: string | null = null;
   try {
     const summary = join(dirname(file), "summary.json");
@@ -33,6 +33,7 @@ export async function readGrokRequests(file: string, since: number, signal: Abor
     const usage = object(update.usage), models = object(usage.modelUsage);
     const entries = Object.keys(models).length ? Object.entries(models).map(([id, data]) => [id, object(data)] as const) : [[model, usage] as const];
     let turnId = text(meta.eventId) ?? text(update.turnId) ?? text(params.turnId);
+    const unkeyed = turnId === null;
     const primary = text(update.modelId) ?? text(update.model) ?? model;
     for (const [id, raw] of entries) {
       const tokens = Object.keys(raw).length ? splitUsage(raw, true) : { input: null, cached: null, cacheWrite: null, output: null };
@@ -54,7 +55,8 @@ export async function readGrokRequests(file: string, since: number, signal: Abor
       turnId ??= row.id;
       if (at >= since && !rows.has(row.id)) {
         rows.set(row.id, row);
-        onRow?.(row, turnId, id === primary);
+        const start = started !== null && started < at ? started : duration ? at - duration : undefined;
+        onRow?.(row, turnId, id === primary, unkeyed, start);
       }
     }
     while (rows.size > 50000) { rows.delete(rows.keys().next().value!); limited = true; }
