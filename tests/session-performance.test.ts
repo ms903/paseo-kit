@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -1302,6 +1302,120 @@ test("Grok model usage shares one interval and raw turn key without changing req
   assert.equal((await history.read(target)).turn?.id, "update");
 });
 
+for (const runtime of [false, true]) test(
+  `Grok interleaved exports converge to the full import with ${runtime ? "turn runtime" : "direct RPC"} and hook`, async t => {
+  const { createTurnSpeedRuntime } = await import("../plugins/ccusage-stats/client/turn-speed/runtime");
+  const { createUsageStore } = await import("../plugins/ccusage-stats/server/usage-store");
+  const { DatabaseSync } = await import("node:sqlite");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const dir = await mkdtemp(join(tmpdir(), "kit-grok-batches-"));
+  const previous = process.env.GROK_HOME;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.GROK_HOME; else process.env.GROK_HOME = previous;
+    await rm(dir, { recursive: true, force: true });
+  });
+  const target = { provider: "grok", sessionId: "s" };
+  const agent = { id: "agent", provider: "grok", status: "idle", persistence: target,
+    runtimeInfo: { sessionId: "s", model: "snapshot" } };
+  function completion(model: string, eventId?: string) {
+    const a = model === "A";
+    return JSON.stringify({ params: { sessionId: "s", _meta: { agentTimestampMs: now + (a ? 0 : 1000), eventId },
+      update: { sessionUpdate: "turn_completed", durationMs: a ? 300 : 980, ttftMs: a ? 11 : 22,
+        usage: { modelUsage: { [model]: { outputTokens: 10 } } } } } }) + "\n";
+  }
+  async function run(order: string, mode: "full" | "append" | "exports", exact: boolean) {
+    const root = await mkdtemp(join(dir, "case-"));
+    process.env.GROK_HOME = root;
+    const folder = join(root, "sessions", "one"), file = join(folder, "updates.jsonl");
+    await mkdir(folder, { recursive: true });
+    const lines = { A: completion("A"), B: completion("B", exact ? "pb" : undefined) };
+    const history = createPerformanceHistory(root, () => now);
+    const captured = new Set<string>();
+    const diagnostics = createSessionDiagnostics({ ...history, async save(target, sample) {
+      await history.save(target, sample);
+      if (sample.missing?.success === "no-tools") captured.add(sample.id);
+    } });
+    const speed = createSessionSpeed({ store: createUsageStore("UTC", root), onObservation: diagnostics.observed });
+    let receive!: (msg: object) => void;
+    const entries: Row[] = [];
+    const paseo = { agents: { ref: () => ({ refresh: async () => ({ agent }), timeline: {
+      subscribe(fn: typeof receive) { receive = fn; return { ready: Promise.resolve(), release: async () => {} }; },
+      refetch: async () => ({ agent, entries, epoch: "e", hasOlder: false }),
+    } }) } } as never;
+    const reports: ReturnType<typeof recordSessionSpeedRpc.input.parse>[] = [];
+    const meter = createTurnSpeedRuntime({ paseo, rpc: async (method: { name: string }, input: unknown) => {
+      if (method.name === recordSessionSpeedRpc.name) reports.push(recordSessionSpeedRpc.input.parse(input));
+      return { recorded: true, status: "ready", values: { calibration: {} } };
+    } } as never);
+    try {
+      if (runtime) {
+        meter.upsert(agent);
+        meter.watch(agent.id, () => {});
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      if (mode === "full") await writeFile(file, lines.A + lines.B);
+      for (const step of order) {
+        if (step === "A" || step === "B") {
+          if (mode === "exports" && step !== order[0]) {
+            const other = join(root, "sessions", "two");
+            await mkdir(other);
+            await writeFile(join(other, "updates.jsonl"), lines[step]);
+            t.mock.timers.tick(15001); // Refresh the directory index.
+          } else if (mode !== "full") await appendFile(file, lines[step]);
+          await diagnostics.read(paseo, target);
+          continue;
+        }
+        const turnId = "p" + step;
+        const entry: Row = { ...row(step === "a" ? 50 : 1050,
+          { type: "assistant_message", text: "answer-" + step, messageId: turnId }), provider: "grok", turnId };
+        entries.splice(0, entries.length, entry);
+        if (runtime) {
+          receive({ event: { type: "turn_started", turnId }, timestamp: new Date().toISOString() });
+          t.mock.timers.tick(150);
+          receive({ event: { type: "timeline", turnId, item: entry.item }, timestamp: new Date().toISOString() });
+          receive({ event: { type: "turn_completed", turnId }, timestamp: new Date().toISOString() });
+        } else reports.push(recordSessionSpeedRpc.input.parse({ agentId: agent.id, samples: [], observation: { turnId, firstMs: 150 } }));
+        await speed.complete(paseo, agent.id, turnId);
+        assert.equal(reports.length, 1, order + "-" + step);
+        const report = reports.shift()!;
+        assert.equal(report.observation?.firstMs, 150);
+        if (step === "a") assert.ok(await speed.record(report));
+        diagnostics.end(paseo, agent.id, turnId);
+        await t.waitFor(() => assert.ok(captured.has(turnId)), { interval: 1 });
+        if (step === "b") assert.ok(await speed.record(report));
+      }
+      const result = await diagnostics.read(paseo, target);
+      assert.deepEqual(await diagnostics.read(paseo, { agentId: agent.id }), result);
+      assert.deepEqual(await diagnostics.read(paseo, target), result);
+      const db = new DatabaseSync(join(root, (await readdir(root)).find(name => name.endsWith(".sqlite"))!), { readOnly: true });
+      try { return { result, rows: db.prepare("SELECT * FROM turns ORDER BY at,turn").all() }; }
+      finally { db.close(); }
+    } finally { meter.dispose(); await speed.stop(); await diagnostics.stop(); }
+  }
+  // Uppercase = flush a native completion, lowercase = report a Paseo turn without a start.
+  for (const order of ["BaA", "BabA", "AbaB", "AbBa"]) for (const exact of order.startsWith("A") ? [false, true] : [false]) {
+    const full = await run(order, "full", exact);
+    assert.equal(full.result.turn?.model, "B");
+    assert.deepEqual(full.result.turn?.values.first, point(22, "provider"));
+    assert.equal(full.rows.length, 2);
+    for (const [i, r] of full.rows.entries()) {
+      const m = JSON.parse(String(r.metrics));
+      assert.equal(r.model, i ? "B" : "A");
+      assert.equal(m.first.value, i ? 22 : 11);
+      if (i && !order.includes("b")) continue;
+      assert.equal(r.turn, i ? "pb" : "pa");
+      assert.equal(m._paseo.values.first.value, 150);
+      assert.equal(m._paseo.model, "snapshot");
+      assert.equal(m._paseo.fallbackModel, true);
+      assert.equal(m._paseo.missing.success, "no-tools");
+      assert.equal(m._native.at, now + i * 1000);
+      assert.equal(m._native.start, now + (i ? 20 : -300));
+    }
+    for (const mode of ["append", "exports"] as const)
+      assert.deepEqual(await run(order, mode, exact), full, [order, mode, exact].join("-"));
+  }
+});
+
 test("unkeyed Grok neighbors pair once in every order, including partial Paseo history and replay", async t => {
   const { createGrokReader } = await import("../plugins/ccusage-stats/server/grok-speed");
   const { DatabaseSync } = await import("node:sqlite");
@@ -1347,6 +1461,8 @@ test("unkeyed Grok neighbors pair once in every order, including partial Paseo h
       const metrics = JSON.parse(String(r.metrics));
       return [r.turn, r.at, r.model, metrics.first?.value, metrics.toolTime?.value, metrics._nativeId];
     });
+  const snapshot = (session: string) => db.prepare("SELECT turn,at,model,metrics FROM turns WHERE session=? ORDER BY turn").all(session);
+  const imports = new Map<string, ReturnType<typeof snapshot>>();
   let count = 0;
   for (const both of [true, false]) for (const order of orders(both ? [first, second, a, b] : [first, second, b])) {
     const sessionId = String(count++), target = { provider: "grok", sessionId };
@@ -1354,14 +1470,28 @@ test("unkeyed Grok neighbors pair once in every order, including partial Paseo h
       both ? ["a", at + 50, "m", 11, 1, first.id] : [first.id, at, "m", 11, undefined, undefined],
       ["b", at + 300, "m", 22, 2, second.id],
     ];
-    for (const sample of order) await history.save(target, sample);
+    const seen: Sample[] = [];
+    for (const sample of order) {
+      await history.save(target, sample);
+      seen.push(sample);
+      const key = seen.map(s => s.id).sort().join(",");
+      if (!imports.has(key)) {
+        const reference = "batch-" + imports.size;
+        await history.saveSamples({ ...target, sessionId: reference }, [...seen].reverse());
+        imports.set(key, snapshot(reference));
+      }
+      assert.deepEqual(snapshot(sessionId), imports.get(key), key);
+    }
     assert.deepEqual(rows(sessionId), expected, order.map(s => s.id).join(","));
+    const before = snapshot(sessionId);
     for (const sample of [...order].reverse()) await history.save(target, sample);
-    assert.deepEqual(rows(sessionId), expected, "replay " + sessionId);
+    assert.deepEqual(snapshot(sessionId), before, "replay " + sessionId);
   }
   await history.save({ provider: "grok", sessionId: "today" }, { id: "today", at: now, model: "m", values: {} });
   const { baseline } = await history.read({ provider: "grok", sessionId: "today" });
-  assert.equal(baseline.first?.samples, count * 2);
+  // Each native also occurs in half of the 16 possible reference subsets.
+  assert.equal(imports.size, 15);
+  assert.equal(baseline.first?.samples, count * 2 + 16);
   assert.equal(baseline.first?.value, 16.5);
 
   const separate = async (samples: Sample[]) => {
@@ -1386,10 +1516,43 @@ test("unkeyed Grok neighbors pair once in every order, including partial Paseo h
       [first.id, at, "m", 11, undefined, undefined], ["a", at + 50, "snapshot", undefined, 1, undefined],
     ]);
   }
-  // Even overlapping windows from separate imports cannot claim the same Paseo ID twice.
+  // A closer completion takes over the time match even when discovered in another import.
   const other = { ...first, id: "other", at: at + 10, values: { first: point(99, "provider") } };
   assert.deepEqual(await separate([first, a, other, first]), [
-    ["other", at + 10, "m", 99, undefined, undefined], ["a", at + 50, "m", 11, 1, first.id],
+    [first.id, at, "m", 11, undefined, undefined], ["a", at + 50, "m", 99, 1, other.id],
+  ]);
+  // Same-ms natives share the entire cell, with stable ties on both sides.
+  const twin = { ...other, at };
+  const tied = [first, twin, paseo("x", 50, 3), paseo("y", 50, 4)];
+  for (const order of orders(tied)) {
+    assert.deepEqual(await separate(order), [
+      ["x", at + 50, "m", 11, 3, first.id], ["y", at + 50, "m", 99, 4, twin.id],
+    ]);
+  }
+  // Equal distances prefer the earlier Paseo completion. A later start must
+  // restore the original client values, including the hidden tool observation.
+  const target = { provider: "grok", sessionId: "restore" };
+  const client = { ...paseo("client", 50, 7), values: { first: point(150, "clientStream"), toolTime: point(7, "clientStream") } };
+  const footer = { ...client, values: { toolTime: point(30, "provider") }, missing: { thinking: "no-thinking" } as const };
+  const earlier = paseo("earlier", -50, 2);
+  await history.saveSamples(target, [first, footer, client]);
+  assert.deepEqual(rows(target.sessionId), [["client", at + 50, "m", 11, 30, first.id]]);
+  await history.save(target, earlier);
+  assert.deepEqual(rows(target.sessionId), [
+    ["earlier", at, "m", 11, 2, first.id], ["client", at + 50, "snapshot", 150, 30, undefined],
+  ]);
+  const restored = JSON.parse(String(snapshot(target.sessionId)[0].metrics));
+  assert.deepEqual(restored._toolObservation, client.values.toolTime);
+  assert.equal(restored._missing.thinking, "no-thinking");
+  assert.equal(restored._fallbackModel, true);
+  await history.save(target, { ...client, start: at + 1, sawQuestion: true, values: {} });
+  const question = JSON.parse(String(snapshot(target.sessionId)[0].metrics));
+  assert.equal(question._question, true);
+  assert.equal(question._start, at + 1);
+  assert.deepEqual(question.toolTime, client.values.toolTime);
+  // An exact hash match can take the previously time-bound native regardless of causality.
+  assert.deepEqual(await separate([first, a, { ...late, id: first.id }]), [
+    [a.id, at + 50, "snapshot", undefined, 1, undefined], [first.id, at + 50, "m", 11, 1, first.id],
   ]);
   // An exact key discovered later must leave the unrelated native turn intact.
   const keyed = { ...second, id: a.id, grok: { unkeyed: false } as const };

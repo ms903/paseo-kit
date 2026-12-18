@@ -51,10 +51,33 @@ async function discover(root: string) {
 
 export const grokWindow = 5000;
 
+export function compareTurns(a: TurnSample, b: TurnSample) {
+  return a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+// Equal timestamps share one cell. Only distinct completion times contribute
+// boundaries, and an integer midpoint always belongs to the earlier cell.
+export function grokNeighborhoods(samples: TurnSample[]) {
+  samples.sort(compareTurns);
+  for (let i = 0; i < samples.length;) {
+    const at = samples[i].at;
+    let end = i + 1;
+    while (end < samples.length && samples[end].at === at) end++;
+    const minMatchAt = Math.max(at - grokWindow, i ? Math.floor((samples[i - 1].at + at) / 2) + 1 : -Infinity);
+    const maxMatchAt = Math.min(at + grokWindow, end < samples.length ? Math.floor((at + samples[end].at) / 2) : Infinity);
+    for (; i < end; i++) {
+      if (samples[i].grok?.unkeyed) samples[i].grok = { unkeyed: true, minMatchAt, maxMatchAt };
+    }
+  }
+  return samples;
+}
+
+type GrokSink = ((turn: TurnSample) => Promise<void>) | { saveAll(turns: TurnSample[]): Promise<void> };
+
 export function createGrokReader() {
   let index: ReturnType<typeof discover> | undefined, until = 0;
   const signatures = new Map<string, string>();
-  return async (session: string, save: (turn: TurnSample) => Promise<void>) => {
+  return async (session: string, save: GrokSink) => {
     if (!index || Date.now() >= until) {
       index = discover(join(process.env.GROK_HOME?.trim() || join(homedir(), ".grok"), "sessions"));
       until = Date.now() + 15_000;
@@ -71,7 +94,7 @@ export function createGrokReader() {
     }
     if ([...files].every(([file, signature]) => signatures.get(file) === signature)) return;
     // Neighboring completions may be in different exports of the same session.
-    const samples = new Map<string, TurnSample>();
+    const samples: TurnSample[] = [];
     for (const file of files.keys()) {
       const metadata = new WeakMap<NativeRequest, { id: string; primary: boolean; unkeyed: boolean; start?: number }>();
       const { rows } = await readGrokRequests(file, 0, pricingDeadline(new AbortController().signal),
@@ -100,19 +123,14 @@ export function createGrokReader() {
         const grok: TurnSample["grok"] = unkeyed
           ? { unkeyed, minMatchAt: main.at - grokWindow, maxMatchAt: main.at + grokWindow }
           : { unkeyed };
-        samples.set(id, { id, at: main.at, start, grok, model: main.model, fallbackModel: main.modelBasis === "unknown", values });
+        samples.push({ id, at: main.at, start, grok, model: main.model, fallbackModel: main.modelBasis === "unknown", values });
       }
     }
-    const sorted = [...samples.values()].sort((a, b) => a.at - b.at);
-    for (const [i, sample] of sorted.entries()) {
-      const range = sample.grok;
-      if (range?.unkeyed) {
-        // Assign an exact midpoint to the earlier completion only (SQLite stores integer ms).
-        if (i) range.minMatchAt = Math.max(range.minMatchAt, Math.floor((sorted[i - 1].at + sample.at) / 2) + 1);
-        if (i + 1 < sorted.length) range.maxMatchAt = Math.min(range.maxMatchAt, Math.floor((sample.at + sorted[i + 1].at) / 2));
-      }
-      await save(sample);
-    }
+    // History computes boundaries with previously persisted exports in one transaction.
+    if (typeof save === "function") {
+      const distinct = new Map(samples.map(sample => [sample.id, sample]));
+      for (const sample of grokNeighborhoods([...distinct.values()])) await save(sample);
+    } else await save.saveAll(samples);
     for (const [file, signature] of files) {
       signatures.set(file, signature);
       if (signatures.size > 1024) signatures.delete(signatures.keys().next().value!);

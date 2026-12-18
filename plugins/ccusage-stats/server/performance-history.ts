@@ -1,5 +1,5 @@
 import type { ReportCache } from "./report";
-import { createGrokReader, grokWindow } from "./grok-speed";
+import { compareTurns, createGrokReader, grokNeighborhoods } from "./grok-speed";
 import { readCodexRolloutSpeed } from "./codex-speed";
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
@@ -31,18 +31,25 @@ const rank: Record<Point["basis"], number> = {
   reportedCache: 4, clientStream: 4, observed: 3, clientEstimate: 2, estimated: 1,
 };
 
-function preferMeasurement(id: MetricId, prev: Point, next: Point) {
+function preferMeasurement(id: MetricId, prev: Point, next: Point, deterministic = false) {
   // Compare tool coverage before source rank, regardless of which writer arrived first.
   if (id === "toolTime" && (prev.basis === "observed" || prev.basis === "clientStream") &&
       (next.basis === "observed" || next.basis === "clientStream") && !!prev.approximate !== !!next.approximate)
     return !next.approximate;
-  return rank[next.basis] > rank[prev.basis] || next.basis === prev.basis && prev.approximate && !next.approximate;
+  if (rank[next.basis] !== rank[prev.basis]) return rank[next.basis] > rank[prev.basis];
+  if (next.basis === prev.basis && !!prev.approximate !== !!next.approximate) return !next.approximate;
+  // Grok exports and live writers may replay equally ranked evidence in either order.
+  if (!deterministic) return false;
+  if (next.basis !== prev.basis) return next.basis < prev.basis;
+  if (next.samples !== prev.samples) return next.samples > prev.samples;
+  if (next.weight !== prev.weight) return next.weight > prev.weight;
+  return JSON.stringify(next) < JSON.stringify(prev);
 }
 
-function mergeValues(turn: TurnPerformance, incoming: Measures) {
+function mergeValues(turn: TurnPerformance, incoming: Measures, deterministic = false) {
   for (const id of metricIds) {
     const next = incoming[id], prev = turn.values[id];
-    if (next && (!prev || preferMeasurement(id, prev, next))) turn.values[id] = next;
+    if (next && (!prev || preferMeasurement(id, prev, next, deterministic))) turn.values[id] = next;
     if (turn.values[id] && turn.missing) delete turn.missing[id];
   }
   if (turn.missing && (turn.values.toolTime || turn.values.success)) {
@@ -52,64 +59,69 @@ function mergeValues(turn: TurnPerformance, incoming: Measures) {
 }
 
 // Keep the v1 database and its existing metric keys. Metadata never participates in aggregation.
-type Stored = TurnSample & {
-  archive?: AgySample;
-  toolObservation?: Point;
-  native?: TurnSample;
-  paseo?: TurnSample;
-};
+type Component = TurnSample & { archive?: AgySample; toolObservation?: Point };
+type Stored = Component & { native?: Component; paseo?: Component };
 function unpack(row: DbRow): Stored {
   const data = JSON.parse(row.metrics) as Measures & {
     _missing?: Missing; _agy?: AgySample; _fallbackModel?: boolean; _question?: boolean; _toolObservation?: Point;
-    _start?: number; _nativeId?: string; _unkeyed?: TurnSample["grok"]; _native?: TurnSample; _paseo?: TurnSample;
+    _start?: number; _nativeId?: string; _unkeyed?: TurnSample["grok"]; _native?: TurnSample; _paseo?: Component;
   };
   const values: Measures = {};
   for (const id of metricIds) if (data[id]) values[id] = data[id];
-  return { id: row.turn, at: row.at, model: row.model, values, missing: data._missing, archive: data._agy,
-    fallbackModel: data._fallbackModel, sawQuestion: data._question, toolObservation: data._toolObservation,
+  return { id: row.turn, at: row.at, model: row.model, fallbackModel: data._fallbackModel, values,
+    missing: data._missing, sawQuestion: data._question, toolObservation: data._toolObservation, archive: data._agy,
     start: data._start, native: data._native, paseo: data._paseo,
     grok: data._unkeyed ?? (data._nativeId && !data._native ? { unkeyed: false } : undefined) };
 }
 
-function compatible(native: TurnSample, paseo: TurnSample) {
-  const range = native.grok;
-  return !!range?.unkeyed && paseo.at >= range.minMatchAt && paseo.at <= range.maxMatchAt &&
-    (paseo.start === undefined || paseo.start <= native.at) && (native.start === undefined || native.start <= paseo.at);
-}
+// Split the previous projection before applying any new evidence. A Paseo
+// component can never inherit the timestamp, model or measures of a time match.
+function reconcileGrok(rows: DbRow[], samples: TurnSample[]) {
+  const natives = new Map<string, Component>(), paseos = new Map<string, Component>();
+  for (const row of rows) {
+    const { native, paseo, ...turn } = unpack(row);
+    if (native) {
+      natives.set(native.id, native);
+      // Older exact matches stored only the combined view and the native side.
+      if (!paseo) for (const id of metricIds) if (native.values[id]) delete turn.values[id];
+      paseos.set(turn.id, paseo ?? turn);
+    } else if (turn.grok) natives.set(turn.id, turn);
+    else paseos.set(turn.id, turn);
+  }
+  for (const sample of samples) {
+    const pool = sample.grok ? natives : paseos;
+    pool.set(sample.id, mergeSample(sample, pool.get(sample.id), undefined, true));
+  }
 
-// Called under BEGIN IMMEDIATE. A hash row is temporary until we have a Paseo ID.
-// Look up an existing binding before consulting time, even on a full log replay.
-function resolveGrok(db: DatabaseSync, session: string, sample: TurnSample, prior?: Stored) {
-  function nearest(at: number, accept: (turn: Stored) => boolean) {
-    const rows = db.prepare(`SELECT turn,at,model,metrics FROM turns WHERE provider='grok' AND session=?
-      AND at BETWEEN ? AND ? AND turn<>? AND json_extract(metrics,'$._nativeId') IS NULL
-      ORDER BY abs(at-?),turn`).all(session, at - grokWindow, at + grokWindow, sample.id, at) as DbRow[];
-    for (const row of rows) {
-      const turn = unpack(row);
-      if (accept(turn)) return turn;
+  // Reserve every exact ID before considering time, including a hash that
+  // happens to be a Paseo key. Locked and keyed completions still bound cells.
+  const matches = new Map<string, Component>();
+  const available = [...paseos.values()].filter(p => !natives.has(p.id)).sort(compareTurns);
+  let from = 0;
+  for (const native of grokNeighborhoods([...natives.values()])) {
+    if (paseos.has(native.id)) {
+      matches.set(native.id, native);
+      continue;
     }
-  }
-  function remove(id: string) {
-    db.prepare("DELETE FROM turns WHERE provider='grok' AND session=? AND turn=?").run(session, id);
-  }
-  if (sample.grok) {
-    if (sample.grok.unkeyed && (!prior || prior.grok?.unkeyed)) {
-      const pending = prior;
-      const bound = db.prepare(`SELECT turn,at,model,metrics FROM turns WHERE provider='grok' AND session=?
-        AND json_extract(metrics,'$._nativeId')=?`).get(session, sample.id) as DbRow | undefined;
-      prior = bound ? unpack(bound) : nearest(sample.at, p => !p.grok && compatible(sample, p));
-      if (prior && pending) remove(pending.id);
+    const range = native.grok;
+    if (!range?.unkeyed) continue;
+    // Distinct cells cannot compete for a Paseo turn. Within a shared cell,
+    // native ID breaks ties, then Paseo completion time and ID.
+    while (from < available.length && available[from].at < range.minMatchAt) from++;
+    let best: Component | undefined;
+    for (let i = from; i < available.length && available[i].at <= range.maxMatchAt; i++) {
+      const p = available[i];
+      if (matches.has(p.id) || (p.start !== undefined && p.start > native.at) ||
+          (native.start !== undefined && native.start > p.at)) continue;
+      if (!best || Math.abs(p.at - native.at) < Math.abs(best.at - native.at)) best = p;
     }
-    if (!prior || prior.grok) return { sample, prior, native: undefined };
-    return { sample: prior.paseo ?? prior, prior: undefined, native: sample };
+    if (best) matches.set(best.id, native);
   }
-  const native = prior?.grok ? prior : prior?.native;
-  const paseo = prior?.grok ? undefined : prior?.paseo ?? prior;
-  if (native) return { sample, prior: paseo, native };
-  const candidate = { ...sample, start: sample.start ?? paseo?.start, at: Math.max(sample.at, paseo?.at ?? sample.at) };
-  const pending = nearest(candidate.at, n => compatible(n, candidate));
-  if (pending) remove(pending.id);
-  return { sample, prior: paseo, native: pending };
+  for (const native of matches.values()) natives.delete(native.id);
+  const result = new Map<string, DbRow>();
+  for (const p of paseos.values()) result.set(p.id, encode(p, true, matches.get(p.id)));
+  for (const n of natives.values()) result.set(n.id, encode(n, true));
+  return result;
 }
 
 function preferBaseline(current: Point | undefined, prev: Point | undefined, next: Point) {
@@ -132,6 +144,71 @@ function enrichAgy(turn: TurnPerformance, native: AgySample) {
   mergeValues(turn, native.values);
 }
 
+// Keep the serialized evidence stable even when the hook and RPC fill different fields.
+function orderedMetrics<T extends Measures | Missing>(metrics: T): T {
+  return Object.fromEntries(metricIds.filter(id => metrics[id] !== undefined).map(id => [id, metrics[id]])) as T;
+}
+
+function mergeSample(sample: TurnSample, prior?: Component, archive?: AgySample, grok = false): Component {
+  // A snapshot can fill an empty model, but only turn-level evidence can replace one.
+  let source = prior?.model && (!sample.model || sample.fallbackModel) ? prior : sample;
+  let start = sample.start !== undefined && sample.start < sample.at ? sample.start : prior?.start;
+  if (grok && prior) {
+    if (prior.model && sample.model && !!prior.fallbackModel === !!sample.fallbackModel)
+      source = prior.model < sample.model ? prior : sample;
+    if (prior.start !== undefined && start !== undefined) start = Math.max(prior.start, start);
+  }
+  const model = source.model || null, fallbackModel = source.fallbackModel;
+  const turn = { ...sample, values: prior?.values ?? {}, missing: { ...prior?.missing, ...sample.missing } };
+  // A footer can arrive before the tool rows. Keep the best individual timing
+  // behind it until we know whether the aggregate includes a question.
+  const sawQuestion = prior?.sawQuestion || sample.sawQuestion;
+  const incoming = { ...sample.values };
+  const prev = turn.values.toolTime, next = incoming.toolTime;
+  let observed = prev?.basis === "provider" ? prior?.toolObservation : prev;
+  if (next && next.basis !== "provider" && (!observed || preferMeasurement("toolTime", observed, next, grok))) observed = next;
+  if (sawQuestion) {
+    // Only a rollout that itself filtered questions can supply a clean provider gap.
+    if (prev?.basis === "provider" && !prior?.sawQuestion) delete turn.values.toolTime;
+    if (next?.basis === "provider" && !sample.sawQuestion) delete incoming.toolTime;
+    if (observed && incoming.toolTime?.basis !== "provider") incoming.toolTime = observed;
+  }
+  if (grok) {
+    for (const id of metricIds) {
+      if (prior?.missing?.[id] && turn.missing[id] === "unreported") turn.missing[id] = prior.missing[id];
+    }
+  }
+  mergeValues(turn, incoming, grok);
+  if (grok) {
+    turn.values = orderedMetrics(turn.values);
+    turn.missing = orderedMetrics(turn.missing);
+  }
+  return {
+    id: sample.id, at: Math.max(sample.at, prior?.at ?? sample.at), model, fallbackModel: fallbackModel || undefined,
+    values: turn.values,
+    missing: Object.keys(turn.missing).length ? turn.missing : undefined, sawQuestion: sawQuestion || undefined,
+    toolObservation: !sawQuestion && turn.values.toolTime?.basis === "provider" ? observed : undefined,
+    archive: [archive, prior?.archive].find(a => a && (!model || a.model === model)),
+    start, grok: prior?.grok && !prior.grok.unkeyed ? prior.grok : sample.grok,
+  };
+}
+
+function encode(turn: Component, grok: boolean, native?: Component): DbRow {
+  const model = native?.model || turn.model;
+  const fallback = native?.model ? native.fallbackModel : turn.fallbackModel;
+  // Preserve the separate evidence for late starts and replay. Only the combined
+  // measurements are visible to reads and the baseline aggregate.
+  const metrics = JSON.stringify({ ...turn.values, ...native?.values, _missing: turn.missing,
+    _question: turn.sawQuestion, _toolObservation: turn.toolObservation, _agy: turn.archive,
+    _fallbackModel: (model || grok) && fallback ? true : undefined,
+    _start: grok ? turn.start : undefined,
+    _unkeyed: turn.grok?.unkeyed ? turn.grok : undefined,
+    _nativeId: native?.id ?? (turn.grok && !turn.grok.unkeyed ? turn.id : undefined),
+    _native: native, _paseo: native ? turn : undefined });
+  const at = Math.max(turn.at, native?.at ?? turn.at);
+  return { turn: turn.id, at: Math.trunc(at), model, metrics };
+}
+
 export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusage-stats"), now = Date.now) {
   let opened: Promise<DatabaseSync> | undefined;
   let lastPruned = -1, closed = false;
@@ -151,82 +228,55 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
     }).catch(error => { opened = undefined; throw error; });
     return opened;
   }
-  function write(db: DatabaseSync, target: SpeedSession, turn: Stored, native?: TurnSample) {
-    const model = native?.model || turn.model;
-    const fallback = native?.model ? native.fallbackModel : turn.fallbackModel;
-    // Preserve the separate evidence for late starts and replay. Only the combined
-    // measurements are visible to reads and the baseline aggregate.
-    const metrics = JSON.stringify({ ...turn.values, ...native?.values, _missing: turn.missing,
-      _question: turn.sawQuestion, _toolObservation: turn.toolObservation, _agy: turn.archive,
-      _fallbackModel: model && fallback ? true : undefined,
-      _start: target.provider === "grok" ? turn.start : undefined,
-      _unkeyed: turn.grok?.unkeyed ? turn.grok : undefined,
-      _nativeId: native?.id ?? (turn.grok && !turn.grok.unkeyed ? turn.id : undefined),
-      _native: native, _paseo: native && native.id !== turn.id ? turn : undefined });
-    const at = Math.max(turn.at, native?.at ?? turn.at);
-    db.prepare(`INSERT INTO turns VALUES(?,?,?,?,?,?) ON CONFLICT(provider,session,turn)
-      DO UPDATE SET at=excluded.at,model=excluded.model,metrics=excluded.metrics`)
-      .run(target.provider, target.sessionId, turn.id, Math.trunc(at), model, metrics);
-  }
-  async function save(target: SpeedSession, sample: TurnSample, archive?: AgySample) {
+  async function saveSamples(target: SpeedSession, input: TurnSample[], archive?: AgySample) {
     const day = utcDay(now());
-    if (sample.at < day - 45 * dayMs || sample.at > now() + 60_000) return;
-    // A model-only footer can still correct a previous snapshot and its archive.
-    const turnModel = sample.model && !sample.fallbackModel;
-    if (!archive && !turnModel && !sample.sawQuestion && !Object.keys(sample.values).length && !Object.keys(sample.missing ?? {}).length) return;
+    const samples = input.filter(sample => {
+      if (sample.at < day - 45 * dayMs || sample.at > now() + 60_000) return false;
+      // A model-only footer can still correct a previous snapshot and its archive.
+      return target.provider === "grok" || archive || sample.model && !sample.fallbackModel ||
+        sample.sawQuestion || Object.keys(sample.values).length || Object.keys(sample.missing ?? {}).length;
+    });
+    if (!samples.length) return;
     const db = await open();
     if (lastPruned !== day) {
       db.prepare("DELETE FROM turns WHERE at < ?").run(day - 45 * dayMs);
       lastPruned = day;
     }
-    // The first full observation wins ties. Provider measurements supersede estimates,
-    // irrespective of whether the phone, desktop or completion hook arrives first.
     db.exec("BEGIN IMMEDIATE");
     try {
-      const old = db.prepare("SELECT turn,at,model,metrics FROM turns WHERE provider=? AND session=? AND turn=?")
-        .get(target.provider, target.sessionId, sample.id) as DbRow | undefined;
-      let prior = old && unpack(old), native: TurnSample | undefined;
+      const put = db.prepare(`INSERT INTO turns VALUES(?,?,?,?,?,?) ON CONFLICT(provider,session,turn)
+        DO UPDATE SET at=excluded.at,model=excluded.model,metrics=excluded.metrics`);
+      function write(row: DbRow) {
+        put.run(target.provider, target.sessionId, row.turn, row.at, row.model, row.metrics);
+      }
       if (target.provider === "grok") {
-        // An exact key can arrive after a time match. Restore the unrelated hash row first.
-        if (sample.grok && prior?.native && prior.native.id !== sample.id) write(db, target, prior.native);
-        ({ sample, prior, native } = resolveGrok(db, target.sessionId, sample, prior));
+        const rows = db.prepare("SELECT turn,at,model,metrics FROM turns WHERE provider='grok' AND session=?")
+          .all(target.sessionId) as DbRow[];
+        const next = reconcileGrok(rows, samples);
+        // Free all displaced unique bindings before inserting any replacements.
+        const remove = db.prepare("DELETE FROM turns WHERE provider='grok' AND session=? AND turn=?");
+        for (const row of rows) {
+          const updated = next.get(row.turn);
+          if (updated && row.at === updated.at && row.model === updated.model && row.metrics === updated.metrics)
+            next.delete(row.turn);
+          else remove.run(target.sessionId, row.turn);
+        }
+        for (const row of next.values()) write(row);
+      } else {
+        for (const sample of samples) {
+          const old = db.prepare("SELECT turn,at,model,metrics FROM turns WHERE provider=? AND session=? AND turn=?")
+            .get(target.provider, target.sessionId, sample.id) as DbRow | undefined;
+          write(encode(mergeSample(sample, old && unpack(old), archive), false));
+        }
       }
-      // A snapshot can fill an empty model, but only turn-level evidence can replace one.
-      const source = prior?.model && (!sample.model || sample.fallbackModel) ? prior : sample;
-      const model = source.model || null, fallbackModel = source.fallbackModel;
-      const turn = { ...sample, values: prior?.values ?? {}, missing: { ...prior?.missing, ...sample.missing } };
-      // A footer can arrive before the tool rows. Keep the best individual timing
-      // behind it until we know whether the aggregate includes a question.
-      const sawQuestion = prior?.sawQuestion || sample.sawQuestion;
-      const incoming = { ...sample.values };
-      const prev = turn.values.toolTime, next = incoming.toolTime;
-      let observed = prev?.basis === "provider" ? prior?.toolObservation : prev;
-      if (next && next.basis !== "provider" && (!observed || preferMeasurement("toolTime", observed, next))) observed = next;
-      if (sawQuestion) {
-        // Only a rollout that itself filtered questions can supply a clean provider gap.
-        if (prev?.basis === "provider" && !prior?.sawQuestion) delete turn.values.toolTime;
-        if (next?.basis === "provider" && !sample.sawQuestion) delete incoming.toolTime;
-        if (observed && incoming.toolTime?.basis !== "provider") incoming.toolTime = observed;
-      }
-      mergeValues(turn, incoming);
-      const merged: Stored = {
-        id: sample.id, at: Math.max(sample.at, prior?.at ?? sample.at), model, fallbackModel, values: turn.values,
-        missing: Object.keys(turn.missing).length ? turn.missing : undefined, sawQuestion: sawQuestion || undefined,
-        toolObservation: !sawQuestion && turn.values.toolTime?.basis === "provider" ? observed : undefined,
-        archive: [archive, prior?.archive].find(a => a && (!model || a.model === model)),
-        start: sample.start !== undefined && sample.start < sample.at ? sample.start : prior?.start, grok: sample.grok,
-      };
-      if (native && native.id !== merged.id && !compatible(native, merged)) {
-        // A client report can precede the hook that proves these intervals are disjoint.
-        write(db, target, native);
-        native = undefined;
-      }
-      write(db, target, merged, native);
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;
     }
+  }
+  function save(target: SpeedSession, sample: TurnSample, archive?: AgySample) {
+    return saveSamples(target, [sample], archive);
   }
   async function hasTurn(target: SpeedSession) {
     const db = await open();
@@ -235,7 +285,7 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
   async function read(target: SpeedSession, lookup?: ReportCache["agyPerformance"] | Agy) {
     const db = await open();
     const row = db.prepare(`SELECT turn,at,model,metrics FROM turns WHERE provider=? AND session=?
-      ORDER BY at DESC, (model IS NOT NULL AND json_extract(metrics,'$._fallbackModel') IS NOT TRUE) DESC LIMIT 1`)
+      ORDER BY at DESC, (model IS NOT NULL AND json_extract(metrics,'$._fallbackModel') IS NOT TRUE) DESC, turn LIMIT 1`)
       .get(target.provider, target.sessionId) as DbRow | undefined;
     const native = typeof lookup === "function"
       ? await lookupAgy(target, lookup, row && { at: row.at, model: row.model, allowNewer: true })
@@ -278,7 +328,7 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
     }
     return { turn, baseline };
   }
-  return { save, read, hasTurn, async close() { closed = true; const previous = opened; opened = undefined; (await previous)?.close(); } };
+  return { save, saveSamples, read, hasTurn, async close() { closed = true; const previous = opened; opened = undefined; (await previous)?.close(); } };
 }
 
 type Recovery = { target: SpeedSession; page: Page; cursor: Page["startCursor"] };
@@ -379,9 +429,9 @@ export function createSessionDiagnostics(history = createPerformanceHistory(), a
   async function rollout(target: SpeedSession, createdAt?: string) {
     const generation = epoch;
     if (target.provider === "grok") {
-      await grok(target.sessionId, async turn => {
-        if (generation === epoch) await history.save(target, turn);
-      }).catch(() => {});
+      await grok(target.sessionId, { async saveAll(turns) {
+        if (generation === epoch) await history.saveSamples(target, turns);
+      } }).catch(() => {});
     } else if (target.provider === "codex") {
       const native = await readCodexRolloutSpeed(target.sessionId, createdAt).catch(() => null);
       if (!native || imported.has(native)) return;
