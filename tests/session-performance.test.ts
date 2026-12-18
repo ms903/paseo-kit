@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -1292,7 +1292,7 @@ test("Grok model usage shares one interval and raw turn key without changing req
   assert.equal(rows[3].id, "grok:" + createHash("sha256").update("s\0" + nativeId).digest("hex"));
   const turns: Parameters<typeof history.save>[1][] = [];
   await createGrokReader()("s", async turn => { turns.push(turn); });
-  const signature = JSON.stringify(["s", now, null, null, null, null, "unknown", [[null, 20, 70, 10, 100, null]]]);
+  const signature = JSON.stringify(["s", now, null, null, null, null, false, [[null, 20, 70, 10, 100, null]]]);
   assert.deepEqual(turns.map(turn => [turn.id, turn.model, !!turn.fallbackModel]), [
     ["grok:" + createHash("sha256").update(signature).digest("hex"), null, true],
     ["params", "main", false], ["update", "main", false],
@@ -1302,6 +1302,21 @@ test("Grok model usage shares one interval and raw turn key without changing req
   await history.save(target, { ...turns[2], id: "snapshot", fallbackModel: true, model: "other" });
   await history.save(target, turns[2]);
   assert.equal((await history.read(target)).turn?.id, "update");
+
+  // With no modelUsage, the request inherits the session model. Only an
+  // explicit response model may distinguish two otherwise equal completions.
+  const event = (update: object) => JSON.stringify({ params: { sessionId: "s", _meta: { agentTimestampMs: now }, update } });
+  const completion = { sessionUpdate: "turn_completed", usage };
+  await writeFile(file, [
+    event(completion), event({ sessionUpdate: "current_model_update", currentModelId: "main" }),
+    event(completion), event({ ...completion, modelId: "x" }), event({ ...completion, model: "y" }),
+  ].join("\n"));
+  const after: TurnSample[] = [];
+  await createGrokReader()("s", async sample => { after.push(sample); });
+  assert.equal(after.length, 3);
+  assert.equal(after.find(s => s.id === turns[0].id)?.model, "main");
+  assert.deepEqual(after.map(s => [s.model, s.modelSource]).sort(),
+    [["main", "session"], ["x", "event"], ["y", "event"]]);
 });
 
 test("Grok hashes the whole completion even when all model requests were already seen", async t => {
@@ -1369,7 +1384,10 @@ for (const runtime of [false, true]) test(
     return JSON.stringify({ params: { sessionId: "s", _meta: { agentTimestampMs: now },
       update: { sessionUpdate: "turn_completed", modelId, durationMs: 1000, ttftMs, usage: { modelUsage } } } }) + "\n";
   }
-  type Exports = { A: string; B: string; expected?: [model: string, first: number, rate: number][] };
+  type Exports = {
+    A: string; B: string; expected?: [model: string, first: number, rate: number][];
+    summary?: "full" | "late" | "rewrite";
+  };
   const shared: Exports = {
     A: simultaneous("A", 100, { helper: 1, A: 10 }), B: simultaneous("B", 200, { helper: 1, B: 20 }),
     expected: [["A", 100, 11], ["B", 200, 21]],
@@ -1408,6 +1426,14 @@ for (const runtime of [false, true]) test(
         meter.watch(agent.id, () => {});
         await new Promise(resolve => setImmediate(resolve));
       }
+      async function writeSummary(model: string) {
+        const path = join(folder, "summary.json");
+        // Keep mtime, size and inode fixed across the in-place rewrite.
+        await writeFile(path, JSON.stringify({ info: { id: "s" }, current_model_id: model }));
+        await utimes(path, new Date(now), new Date(now));
+      }
+      if (lines.summary === "full") await writeSummary("b");
+      if (lines.summary === "rewrite") await writeSummary("a");
       if (mode === "full") await writeFile(file, lines.A + lines.B);
       for (const step of order) {
         if (step === "A" || step === "B") {
@@ -1439,12 +1465,41 @@ for (const runtime of [false, true]) test(
         await t.waitFor(() => assert.ok(captured.has(turnId)), { interval: 1 });
         if (step === "b") assert.ok(await speed.record(report));
       }
+      if (lines.summary && lines.summary !== "full") {
+        const initial = await diagnostics.read(paseo, target);
+        assert.equal(initial.turn?.model, lines.summary === "rewrite" || lines.A.includes("modelUsage")
+          ? "a" : order.includes("p") ? "snapshot" : null);
+        await writeSummary("b");
+      }
       const result = await diagnostics.read(paseo, target);
       assert.deepEqual(await diagnostics.read(paseo, { agentId: agent.id }), result);
       assert.deepEqual(await diagnostics.read(paseo, target), result);
       const db = new DatabaseSync(join(root, (await readdir(root)).find(name => name.endsWith(".sqlite"))!), { readOnly: true });
       try {
-        const rows = db.prepare("SELECT * FROM turns ORDER BY at,turn").all();
+        const snapshot = () => db.prepare("SELECT * FROM turns ORDER BY at,turn").all();
+        const rows = snapshot();
+        if (lines.summary) {
+          assert.deepEqual(rows.map(r => r.model), ["b"]);
+          const metrics = JSON.parse(String(rows[0].metrics));
+          assert.equal(metrics._fallbackModel, undefined);
+          assert.equal(order.includes("p") ? metrics._native.modelSource : metrics._modelSource, "session");
+          await diagnostics.stop();
+          const reopened = createPerformanceHistory(root, () => clock);
+          const replay = createSessionDiagnostics(reopened);
+          try {
+            assert.equal((await reopened.read(target)).turn?.model, "b");
+            assert.deepEqual(await replay.read(paseo, target), result);
+            assert.deepEqual(snapshot(), rows);
+            clock += dayMs;
+            for (const model of ["a", "b"]) {
+              const today = { ...target, sessionId: "today-" + model };
+              await reopened.save(today, { id: "today", at: clock, model, values: {} });
+              const { baseline } = await reopened.read(today);
+              assert.equal(baseline.first?.samples ?? 0, model === "b" ? 1 : 0);
+              assert.equal(baseline.output?.samples ?? 0, model === "b" ? 1 : 0);
+            }
+          } finally { await replay.stop(); }
+        }
         if (lines.expected) {
           clock += dayMs;
           assert.equal(rows.length, lines.expected.length);
@@ -1488,6 +1543,17 @@ for (const runtime of [false, true]) test(
     for (const mode of ["append", "exports"] as const)
       assert.deepEqual(await run(order, mode, lines), full, [order, mode, exact].join("-"));
   }
+  for (const usage of [{ modelUsage: { a: { outputTokens: 20 }, b: { outputTokens: 80 } } }, { outputTokens: 100 }]) {
+    const A = JSON.stringify({ params: { sessionId: "s", _meta: { agentTimestampMs: now },
+      update: { sessionUpdate: "turn_completed", durationMs: 1000, ttftMs: 110, usage } } }) + "\n";
+    for (const order of ["A", "Ap"]) {
+      const full = await run(order, "append", { A, B: "", summary: "full" });
+      assert.equal(full.result.turn?.values.output?.value, 100);
+      assert.equal(full.result.turn?.values.first?.value, 110);
+      for (const summary of ["late", "rewrite"] as const)
+        assert.deepEqual(await run(order, "append", { A, B: "", summary }), full);
+    }
+  }
   const original = await run("Ap", "append", mirror);
   assert.deepEqual(original.rows.map(r => r.turn), ["p"]);
   assert.deepEqual(await run("ApB", "exports", mirror), original);
@@ -1499,6 +1565,78 @@ for (const runtime of [false, true]) test(
   for (const mode of ["append", "exports"] as const) {
     for (const order of ["AB", "BA"]) assert.deepEqual(await run(order, mode, shared), native);
     for (const order of ["ABab", "AbaB", "BbaA"]) assert.deepEqual(await run(order, mode, shared), paired);
+  }
+});
+
+test("Grok mirrors share an event ID and prefer session evidence in either discovery order", async t => {
+  const { createGrokReader } = await import("../plugins/ccusage-stats/server/grok-speed");
+  const { readGrokRequests } = await import("../plugins/ccusage-stats/server/request-grok");
+  const { createHash } = await import("node:crypto");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const dir = await mkdtemp(join(tmpdir(), "kit-grok-mirrors-"));
+  const previous = process.env.GROK_HOME;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.GROK_HOME; else process.env.GROK_HOME = previous;
+    await rm(dir, { recursive: true, force: true });
+  });
+  const a = { outputTokens: 20 }, b = { outputTokens: 80 };
+  const hash = (s: string) => "grok:" + createHash("sha256").update(s).digest("hex");
+  const requests = Object.entries({ a, b }).map(([model, raw]) => {
+    const tokens = { input: null, cached: null, cacheWrite: null, output: raw.outputTokens };
+    return hash("s\0" + now + ":" + JSON.stringify(tokens) + ":" + model + ":usage");
+  }).sort();
+  const id = hash(JSON.stringify(["s", now, now - 1000, 1000, 110, null, true,
+    [["a", null, null, null, 20, null], ["b", null, null, null, 80, null]]]));
+  const line = (update: object) => JSON.stringify({ params: { sessionId: "s", _meta: { agentTimestampMs: now }, update } });
+  const samples = new Map<string, TurnSample>();
+  for (const summaries of ["", "01", "0", "1"]) for (const order of ["01", "10", "both"]) {
+    const root = await mkdtemp(join(dir, "case-"));
+    process.env.GROK_HOME = root;
+    const read = createGrokReader();
+    let seenSummary = false;
+    for (const i of order === "both" ? "01" : order) {
+      const folder = join(root, "sessions", i), file = join(folder, "updates.jsonl");
+      await mkdir(folder, { recursive: true });
+      if (summaries.includes(i)) {
+        seenSummary = true;
+        await writeFile(join(folder, "summary.json"), JSON.stringify({ current_model_id: "b" }));
+      }
+      await writeFile(file, line({ sessionUpdate: "turn_completed", durationMs: 1000, ttftMs: 110,
+        usage: { modelUsage: i === "0" ? { a, b } : { b, a } } }));
+      const { rows } = await readGrokRequests(file, 0, new AbortController().signal);
+      assert.deepEqual(rows.map(r => r.id).sort(), requests);
+      if (order === "both" && i === "0") continue;
+      t.mock.timers.tick(15001);
+      const batch: TurnSample[] = [];
+      await read("s", { async saveAll(turns) { batch.push(...turns); } });
+      assert.deepEqual(batch.map(x => [x.id, x.model, x.modelSource]),
+        [[id, seenSummary ? "b" : "a", seenSummary ? "session" : "alphabetical"]]);
+      samples.set(batch[0].model!, batch[0]);
+    }
+  }
+
+  // Incremental writers must retain the model source across a real SQLite
+  // reopen, both before and after binding a Paseo observation.
+  for (const paired of [false, true]) for (const order of ["ab", "ba"]) {
+    const target = { provider: "grok", sessionId: order + paired };
+    let history = createPerformanceHistory(dir, () => now);
+    try {
+      if (paired) await history.save(target, { id: "p", at: now, model: "snapshot", fallbackModel: true, values: {} });
+      for (const model of order) {
+        await history.save(target, samples.get(model)!);
+        await history.close();
+        history = createPerformanceHistory(dir, () => now);
+      }
+      const { turn } = await history.read(target);
+      assert.equal(turn?.id, paired ? "p" : id);
+      assert.equal(turn?.model, "b");
+      const event = { ...samples.get("b")!, model: "z", modelSource: "event" as const };
+      await history.save(target, event);
+      await history.close();
+      history = createPerformanceHistory(dir, () => now);
+      await history.save(target, samples.get("b")!);
+      assert.equal((await history.read(target)).turn?.model, "z");
+    } finally { await history.close(); }
   }
 });
 

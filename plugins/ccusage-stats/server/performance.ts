@@ -134,6 +134,7 @@ export function thinkingSpeed(rows: readonly Pick<Row, "timestamp" | "item">[]) 
 
 // Internal evidence used by history when multiple writers report the same turn.
 export type TurnSample = TurnPerformance & {
+  modelSource?: "event" | "session" | "alphabetical";
   fallbackModel?: boolean;
   sawQuestion?: boolean;
   start?: number;

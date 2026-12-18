@@ -4,18 +4,33 @@ import type { NativeRequest } from "../shared/requests";
 import { readRequestLines } from "./request-jsonl";
 import { usdTicks, milliseconds, object, record, safeError, splitUsage, stamp, text } from "./request-record";
 
-/** Grok Build's updates.jsonl is authoritative at turn/model granularity. */
-export async function readGrokRequests(file: string, since: number, signal: AbortSignal,
-  onTurn?: (rows: NativeRequest[], main: NativeRequest, turnId: string | null, start?: number) => void) {
-  let session = basename(dirname(file)), model: string | null = null;
+// Request rows keep their original model and hash. Only diagnostics need to
+// distinguish a declared response model from the mutable session context.
+export type GrokModel = {
+  hasModels: boolean;
+  explicitModel: string | null;
+  sessionModel: string | null;
+};
+
+export async function readGrokSummary(file: string, size?: number) {
   try {
-    const summary = join(dirname(file), "summary.json");
-    if ((await stat(summary)).size <= 64 * 1024) {
-      const saved = object(JSON.parse(await readFile(summary, "utf8")));
-      session = text(object(saved.info).id) ?? session;
-      model = text(saved.current_model_id);
+    if ((size ?? (await stat(file)).size) <= 64 * 1024) {
+      const saved = object(JSON.parse(await readFile(file, "utf8")));
+      return { session: text(object(saved.info).id), model: text(saved.current_model_id) };
     }
   } catch { /* Summary metadata is optional. */ }
+  return null;
+}
+
+export type GrokSummary = Awaited<ReturnType<typeof readGrokSummary>>;
+
+/** Grok Build's updates.jsonl is authoritative at turn/model granularity. */
+export async function readGrokRequests(file: string, since: number, signal: AbortSignal,
+  onTurn?: (rows: NativeRequest[], main: NativeRequest, turnId: string | null,
+    start: number | undefined, context: GrokModel) => void, summary?: GrokSummary) {
+  if (summary === undefined) summary = await readGrokSummary(join(dirname(file), "summary.json"));
+  const session = summary?.session ?? basename(dirname(file));
+  let model = summary?.model ?? null;
   let started: number | null = null, first: number | null = null;
   const rows = new Map<string, NativeRequest>();
   let limited = false;
@@ -62,8 +77,12 @@ export async function readGrokRequests(file: string, since: number, signal: Abor
         return left < right ? -1 : left > right ? 1 : 0;
       });
       const byModel = (id: string | null) => turn.find(r => r.model === id);
-      const main = byModel(text(update.modelId)) ?? byModel(text(update.model)) ?? byModel(model) ?? turn[0];
-      onTurn?.(turn, main, turnId, start);
+      const modelId = text(update.modelId), response = text(update.model);
+      const declared = hasModels ? byModel(modelId) ?? byModel(response) : undefined;
+      const contextual = model ? byModel(model) : undefined;
+      onTurn?.(turn, declared ?? contextual ?? turn[0], turnId, start, {
+        hasModels, explicitModel: declared?.model ?? modelId ?? response, sessionModel: contextual?.model ?? null,
+      });
     }
     while (rows.size > 50000) { rows.delete(rows.keys().next().value!); limited = true; }
     if (name === "turn_completed" || failed) { started = null; first = null; }

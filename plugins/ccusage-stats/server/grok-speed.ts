@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { lstat, open, opendir, readFile } from "node:fs/promises";
+import { lstat, open, opendir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import type { Point } from "../shared/performance";
 import type { NativeRequest } from "../shared/requests";
 import { pricingDeadline } from "./price-catalog";
 import { point, type TurnSample } from "./performance";
-import { readGrokRequests } from "./request-grok";
+import { readGrokRequests, readGrokSummary, type GrokModel, type GrokSummary } from "./request-grok";
 import { object, text } from "./request-record";
 
 // A project folder may only expose the session ID on update events.
@@ -34,15 +35,11 @@ async function discover(root: string) {
     for await (const entry of entries) {
       if (entry.isDirectory()) await walk(join(dir, entry.name), depth + 1);
       if (!entry.isFile() || entry.name !== "updates.jsonl") continue;
-      let id: string | null = null;
       const summary = join(dir, "summary.json");
       const meta = await lstat(summary).catch(() => null);
       if (meta && !meta.isFile()) continue;
-      if (meta && meta.size <= 65536) {
-        try { id = text(object(JSON.parse(await readFile(summary, "utf8")).info).id); }
-        catch { /* A partially written summary can be retried on refresh. */ }
-      }
-      id ??= await headerSession(join(dir, entry.name)).catch(() => undefined) ?? basename(dir);
+      const saved = meta && await readGrokSummary(summary, meta.size);
+      const id = saved?.session ?? await headerSession(join(dir, entry.name)).catch(() => undefined) ?? basename(dir);
       folders.set(id, [...folders.get(id) ?? [], dir]);
     }
   }
@@ -75,10 +72,47 @@ export function grokNeighborhoods(samples: TurnSample[]) {
 
 // The reader supplies all valid model rows in model-name order. Fixed tuples
 // keep both object enumeration and request-table deduplication out of the ID.
-function completionId(rows: NativeRequest[], main: NativeRequest, start?: number) {
-  const usage = rows.map(r => [r.model, r.input, r.cached, r.cacheWrite, r.output, r.recordedCost]);
-  const signature = [main.session, main.at, start, main.durationMs, main.ttftMs, main.model, main.modelBasis, usage];
+function completionId(rows: NativeRequest[], { hasModels, explicitModel }: GrokModel, start?: number) {
+  const { session, at, durationMs, ttftMs } = rows[0];
+  const usage = rows.map(r => [hasModels ? r.model : null, r.input, r.cached, r.cacheWrite, r.output, r.recordedCost]);
+  const signature = [session, at, start, durationMs, ttftMs, explicitModel, hasModels, usage];
   return "grok:" + createHash("sha256").update(JSON.stringify(signature)).digest("hex");
+}
+
+function modelRank(turn: TurnSample) {
+  if (!turn.model || turn.fallbackModel) return 0;
+  if (turn.modelSource === "alphabetical") return 1;
+  if (turn.modelSource === "session") return 2;
+  return 3; // Explicit response or authoritative Paseo footer.
+}
+
+export function grokModelSource(a: TurnSample, b: TurnSample) {
+  const diff = modelRank(a) - modelRank(b);
+  if (diff) return diff > 0 ? a : b;
+  if (!a.model || !b.model) return a.model ? a : b;
+  if (a.model === b.model) return a.modelSource ? a : b;
+  return a.model < b.model ? a : b;
+}
+
+export function preferGrokMeasurement(prev: Point, next: Point) {
+  if (next.basis !== prev.basis) return next.basis < prev.basis;
+  if (next.samples !== prev.samples) return next.samples > prev.samples;
+  if (next.weight !== prev.weight) return next.weight > prev.weight;
+  return JSON.stringify(next) < JSON.stringify(prev);
+}
+
+// Mirrors of an unkeyed event only differ in their model evidence. Keyed
+// exports can also supply complementary timings for the same turn.
+function mergeExports(a: TurnSample, b: TurnSample): TurnSample {
+  const source = grokModelSource(a, b);
+  if (a.grok?.unkeyed && b.grok?.unkeyed) return source;
+  const values: TurnSample["values"] = {};
+  for (const key of ["first", "output", "cache"] as const) {
+    const prev = a.values[key], next = b.values[key];
+    if (prev || next) values[key] = next && (!prev || preferGrokMeasurement(prev, next)) ? next : prev;
+  }
+  const start = a.start === undefined || b.start === undefined ? a.start ?? b.start : Math.max(a.start, b.start);
+  return { ...source, at: Math.max(a.at, b.at), start, grok: { unkeyed: false }, values };
 }
 
 type GrokSink = ((turn: TurnSample) => Promise<void>) | { saveAll(turns: TurnSample[]): Promise<void> };
@@ -92,22 +126,28 @@ export function createGrokReader() {
       until = Date.now() + 15_000;
     }
     const dirs = (await index).get(session) ?? [];
-    const files = new Map<string, string>();
-    for (const dir of dirs) {
+    const files: { file: string; signature: string; saved: GrokSummary }[] = [];
+    for (const dir of [...dirs].sort()) {
       const file = join(dir, "updates.jsonl");
       const meta = await lstat(file).catch(() => null);
-      const summary = await lstat(join(dir, "summary.json")).catch(() => null);
+      const path = join(dir, "summary.json");
+      const summary = await lstat(path).catch(() => null);
       if (!meta?.isFile() || summary && !summary.isFile()) continue;
-      const signature = [meta.dev, meta.ino, meta.size, meta.mtimeMs, meta.ctimeMs, summary?.mtimeMs].join(":");
-      files.set(file, signature);
+      const signature = [meta.dev, meta.ino, meta.size, meta.mtimeMs, meta.ctimeMs,
+        summary?.dev, summary?.ino, summary?.size, summary?.mtimeMs, summary?.ctimeMs].join(":");
+      // Same-size rewrites can share both timestamps. Include the parsed
+      // context and use that exact snapshot when reading the completions.
+      files.push({ file, signature, saved: summary && await readGrokSummary(path, summary.size) });
     }
-    if ([...files].every(([file, signature]) => signatures.get(file) === signature)) return;
+    if (!files.length) { signatures.delete(session); return; }
+    const signature = JSON.stringify(files);
+    if (signatures.get(session) === signature) return;
     // Neighboring completions may be in different exports of the same session.
-    const samples: TurnSample[] = [];
-    for (const file of files.keys()) {
-      await readGrokRequests(file, 0, pricingDeadline(new AbortController().signal), (rows, main, turnId, start) => {
+    const samples = new Map<string, TurnSample>();
+    for (const { file, saved } of files) {
+      await readGrokRequests(file, 0, pricingDeadline(new AbortController().signal), (rows, main, turnId, start, context) => {
         if (main.session !== session) return;
-        const id = turnId ?? completionId(rows, main, start);
+        const id = turnId ?? completionId(rows, context, start);
         let prompt = 0, cached = 0, output = 0;
         for (const row of rows) {
           prompt += (row.input ?? 0) + (row.cached ?? 0) + (row.cacheWrite ?? 0);
@@ -125,17 +165,20 @@ export function createGrokReader() {
         const grok: TurnSample["grok"] = unkeyed
           ? { unkeyed, minMatchAt: main.at - grokWindow, maxMatchAt: main.at + grokWindow }
           : { unkeyed };
-        samples.push({ id, at: main.at, start, grok, model: main.model, fallbackModel: main.modelBasis === "unknown", values });
-      });
+        const { explicitModel, sessionModel } = context;
+        const model = explicitModel ?? sessionModel ?? main.model;
+        const modelSource = explicitModel ? "event" : sessionModel ? "session" : model ? "alphabetical" : undefined;
+        const sample: TurnSample = { id, at: main.at, start, grok, model, modelSource, fallbackModel: !model, values };
+        const prior = samples.get(id);
+        samples.set(id, prior ? mergeExports(prior, sample) : sample);
+      }, saved);
     }
     // History computes boundaries with previously persisted exports in one transaction.
+    const turns = [...samples.values()];
     if (typeof save === "function") {
-      const distinct = new Map(samples.map(sample => [sample.id, sample]));
-      for (const sample of grokNeighborhoods([...distinct.values()])) await save(sample);
-    } else await save.saveAll(samples);
-    for (const [file, signature] of files) {
-      signatures.set(file, signature);
-      if (signatures.size > 1024) signatures.delete(signatures.keys().next().value!);
-    }
+      for (const sample of grokNeighborhoods(turns)) await save(sample);
+    } else await save.saveAll(turns.sort(compareTurns));
+    signatures.set(session, signature);
+    if (signatures.size > 1024) signatures.delete(signatures.keys().next().value!);
   };
 }
