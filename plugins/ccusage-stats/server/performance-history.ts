@@ -97,16 +97,20 @@ function reconcileGrok(rows: DbRow[], samples: TurnSample[]) {
   // happens to be a Paseo key. Locked and keyed completions still bound cells.
   const matches = new Map<string, Component>();
   const available = [...paseos.values()].filter(p => !natives.has(p.id)).sort(compareTurns);
+  const ordered = grokNeighborhoods([...natives.values()]);
+  // Same-time natives have nested candidate sets. Give the latest start its
+  // nearest candidate first. A wider set can always accept a displaced choice,
+  // and exchanging two matches costs nothing since both finish at the same time.
+  ordered.sort((a, b) => a.at - b.at || (b.start ?? -Infinity) - (a.start ?? -Infinity) || compareTurns(a, b));
   let from = 0;
-  for (const native of grokNeighborhoods([...natives.values()])) {
+  for (const native of ordered) {
     if (paseos.has(native.id)) {
       matches.set(native.id, native);
       continue;
     }
     const range = native.grok;
     if (!range?.unkeyed) continue;
-    // Distinct cells cannot compete for a Paseo turn. Within a shared cell,
-    // native ID breaks ties, then Paseo completion time and ID.
+    // Distinct cells cannot compete. Equal distances retain Paseo time/ID order.
     while (from < available.length && available[from].at < range.minMatchAt) from++;
     let best: Component | undefined;
     for (let i = from; i < available.length && available[i].at <= range.maxMatchAt; i++) {

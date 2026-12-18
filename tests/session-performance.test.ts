@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createPerformanceHistory, createSessionDiagnostics } from "../plugins/ccusage-stats/server/performance-history";
-import { activityPhase, agyWindow, agyRequestPerformance, dayMs, diagnoseTurn, point, type Row } from "../plugins/ccusage-stats/server/performance";
+import { activityPhase, agyWindow, agyRequestPerformance, dayMs, diagnoseTurn, point, type Row, type TurnSample } from "../plugins/ccusage-stats/server/performance";
 import { createAgentRoster, executionMode, resolveLocalListenAddress } from "../plugins/ccusage-stats/server/agent-roster";
 import { createSessionSpeed } from "../plugins/ccusage-stats/server/session-speed";
 import { observeTurn } from "../plugins/ccusage-stats/server/turn-observation";
@@ -1292,14 +1292,55 @@ test("Grok model usage shares one interval and raw turn key without changing req
   assert.equal(rows[3].id, "grok:" + createHash("sha256").update("s\0" + nativeId).digest("hex"));
   const turns: Parameters<typeof history.save>[1][] = [];
   await createGrokReader()("s", async turn => { turns.push(turn); });
+  const signature = JSON.stringify(["s", now, null, null, null, null, "unknown", [[null, 20, 70, 10, 100, null]]]);
   assert.deepEqual(turns.map(turn => [turn.id, turn.model, !!turn.fallbackModel]), [
-    [rows[0].id, null, true], ["params", "main", false], ["update", "main", false],
+    ["grok:" + createHash("sha256").update(signature).digest("hex"), null, true],
+    ["params", "main", false], ["update", "main", false],
   ]);
   assert.deepEqual(turns[2].values, { output: point(60, "whole-turn", 2000), cache: point(0.5, "countedCache", 140) });
   const target = { provider: "grok", sessionId: "s" };
   await history.save(target, { ...turns[2], id: "snapshot", fallbackModel: true, model: "other" });
   await history.save(target, turns[2]);
   assert.equal((await history.read(target)).turn?.id, "update");
+});
+
+test("Grok hashes the whole completion even when all model requests were already seen", async t => {
+  const { readGrokRequests } = await import("../plugins/ccusage-stats/server/request-grok");
+  const { createGrokReader } = await import("../plugins/ccusage-stats/server/grok-speed");
+  const dir = await mkdtemp(join(tmpdir(), "kit-grok-signature-"));
+  const previous = process.env.GROK_HOME;
+  process.env.GROK_HOME = dir;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.GROK_HOME; else process.env.GROK_HOME = previous;
+    await rm(dir, { recursive: true, force: true });
+  });
+  const folder = join(dir, "sessions", "s"), file = join(folder, "updates.jsonl");
+  await mkdir(folder, { recursive: true });
+  const z = { inputTokens: 10, cachedReadTokens: 5, outputTokens: 1 };
+  const a = { inputTokens: 40, cacheCreationTokens: 10, outputTokens: 10 };
+  const update = { sessionUpdate: "turn_completed", durationMs: 1000, ttftMs: 100, usage: { modelUsage: { z, a } } };
+  const _meta = { agentTimestampMs: now };
+  const event = (patch = {}) => ({ params: { sessionId: "s", _meta, update: { ...update, ...patch } } });
+  const entries = [
+    event(), { params: { update: { usage: { modelUsage: { a, z } }, ttftMs: 100, durationMs: 1000,
+      sessionUpdate: "turn_completed" }, _meta, sessionId: "s" } },
+    event({ ttftMs: 101 }), event({ durationMs: 2000 }), event({ modelId: "missing", model: "z" }),
+    event({ usage: { modelUsage: { z, a: { ...a, costUsdTicks: "123" } } } }),
+    event({ usage: { modelUsage: { z, a: { ...a, outputTokens: 20 } } } }),
+    { params: { _meta: { agentTimestampMs: now - 500 }, update: { sessionUpdate: "turn_started" } } }, event(),
+  ];
+  await writeFile(file, entries.map(entry => JSON.stringify(entry)).join("\n"));
+  const { rows } = await readGrokRequests(file, 0, new AbortController().signal);
+  assert.deepEqual(rows.map(r => r.model), ["z", "a", "a"]);
+  const turns: TurnSample[] = [];
+  await createGrokReader()("s", async turn => { turns.push(turn); });
+  assert.equal(turns.length, 7);
+  assert.deepEqual(turns.map(turn => turn.model).sort(), ["a", "a", "a", "a", "a", "a", "z"]);
+  assert.deepEqual(turns.map(turn => turn.values.output!.value).sort((a, b) => a - b), [5.5, 11, 11, 11, 11, 11, 21]);
+  for (const turn of turns) {
+    assert.match(turn.id, /^grok:[a-f0-9]{64}$/);
+    assert.deepEqual(turn.values.cache, point(0.1, "countedCache", 50));
+  }
 });
 
 for (const runtime of [false, true]) test(
@@ -1323,13 +1364,27 @@ for (const runtime of [false, true]) test(
       update: { sessionUpdate: "turn_completed", durationMs: a ? 300 : 980, ttftMs: a ? 11 : 22,
         usage: { modelUsage: { [model]: { outputTokens: 10 } } } } } }) + "\n";
   }
-  async function run(order: string, mode: "full" | "append" | "exports", exact: boolean) {
+  function simultaneous(modelId: string, ttftMs: number, outputs: Record<string, number>) {
+    const modelUsage = Object.fromEntries(Object.entries(outputs).map(([id, outputTokens]) => [id, { outputTokens }]));
+    return JSON.stringify({ params: { sessionId: "s", _meta: { agentTimestampMs: now },
+      update: { sessionUpdate: "turn_completed", modelId, durationMs: 1000, ttftMs, usage: { modelUsage } } } }) + "\n";
+  }
+  type Exports = { A: string; B: string; expected?: [model: string, first: number, rate: number][] };
+  const shared: Exports = {
+    A: simultaneous("A", 100, { helper: 1, A: 10 }), B: simultaneous("B", 200, { helper: 1, B: 20 }),
+    expected: [["A", 100, 11], ["B", 200, 21]],
+  };
+  const mirror: Exports = {
+    A: simultaneous("b", 110, { a: 20, b: 80 }), B: simultaneous("b", 110, { b: 80, a: 20 }),
+    expected: [["b", 110, 100]],
+  };
+  async function run(order: string, mode: "full" | "append" | "exports", lines: Exports) {
     const root = await mkdtemp(join(dir, "case-"));
     process.env.GROK_HOME = root;
     const folder = join(root, "sessions", "one"), file = join(folder, "updates.jsonl");
     await mkdir(folder, { recursive: true });
-    const lines = { A: completion("A"), B: completion("B", exact ? "pb" : undefined) };
-    const history = createPerformanceHistory(root, () => now);
+    let clock = now;
+    const history = createPerformanceHistory(root, () => clock);
     const captured = new Set<string>();
     const diagnostics = createSessionDiagnostics({ ...history, async save(target, sample) {
       await history.save(target, sample);
@@ -1365,8 +1420,8 @@ for (const runtime of [false, true]) test(
           await diagnostics.read(paseo, target);
           continue;
         }
-        const turnId = "p" + step;
-        const entry: Row = { ...row(step === "a" ? 50 : 1050,
+        const turnId = step === "p" ? "p" : "p" + step;
+        const entry: Row = { ...row(step === "b" && !lines.expected ? 1050 : 50,
           { type: "assistant_message", text: "answer-" + step, messageId: turnId }), provider: "grok", turnId };
         entries.splice(0, entries.length, entry);
         if (runtime) {
@@ -1379,7 +1434,7 @@ for (const runtime of [false, true]) test(
         assert.equal(reports.length, 1, order + "-" + step);
         const report = reports.shift()!;
         assert.equal(report.observation?.firstMs, 150);
-        if (step === "a") assert.ok(await speed.record(report));
+        if (step !== "b") assert.ok(await speed.record(report));
         diagnostics.end(paseo, agent.id, turnId);
         await t.waitFor(() => assert.ok(captured.has(turnId)), { interval: 1 });
         if (step === "b") assert.ok(await speed.record(report));
@@ -1388,13 +1443,32 @@ for (const runtime of [false, true]) test(
       assert.deepEqual(await diagnostics.read(paseo, { agentId: agent.id }), result);
       assert.deepEqual(await diagnostics.read(paseo, target), result);
       const db = new DatabaseSync(join(root, (await readdir(root)).find(name => name.endsWith(".sqlite"))!), { readOnly: true });
-      try { return { result, rows: db.prepare("SELECT * FROM turns ORDER BY at,turn").all() }; }
-      finally { db.close(); }
+      try {
+        const rows = db.prepare("SELECT * FROM turns ORDER BY at,turn").all();
+        if (lines.expected) {
+          clock += dayMs;
+          assert.equal(rows.length, lines.expected.length);
+          for (const [model, first, rate] of lines.expected) {
+            const row = rows.find(r => r.model === model);
+            assert.ok(row, [order, mode, model].join("-"));
+            const metrics = JSON.parse(String(row.metrics));
+            assert.deepEqual(metrics.first, point(first, "provider"));
+            assert.deepEqual(metrics.output, point(rate, "whole-turn", 1000));
+            const today = { ...target, sessionId: "today-" + model };
+            await history.save(today, { id: "today", at: clock, model, values: {} });
+            const { baseline } = await history.read(today);
+            assert.deepEqual(baseline.first, metrics.first);
+            assert.deepEqual(baseline.output, metrics.output);
+          }
+        }
+        return { result, rows };
+      } finally { db.close(); }
     } finally { meter.dispose(); await speed.stop(); await diagnostics.stop(); }
   }
   // Uppercase = flush a native completion, lowercase = report a Paseo turn without a start.
   for (const order of ["BaA", "BabA", "AbaB", "AbBa"]) for (const exact of order.startsWith("A") ? [false, true] : [false]) {
-    const full = await run(order, "full", exact);
+    const lines = { A: completion("A"), B: completion("B", exact ? "pb" : undefined) };
+    const full = await run(order, "full", lines);
     assert.equal(full.result.turn?.model, "B");
     assert.deepEqual(full.result.turn?.values.first, point(22, "provider"));
     assert.equal(full.rows.length, 2);
@@ -1412,7 +1486,19 @@ for (const runtime of [false, true]) test(
       assert.equal(m._native.start, now + (i ? 20 : -300));
     }
     for (const mode of ["append", "exports"] as const)
-      assert.deepEqual(await run(order, mode, exact), full, [order, mode, exact].join("-"));
+      assert.deepEqual(await run(order, mode, lines), full, [order, mode, exact].join("-"));
+  }
+  const original = await run("Ap", "append", mirror);
+  assert.deepEqual(original.rows.map(r => r.turn), ["p"]);
+  assert.deepEqual(await run("ApB", "exports", mirror), original);
+  assert.deepEqual(await run("BpA", "exports", mirror), original);
+  const native = await run("AB", "full", shared);
+  const paired = await run("ABab", "full", shared);
+  assert.deepEqual(paired.rows.map(r => r.turn), ["pa", "pb"]);
+  assert.deepEqual(paired.rows.map(r => JSON.parse(String(r.metrics))._nativeId), native.rows.map(r => r.turn));
+  for (const mode of ["append", "exports"] as const) {
+    for (const order of ["AB", "BA"]) assert.deepEqual(await run(order, mode, shared), native);
+    for (const order of ["ABab", "AbaB", "BbaA"]) assert.deepEqual(await run(order, mode, shared), paired);
   }
 });
 
@@ -1529,6 +1615,21 @@ test("unkeyed Grok neighbors pair once in every order, including partial Paseo h
       ["x", at + 50, "m", 11, 3, first.id], ["y", at + 50, "m", 99, 4, twin.id],
     ]);
   }
+  // The closest Paseo completion is the only one the later start can use.
+  const narrow = { ...twin, start: at - 10 };
+  const early = paseo("early", -100, 3), close = paseo("close", 5, 4);
+  for (const order of orders([first, narrow, early, close])) {
+    assert.deepEqual(await separate(order), [
+      ["early", at, "m", 11, 3, first.id], ["close", at + 5, "m", 99, 4, narrow.id],
+    ]);
+  }
+  // With a third candidate, using both closest completions minimizes total skew.
+  const extra = { provider: "grok", sessionId: "extra" };
+  await history.saveSamples(extra, [early, narrow, first, close, paseo("near", -20, 5)]);
+  assert.deepEqual(rows(extra.sessionId), [
+    ["early", at - 100, "snapshot", undefined, 3, undefined],
+    ["near", at, "m", 11, 5, first.id], ["close", at + 5, "m", 99, 4, narrow.id],
+  ]);
   // Equal distances prefer the earlier Paseo completion. A later start must
   // restore the original client values, including the hidden tool observation.
   const target = { provider: "grok", sessionId: "restore" };

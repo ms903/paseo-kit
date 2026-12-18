@@ -6,7 +6,7 @@ import { usdTicks, milliseconds, object, record, safeError, splitUsage, stamp, t
 
 /** Grok Build's updates.jsonl is authoritative at turn/model granularity. */
 export async function readGrokRequests(file: string, since: number, signal: AbortSignal,
-  onRow?: (row: NativeRequest, turnId: string, primary: boolean, unkeyed: boolean, start?: number) => void) {
+  onTurn?: (rows: NativeRequest[], main: NativeRequest, turnId: string | null, start?: number) => void) {
   let session = basename(dirname(file)), model: string | null = null;
   try {
     const summary = join(dirname(file), "summary.json");
@@ -19,7 +19,7 @@ export async function readGrokRequests(file: string, since: number, signal: Abor
   let started: number | null = null, first: number | null = null;
   const rows = new Map<string, NativeRequest>();
   let limited = false;
-  const skipped = await readRequestLines(file, signal, (entry, line) => {
+  const skipped = await readRequestLines(file, signal, entry => {
     const params = object(entry.params), update = object(params.update), meta = object(params._meta);
     const at = stamp(meta.agentTimestampMs) ?? stamp(entry.timestamp, "s");
     if (!at) return;
@@ -31,33 +31,39 @@ export async function readGrokRequests(file: string, since: number, signal: Abor
     const failed = ["turn_failed", "turn_error", "turn_cancelled", "turn_canceled", "turn_aborted", "error"].includes(name);
     if (name !== "turn_completed" && !failed && !compact) return;
     const usage = object(update.usage), models = object(usage.modelUsage);
-    const entries = Object.keys(models).length ? Object.entries(models).map(([id, data]) => [id, object(data)] as const) : [[model, usage] as const];
-    let turnId = text(meta.eventId) ?? text(update.turnId) ?? text(params.turnId);
-    const unkeyed = turnId === null;
-    const primary = text(update.modelId) ?? text(update.model) ?? model;
+    const hasModels = Object.keys(models).length > 0;
+    const entries = hasModels ? Object.entries(models).map(([id, data]) => [id, object(data)] as const) : [[model, usage] as const];
+    const duration = milliseconds(update.durationMs ?? object(update.timings).durationMs) ??
+      (started !== null ? milliseconds(at - started) : null);
+    const ttft = milliseconds(update.ttftMs ?? object(update.timings).ttftMs) ??
+      (started !== null && first !== null ? milliseconds(first - started) : null);
+    const turn: NativeRequest[] | undefined = onTurn && name === "turn_completed" && at >= since ? [] : undefined;
     for (const [id, raw] of entries) {
       const tokens = Object.keys(raw).length ? splitUsage(raw, true) : { input: null, cached: null, cacheWrite: null, output: null };
       if (!failed && !compact && !Object.values(tokens).some(value => value !== null && value > 0)) continue;
       const eventId = text(meta.eventId) ?? [at, JSON.stringify(tokens)].join(":");
-      const nativeDuration = milliseconds(update.durationMs ?? object(update.timings).durationMs);
-      const duration = nativeDuration ?? (started !== null ? milliseconds(at - started) : null);
-      const ttft = milliseconds(update.ttftMs ?? object(update.timings).ttftMs) ??
-        (started !== null && first !== null ? milliseconds(first - started) : null);
       const cost = usdTicks(raw.costUsdTicks);
       const row = record("grok", currentSession, eventId + ":" + (id ?? "unknown") + ":" + (compact ? "compact" : failed ? "error" : "usage"), at, {
-        ...tokens, model: id, modelBasis: Object.keys(models).length ? "response" : id ? "session" : "unknown",
+        ...tokens, model: id, modelBasis: hasModels ? "response" : id ? "session" : "unknown",
         kind: compact ? "compaction" : "turn", status: failed ? "error" : compact ? "recorded" : "success",
         durationMs: duration, ttftMs: ttft, timing: duration !== null || ttft !== null ? "turn" : "unknown",
         recordedCost: cost,
         error: failed ? safeError(update.error ?? update.message) : null,
       });
-      // Keep the request table's per-model hash independent of the turn key.
-      turnId ??= row.id;
-      if (at >= since && !rows.has(row.id)) {
-        rows.set(row.id, row);
-        const start = started !== null && started < at ? started : duration ? at - duration : undefined;
-        onRow?.(row, turnId, id === primary, unkeyed, start);
-      }
+      // Two completions may share a request hash. Keep each event intact.
+      turn?.push(row);
+      if (at >= since && !rows.has(row.id)) rows.set(row.id, row);
+    }
+    if (turn?.length) {
+      const turnId = text(meta.eventId) ?? text(update.turnId) ?? text(params.turnId);
+      const start = started !== null && started < at ? started : duration ? at - duration : undefined;
+      turn.sort((a, b) => {
+        const left = a.model ?? "", right = b.model ?? "";
+        return left < right ? -1 : left > right ? 1 : 0;
+      });
+      const byModel = (id: string | null) => turn.find(r => r.model === id);
+      const main = byModel(text(update.modelId)) ?? byModel(text(update.model)) ?? byModel(model) ?? turn[0];
+      onTurn?.(turn, main, turnId, start);
     }
     while (rows.size > 50000) { rows.delete(rows.keys().next().value!); limited = true; }
     if (name === "turn_completed" || failed) { started = null; first = null; }

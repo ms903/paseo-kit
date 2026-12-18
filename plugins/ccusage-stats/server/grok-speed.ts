@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lstat, open, opendir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
@@ -72,6 +73,14 @@ export function grokNeighborhoods(samples: TurnSample[]) {
   return samples;
 }
 
+// The reader supplies all valid model rows in model-name order. Fixed tuples
+// keep both object enumeration and request-table deduplication out of the ID.
+function completionId(rows: NativeRequest[], main: NativeRequest, start?: number) {
+  const usage = rows.map(r => [r.model, r.input, r.cached, r.cacheWrite, r.output, r.recordedCost]);
+  const signature = [main.session, main.at, start, main.durationMs, main.ttftMs, main.model, main.modelBasis, usage];
+  return "grok:" + createHash("sha256").update(JSON.stringify(signature)).digest("hex");
+}
+
 type GrokSink = ((turn: TurnSample) => Promise<void>) | { saveAll(turns: TurnSample[]): Promise<void> };
 
 export function createGrokReader() {
@@ -96,22 +105,15 @@ export function createGrokReader() {
     // Neighboring completions may be in different exports of the same session.
     const samples: TurnSample[] = [];
     for (const file of files.keys()) {
-      const metadata = new WeakMap<NativeRequest, { id: string; primary: boolean; unkeyed: boolean; start?: number }>();
-      const { rows } = await readGrokRequests(file, 0, pricingDeadline(new AbortController().signal),
-        (row, id, primary, unkeyed, start) => metadata.set(row, { id, primary, unkeyed, start }));
-      const turns = new Map<string, { main: NativeRequest; prompt: number; cached: number; output: number }>();
-      for (const row of rows) {
-        if (row.session !== session || row.kind !== "turn" || row.status !== "success") continue;
-        const { id, primary } = metadata.get(row)!;
-        const turn = turns.get(id) ?? { main: row, prompt: 0, cached: 0, output: 0 };
-        if (primary) turn.main = row;
-        turn.prompt += (row.input ?? 0) + (row.cached ?? 0) + (row.cacheWrite ?? 0);
-        turn.cached += row.cached ?? 0;
-        turn.output += row.output ?? 0;
-        turns.set(id, turn);
-      }
-      // Each model row repeats the same turn timing. Count that interval only once.
-      for (const [id, { main, prompt, cached, output }] of turns) {
+      await readGrokRequests(file, 0, pricingDeadline(new AbortController().signal), (rows, main, turnId, start) => {
+        if (main.session !== session) return;
+        const id = turnId ?? completionId(rows, main, start);
+        let prompt = 0, cached = 0, output = 0;
+        for (const row of rows) {
+          prompt += (row.input ?? 0) + (row.cached ?? 0) + (row.cacheWrite ?? 0);
+          cached += row.cached ?? 0;
+          output += row.output ?? 0;
+        }
         const values: TurnSample["values"] = {};
         if (main.ttftMs !== null) values.first = point(main.ttftMs, "provider");
         if (output && main.durationMs) {
@@ -119,12 +121,12 @@ export function createGrokReader() {
           if (rate <= 5000) values.output = point(rate, "whole-turn", main.durationMs);
         }
         if (prompt) values.cache = point(cached / prompt, "countedCache", prompt);
-        const { unkeyed, start } = metadata.get(main)!;
+        const unkeyed = turnId === null;
         const grok: TurnSample["grok"] = unkeyed
           ? { unkeyed, minMatchAt: main.at - grokWindow, maxMatchAt: main.at + grokWindow }
           : { unkeyed };
         samples.push({ id, at: main.at, start, grok, model: main.model, fallbackModel: main.modelBasis === "unknown", values });
-      }
+      });
     }
     // History computes boundaries with previously persisted exports in one transaction.
     if (typeof save === "function") {
