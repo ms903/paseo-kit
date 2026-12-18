@@ -36,26 +36,37 @@ export function StatusBadge({ theme, tone, label, icon, dot = false }: {
   theme: PluginTheme; tone: Tone; label: string; icon?: IconName; dot?: boolean;
 }) {
   const [ink, bg] = toneColors(theme, tone);
-  return <View style={{ alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 4,
+  return <View style={{ alignSelf: "flex-start", flexShrink: 0, flexDirection: "row", alignItems: "center", gap: 4,
     paddingHorizontal: 7, minHeight: 20, borderRadius: 999, backgroundColor: bg }}>
     {icon && <Icon name={icon} size={11} color={ink} />}
     {dot && <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: ink }} />}
-    <Text style={[font.caption, tabular, { color: ink, fontWeight: "600" }]}>{label}</Text>
+    <Text numberOfLines={1} style={[font.caption, tabular, { color: ink, fontWeight: "600" }]}>{label}</Text>
   </View>;
 }
 
-export function KpiCard({ theme, label, value, note, icon, tone = "blue", badge, footer, testID, valueID, dense = false, surface = "raised", selected, onPress }: {
+export function KpiCard({ theme, label, value, note, icon, tone = "blue", badge, footer, footerTone = "muted", placeholder = false, testID, valueID, dense = false, surface = "raised", selected, onPress }: {
   theme: PluginTheme; label: string; value: string; note?: string; icon?: IconName; tone?: Tone;
-  badge?: ReactNode; footer?: string; testID?: string; valueID?: string; dense?: boolean;
+  badge?: ReactNode; footer?: string; footerTone?: "muted" | "faint"; placeholder?: boolean;
+  testID?: string; valueID?: string; dense?: boolean;
   surface?: "raised" | "inset"; selected?: boolean; onPress?(): void;
 }) {
   const k = kit(theme);
   const [ink, bg] = toneColors(theme, tone);
-  const [number, ...suffix] = value.split(" ");
-  const valueText = <Text testID={valueID} numberOfLines={1} style={[tabular, { color: k.c.fg, fontSize: dense ? 15.5 : 26, lineHeight: dense ? 19 : 31,
-    fontWeight: "600", letterSpacing: dense ? -0.4 : -0.8 }]}>
-    {number}{suffix.length > 0 && <Text style={{ color: k.c.muted, fontSize: dense ? 11 : 12, fontWeight: "500", letterSpacing: 0 }}> {suffix.join(" ")}</Text>}
-  </Text>;
+  let valueText: ReactNode;
+  if (placeholder) {
+    valueText = <Text testID={valueID} numberOfLines={1} style={{
+      color: k.c.muted,
+      fontSize: dense ? 13 : 15,
+      lineHeight: dense ? 19 : 22,
+      fontWeight: "500",
+    }}>{value}</Text>;
+  } else {
+    const [number, ...suffix] = value.split(" ");
+    valueText = <Text testID={valueID} numberOfLines={1} style={[tabular, { color: k.c.fg, fontSize: dense ? 15.5 : 26, lineHeight: dense ? 19 : 31,
+      fontWeight: "600", letterSpacing: dense ? -0.4 : -0.8 }]}>
+      {number}{suffix.length > 0 && <Text style={{ color: k.c.muted, fontSize: dense ? 11 : 12, fontWeight: "500", letterSpacing: 0 }}> {suffix.join(" ")}</Text>}
+    </Text>;
+  }
   const noteText = note && <Text style={[font.caption, tabular, { color: k.c.muted }]}>{note}</Text>;
   const body = <>
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -68,7 +79,7 @@ export function KpiCard({ theme, label, value, note, icon, tone = "blue", badge,
       {valueText}{badge}{noteText}
     </View> : <View style={{ gap: 4 }}>{valueText}{badge}{noteText}</View>}
     {footer && <View style={{ borderTopWidth: 1, borderColor: k.c.lineSoft, paddingTop: dense ? 4 : 8, marginTop: "auto" }}>
-      <Text style={[font.caption, tabular, { color: k.c.muted }]}>{footer}</Text>
+      <Text style={[font.caption, tabular, { color: footerTone === "faint" ? k.c.faint : k.c.muted }]}>{footer}</Text>
     </View>}
   </>;
   const baseSurface: ViewStyle = surface === "inset"

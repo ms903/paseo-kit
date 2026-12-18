@@ -26,11 +26,11 @@ async function collectTsFiles(dir: string): Promise<string[]> {
   return files;
 }
 
-test("ccusage-stats 0.9.0 targets Paseo 0.21.3, aligns zod 4.6.7, and removes deprecated SDK APIs", async () => {
+test("ccusage-stats 0.10.0 targets Paseo 0.21.3, aligns zod 4.6.7, and removes deprecated SDK APIs", async () => {
   const pkg = JSON.parse(await readFile(join(pluginRoot, "package.json"), "utf8"));
   const manifest = JSON.parse(await readFile(join(pluginRoot, "paseo-plugin.json"), "utf8"));
 
-  assert.equal(pkg.version, "0.9.0");
+  assert.equal(pkg.version, "0.10.0");
   assert.equal(pkg.devDependencies["@getpaseo/plugin"], "0.21.3");
   assert.equal(pkg.devDependencies.zod, "4.6.7");
   assert.deepEqual(manifest.requirements, { paseo: ">=0.21.0", app: ">=0.20.0" });
@@ -3895,5 +3895,652 @@ test("SessionList jump buttons catch sync throw and async reject with localized 
     queryClient.clear();
     stopA();
     stopB();
+  }
+});
+
+test("v0.10.0 Roster single-layer tree, Diagnostics 6-card grid with semantic reasons & 14d baselines, and SessionUsageContent pinned header", async () => {
+  const result = await build({
+    stdin: {
+      contents: 'export { PerformancePanel } from "./performance"; export { SessionUsageContent } from "./session";',
+      resolveDir: join(pluginRoot, "client"),
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "cjs",
+    platform: "neutral",
+    mainFields: ["module", "main"],
+    jsx: "automatic",
+    external: [
+      "react",
+      "react/jsx-runtime",
+      "react-native",
+      "@tanstack/react-query",
+      "@getpaseo/plugin",
+      "@getpaseo/plugin/client",
+      "@getpaseo/plugin/client/ui",
+    ],
+  });
+
+  const hookStores = new Map<string, any[]>();
+  let activePath = "";
+  let hookIndex = 0;
+
+  const reactMock = {
+    useState(initial: any) {
+      const store = hookStores.get(activePath) ?? [];
+      hookStores.set(activePath, store);
+      const idx = hookIndex++;
+      if (!(idx in store)) store[idx] = typeof initial === "function" ? initial() : initial;
+      const setState = (next: any) => {
+        store[idx] = typeof next === "function" ? next(store[idx]) : next;
+      };
+      return [store[idx], setState];
+    },
+    useRef(initial: any) {
+      const store = hookStores.get(activePath) ?? [];
+      hookStores.set(activePath, store);
+      const idx = hookIndex++;
+      if (!(idx in store)) store[idx] = { current: initial };
+      return store[idx];
+    },
+    useEffect() {},
+    useMemo(fn: () => any) { return fn(); },
+    useCallback(fn: any) { return fn; },
+    useSyncExternalStore(_sub: any, getSnapshot: () => any) { return getSnapshot(); },
+    memo(comp: any) { return comp; },
+    Fragment: Symbol.for("react.fragment"),
+  };
+
+  const jsx = (type: any, props: any, key?: any) => ({ $$el: true, type, props: props ?? {}, key });
+  const jsxRuntimeMock = { jsx, jsxs: jsx, Fragment: reactMock.Fragment };
+  const hostComponent = (name: string) => {
+    const comp = (props: any) => jsx(name, props);
+    Object.defineProperty(comp, "name", { value: name });
+    return comp;
+  };
+
+  let activeLocale = "en";
+  let rosterResponse: any = { members: [], partial: false };
+  let diagnosticsResponse: any = { turn: null, baseline: {} };
+  let agyResponse: any = null;
+  let sessionUsageResponse: any = null;
+  const rosterCalls: { host: string; input: any }[] = [];
+  const pendingRosterQueries: (() => Promise<unknown>)[] = [];
+
+  const interpolate = (template: string, options?: Record<string, string | number>) =>
+    options ? template.replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(options[k] ?? "")) : template;
+
+  const localGlobal = Object.create(globalThis);
+  const module = { exports: {} as any };
+
+  runInNewContext(result.outputFiles[0]!.text, {
+    globalThis: localGlobal,
+    module,
+    exports: module.exports,
+    setTimeout,
+    clearTimeout,
+    console,
+    Intl,
+    Date,
+    Math,
+    JSON,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Promise,
+    Set,
+    Map,
+    WeakMap,
+    Symbol,
+    Error,
+    RegExp,
+    require(id: string) {
+      if (id === "react") return reactMock;
+      if (id === "react/jsx-runtime") return jsxRuntimeMock;
+      if (id === "react-native") {
+        return {
+          ActivityIndicator: hostComponent("ActivityIndicator"),
+          Platform: { OS: "web" },
+          Pressable: hostComponent("Pressable"),
+          ScrollView: hostComponent("ScrollView"),
+          Text: hostComponent("Text"),
+          View: hostComponent("View"),
+        };
+      }
+      if (id === "@tanstack/react-query") {
+        return {
+          useQuery(opts: any) {
+            if (opts.enabled === false) {
+              return { data: undefined, isPending: false, isFetching: false, isError: false, refetch: async () => {} };
+            }
+            const tag = String(opts.queryKey?.[0] ?? "");
+            if (tag === "usage-roster") {
+              pendingRosterQueries.push(() => opts.queryFn());
+              return { data: rosterResponse, isPending: false, isFetching: false, isError: false, refetch: async () => {} };
+            }
+            if (tag === "usage-diagnostics") {
+              return { data: diagnosticsResponse, isPending: false, isFetching: false, isError: false, refetch: async () => {} };
+            }
+            if (tag === "usage-agy-request-metrics") {
+              return { data: agyResponse, isPending: false, isFetching: false, isError: false, refetch: async () => {} };
+            }
+            if (tag === "usage-session-speed") {
+              if (opts.queryKey?.includes("diagnostics")) {
+                return { data: diagnosticsResponse, isPending: false, isFetching: false, isError: false, refetch: async () => {} };
+              }
+              return { data: { turns: [], active: false }, isPending: false, isFetching: false, isError: false, refetch: async () => {} };
+            }
+            if (tag === "session-usage") {
+              return { data: sessionUsageResponse, isPending: false, isFetching: false, isError: false, refetch: async () => {} };
+            }
+            return { data: undefined, isPending: false, isFetching: false, isError: false, refetch: async () => {} };
+          },
+          useMutation: () => ({ mutate: () => {}, isPending: false, isError: false }),
+          useQueryClient: () => ({ invalidateQueries: () => {}, setQueryData: () => {} }),
+        };
+      }
+      if (id === "@getpaseo/plugin") return pluginRequire("@getpaseo/plugin");
+      if (id === "@getpaseo/plugin/client") {
+        return {
+          useHosts: () => [
+            { serverId: "host-local", label: "Local", status: "online" },
+            { serverId: "host-remote", label: "Remote Box", status: "online" },
+          ],
+          useRpc: (contract: any) => async (input: any) => {
+            if (contract?.name === "usage.session.agents") {
+              rosterCalls.push({ host: "local", input });
+              return rosterResponse;
+            }
+            if (contract?.name === "usage.session.diagnostics") return diagnosticsResponse;
+            if (contract?.name === "usage.session.diagnostics.agy") return agyResponse;
+            return {};
+          },
+          useAgent: (_id: string, sel?: (a: any) => any) => sel ? sel({ status: "idle", provider: "antigravity" }) : null,
+          useSettings: () => ({ status: "ready", values: { showSessionSpeed: true, speedWindowSeconds: 5, speedPillBasis: "live" } }),
+          defineTranslations: ({ resources }: { resources: Record<string, Record<string, string>> }) => ({
+            resources,
+            message: (k: string) => resources.en?.[k] ?? k,
+          }),
+          useTranslation: (def: { resources: Record<string, Record<string, string>> }) => ({
+            locale: activeLocale,
+            t: (k: string, opts?: Record<string, string | number>) =>
+              interpolate(def.resources[activeLocale]?.[k] ?? def.resources.en?.[k] ?? k, opts),
+          }),
+        };
+      }
+      if (id === "@getpaseo/plugin/client/ui") {
+        return {
+          Icon: hostComponent("Icon"),
+          ScrollView: hostComponent("HostScrollView"),
+          ProviderIcon: hostComponent("ProviderIcon"),
+        };
+      }
+      return pluginRequire(id);
+    },
+  }, { filename: "client/v0100-ui.tsx" });
+
+  const { PerformancePanel, SessionUsageContent } = module.exports;
+
+  // Register a remote peer to verify usePeerRpc routing for rosterRpc with { agentId, scope: "session" }.
+  const peerStore = localGlobal[Symbol.for("ms903.ccusage-stats.host-peers.v1")];
+  const stopRemote = peerStore.register({
+    rpc: async (contract: any, input: any) => {
+      if (contract?.name === "usage.session.agents") {
+        rosterCalls.push({ host: "host-remote", input });
+        return rosterResponse;
+      }
+      return {};
+    },
+    paseo: { hosts: { list: async () => ({ self: { serverId: "host-remote", label: "Remote Box" } }) } },
+  });
+  await new Promise(resolve => setTimeout(resolve, 0));
+
+  function flattenStyle(style: any): Record<string, any> {
+    if (!style) return {};
+    if (Array.isArray(style)) return Object.assign({}, ...style.map(flattenStyle));
+    return typeof style === "object" ? style : {};
+  }
+
+  function expand(el: any, path: string): RenderedNode[] {
+    if (el === null || el === undefined || typeof el === "boolean") return [];
+    if (typeof el === "string" || typeof el === "number") {
+      return [{ type: "#text", props: {}, children: [], text: String(el) }];
+    }
+    if (Array.isArray(el)) return el.flatMap((item, i) => expand(item, `${path}[${i}]`));
+    if (!el.$$el) return [];
+    if (el.type === reactMock.Fragment) return expand(el.props.children, `${path}.F`);
+    if (typeof el.type === "function") {
+      const key = el.key != null ? String(el.key) : "";
+      const fnPath = `${path}/${el.type.name || "fn"}#${key}`;
+      const prevPath = activePath;
+      const prevIdx = hookIndex;
+      activePath = fnPath;
+      hookIndex = 0;
+      const rendered = el.type(el.props);
+      activePath = prevPath;
+      hookIndex = prevIdx;
+      return expand(rendered, fnPath);
+    }
+    const childrenProp = typeof el.props.children === "function" ? el.props.children({}) : el.props.children;
+    return [{
+      type: el.type,
+      props: el.props,
+      children: expand(childrenProp, `${path}.${String(el.type)}`),
+    }];
+  }
+
+  try {
+    // ── 1. Roster: single-layer session tree, no "Active on this daemon" tab, inset borderWidth === 0 ──
+    activeLocale = "zh-CN";
+    rosterResponse = {
+      partial: false,
+      members: [
+        {
+          id: "root-1",
+          parent: null,
+          title: "Main Lead Session",
+          phase: "generating",
+          provider: "antigravity",
+          model: "gemini-4-neon",
+          mode: "Fast",
+          effort: "xhigh",
+          thinking: { value: 48.2, weight: 1000, samples: 1, basis: "requests" },
+        },
+        {
+          id: "child-a",
+          parent: "root-1",
+          title: "Stage 2 Worker",
+          phase: "tool",
+          provider: "codex",
+          model: "gpt-6.2-sol",
+          mode: null,
+          effort: "high",
+          thinking: null,
+        },
+        {
+          id: "grand-1",
+          parent: "child-a",
+          title: "Deep Helper",
+          phase: "idle",
+          provider: "codex",
+          model: "gpt-6.2-astra",
+          mode: null,
+          effort: null,
+          thinking: null,
+        },
+        {
+          id: "child-b",
+          parent: "root-1",
+          title: "Finished Validator",
+          phase: "archived",
+          provider: "antigravity",
+          model: "gemini-4-hydrogen",
+          mode: null,
+          effort: null,
+          thinking: null,
+        },
+      ],
+    };
+
+    const renderRosterPanel = (mountKey: string, surface: "inset" | "raised" = "inset") =>
+      expand(
+        jsx(PerformancePanel, {
+          theme: DARK_THEME,
+          hostId: "host-remote",
+          currentHost: { id: "host-local", label: "Local" },
+          agentId: "root-1",
+          target: { agentId: "root-1" },
+          active: true,
+          provider: "antigravity",
+          dense: surface === "inset",
+          surface,
+        }),
+        mountKey,
+      )[0]!;
+
+    let tree = renderRosterPanel("roster-tree");
+    const rosterTab = findAll(tree, n => n.props.testID === "usage-agent-roster")[0]!;
+    assert.ok(rosterTab, "expected top-level usage-agent-roster tab");
+    rosterCalls.length = 0;
+    pendingRosterQueries.length = 0;
+    rosterTab.props.onPress();
+    tree = renderRosterPanel("roster-tree");
+    for (const run of pendingRosterQueries) await run();
+
+    // Verify remote peer RPC received { agentId: "root-1", scope: "session" } and no hostActive switcher exists.
+    assert.equal(rosterCalls.length, 1);
+    assert.equal(rosterCalls[0]!.host, "host-remote");
+    assert.deepEqual(JSON.parse(JSON.stringify(rosterCalls[0]!.input)), { agentId: "root-1", scope: "session" });
+    assert.equal(findAll(tree, n => n.props.accessibilityRole === "tablist").length, 1, "only top-level section tablist must render");
+    assert.doesNotMatch(textContent(tree), /本机正在工作|Active on this daemon|主 AGENT|主 Agent/);
+
+    // Primary card: borderWidth === 0, no left 3px border stripe, displays title + metadata.
+    const primaryCard = findAll(tree, n => n.props.testID === "usage-roster-primary")[0]!;
+    assert.ok(primaryCard);
+    const primaryStyle = flattenStyle(primaryCard.props.style);
+    assert.equal(primaryStyle.borderWidth, 0);
+    assert.equal(primaryStyle.borderLeftWidth, undefined);
+    assert.match(textContent(primaryCard), /Main Lead Session/);
+    assert.match(textContent(primaryCard), /gemini-4-neon · Fast · xhigh/);
+
+    // Single aggregated subagent list: header shows counts, list has borderWidth === 0, direct child has zero marginLeft, grandchild has ↳ L2.
+    const subHeader = findAll(tree, n => n.props.testID === "usage-roster-subagents-header")[0]!;
+    assert.match(textContent(subHeader), /子代理/);
+    assert.match(textContent(subHeader), /1 活跃 · 共 3 · 1 已归档/);
+
+    const subList = findAll(tree, n => n.props.testID === "usage-roster-subagents-list")[0]!;
+    const subListStyle = flattenStyle(subList.props.style);
+    assert.equal(subListStyle.borderWidth, 0);
+    assert.equal(subListStyle.borderLeftWidth, undefined);
+
+    const childA = findAll(subList, n => n.props.testID === "usage-roster-child-child-a")[0]!;
+    const grand1 = findAll(subList, n => n.props.testID === "usage-roster-child-grand-1")[0]!;
+    const childB = findAll(subList, n => n.props.testID === "usage-roster-child-child-b")[0]!;
+    assert.equal(flattenStyle(childA.props.style).marginLeft, undefined);
+    assert.equal(flattenStyle(childA.props.style).borderTopWidth, 0);
+    assert.equal(flattenStyle(grand1.props.style).marginLeft, undefined);
+    assert.equal(flattenStyle(grand1.props.style).borderTopWidth, 1);
+    assert.match(textContent(grand1), /↳L2Deep Helper/);
+    assert.match(textContent(childB), /已归档/);
+
+    // Zero-subagent state: compact subtle hint line, no bulky EmptyState.
+    rosterResponse = { partial: false, members: [rosterResponse.members[0]] };
+    tree = renderRosterPanel("roster-tree");
+    const noSub = findAll(tree, n => n.props.testID === "usage-roster-no-subagents")[0]!;
+    assert.ok(noSub, "expected subtle no-subagents line when primary has no children");
+    assert.match(textContent(noSub), /当前会话暂无子代理/);
+    assert.equal(findAll(tree, n => n.props.testID === "usage-roster-subagents-list").length, 0);
+
+    // Empty roster renders EmptyState only when even the primary session is absent.
+    rosterResponse = { partial: false, members: [] };
+    tree = renderRosterPanel("roster-tree");
+    assert.match(textContent(tree), /当前会话暂无 Agent/);
+    assert.equal(findAll(tree, n => n.props.testID === "usage-roster-primary").length, 0);
+
+    // ── 2. Diagnostics: fixed 6-card grid, zero bare "—", stepFirst merged into note, English placeholder unsplit, 14d baseline retained ──
+    const now = Date.parse("2026-12-18T12:00:00Z");
+    const pt = (value: number, basis: string, samples = 1, approximate?: boolean) => ({
+      value, weight: 1, samples, basis, ...(approximate ? { approximate: true } : {}),
+    });
+
+    diagnosticsResponse = {
+      turn: {
+        id: "turn-1",
+        at: now,
+        model: "gemini-4-neon",
+        values: {
+          first: pt(420, "provider"),
+          stepFirst: pt(300, "provider", 3),
+          output: pt(64.5, "decode"),
+          cache: pt(0.82, "reportedCache"),
+        },
+        missing: {
+          thinking: "no-thinking",
+          toolTime: "no-tools",
+          // success intentionally omitted to verify cross-metric no-tools inference
+        },
+      },
+      baseline: {
+        first: pt(500, "provider", 12),
+        output: pt(50, "whole-turn", 9), // different basis from decode -> footer shown, NO delta badge!
+        thinking: pt(38.4, "requests", 7), // current missing ("no-thinking") -> 14d avg STILL shown!
+        toolTime: pt(1800, "observed", 5, true), // current missing ("no-tools") -> 14d avg STILL shown with ≈!
+        cache: pt(0.75, "reportedCache", 10),
+      },
+      backfilling: false,
+    };
+    agyResponse = null;
+
+    const renderDiag = (mountKey: string, opts: { active?: boolean; provider?: string } = {}) => {
+      let node = expand(
+        jsx(PerformancePanel, {
+          theme: DARK_THEME,
+          hostId: "host-local",
+          currentHost: { id: "host-local", label: "Local" },
+          agentId: "root-1",
+          target: { agentId: "root-1" },
+          active: opts.active ?? false,
+          provider: opts.provider ?? "codex",
+          dense: true,
+          surface: "inset",
+        }),
+        mountKey,
+      )[0]!;
+      if (!findAll(node, n => n.props.testID === "usage-diagnostics-grid").length) {
+        const diagTab = findAll(node, n => n.props.testID === "usage-performance")[0]!;
+        diagTab.props.onPress();
+        node = expand(
+          jsx(PerformancePanel, {
+            theme: DARK_THEME,
+            hostId: "host-local",
+            currentHost: { id: "host-local", label: "Local" },
+            agentId: "root-1",
+            target: { agentId: "root-1" },
+            active: opts.active ?? false,
+            provider: opts.provider ?? "codex",
+            dense: true,
+            surface: "inset",
+          }),
+          mountKey,
+        )[0]!;
+      }
+      return node;
+    };
+
+    // English check: verifies placeholder strings like "No tools used" & "No thinking" do NOT split on spaces!
+    activeLocale = "en";
+    let diagTree = renderDiag("diag-en");
+    const gridEn = findAll(diagTree, n => n.props.testID === "usage-diagnostics-grid")[0]!;
+    const cardsEn = findAll(gridEn, n => typeof n.props.testID === "string" && n.props.testID.startsWith("usage-metric-") && !n.props.testID.startsWith("usage-metric-value-"));
+    assert.equal(cardsEn.length, 6, "diagnostics must strictly render 6 cards even when stepFirst is present");
+    assert.deepEqual(
+      cardsEn.map(c => c.props.testID),
+      ["usage-metric-first", "usage-metric-output", "usage-metric-thinking", "usage-metric-toolTime", "usage-metric-success", "usage-metric-cache"],
+    );
+    assert.ok(!textContent(gridEn).includes("—"), "diagnostics 6-card grid must never render bare em-dash");
+
+    // Inset borderless check on all 6 diagnostic cards.
+    for (const card of cardsEn) {
+      assert.equal(flattenStyle(card.props.style).borderWidth, 0, `${card.props.testID} must be borderless under inset surface`);
+    }
+
+    // stepFirst merged as note inside first card.
+    const firstCard = findAll(gridEn, n => n.props.testID === "usage-metric-first")[0]!;
+    assert.match(textContent(firstCard), /Step avg 300 ms/);
+    assert.match(textContent(firstCard), /−16%/, "same-basis first metric must render delta badge");
+
+    // Different-basis output metric keeps 14d avg footer but omits delta badge.
+    const outputCard = findAll(gridEn, n => n.props.testID === "usage-metric-output")[0]!;
+    assert.match(textContent(outputCard), /14d avg 50 tokens\/s · 9 samples/);
+    assert.doesNotMatch(textContent(outputCard), /[+−]\d+%/, "mismatched basis must not render delta badge");
+
+    // Placeholder cards render full phrase in single unsplit Text node AND keep 14d avg footer when baseline exists.
+    const thinkingVal = findAll(gridEn, n => n.props.testID === "usage-metric-value-thinking")[0]!;
+    assert.equal(textContent(thinkingVal), "No thinking");
+    assert.equal(thinkingVal.children.length, 1, "placeholder value must not split on spaces into nested Text");
+    assert.equal(thinkingVal.children[0]!.type, "#text");
+    assert.equal(flattenStyle(thinkingVal.props.style).fontSize, 13);
+    assert.equal(flattenStyle(thinkingVal.props.style).fontWeight, "500");
+    assert.match(textContent(findAll(gridEn, n => n.props.testID === "usage-metric-thinking")[0]!), /14d avg 38\.4 tokens\/s · 7 samples/);
+
+    const toolVal = findAll(gridEn, n => n.props.testID === "usage-metric-value-toolTime")[0]!;
+    assert.equal(textContent(toolVal), "No tools used");
+    assert.equal(toolVal.children.length, 1, "English multi-word placeholder must stay unsplit");
+    assert.match(textContent(findAll(gridEn, n => n.props.testID === "usage-metric-toolTime")[0]!), /14d avg ≈1\.8 s · 5 samples/);
+
+    const successVal = findAll(gridEn, n => n.props.testID === "usage-metric-value-success")[0]!;
+    assert.equal(textContent(successVal), "No tools used");
+    assert.match(textContent(findAll(gridEn, n => n.props.testID === "usage-metric-success")[0]!), /No 14d baseline yet/);
+
+    // At least one metric has baseline -> bottom noComparison Notice must NOT appear.
+    assert.equal(findAll(diagTree, n => n.props.testID === "usage-diagnostics-no-comparison").length, 0);
+
+    // Chinese check + approximate toolTime + unreported + noComparison banner gating.
+    activeLocale = "zh-CN";
+    diagnosticsResponse = {
+      turn: {
+        id: "turn-2",
+        at: now,
+        model: "gpt-6.2-sol",
+        values: {
+          first: pt(400, "provider"),
+          stepFirst: pt(1200, "provider", 2),
+          toolTime: pt(2400, "observed", 1, true),
+        },
+        missing: { thinking: "no-thinking", output: "unreported" },
+      },
+      baseline: {},
+      backfilling: false,
+    };
+    let diagZh = renderDiag("diag-zh");
+    assert.match(textContent(findAll(diagZh, n => n.props.testID === "usage-metric-first")[0]!), /步均 1\.2 秒/);
+    assert.equal(textContent(findAll(diagZh, n => n.props.testID === "usage-metric-value-toolTime")[0]!), "≈2.4 秒");
+    assert.equal(textContent(findAll(diagZh, n => n.props.testID === "usage-metric-value-thinking")[0]!), "本回合无思考");
+    assert.equal(textContent(findAll(diagZh, n => n.props.testID === "usage-metric-value-output")[0]!), "未上报");
+    assert.match(textContent(findAll(diagZh, n => n.props.testID === "usage-metric-cache")[0]!), /近 14 天暂无同模型样本/);
+    assert.equal(findAll(diagZh, n => n.props.testID === "usage-diagnostics-no-comparison").length, 1);
+
+    // While backfilling, noComparison banner must NOT appear.
+    diagnosticsResponse = { ...diagnosticsResponse, backfilling: true };
+    diagZh = renderDiag("diag-zh");
+    assert.equal(findAll(diagZh, n => n.props.testID === "usage-diagnostics-no-comparison").length, 0);
+    assert.equal(findAll(diagZh, n => n.props.testID === "usage-diagnostics-backfilling").length, 1);
+
+    // Active turn with no completed sample renders 6 cards with "测量中…".
+    diagnosticsResponse = { turn: null, baseline: {}, backfilling: false };
+    const diagActive = renderDiag("diag-active", { active: true });
+    assert.equal(textContent(findAll(diagActive, n => n.props.testID === "usage-metric-value-first")[0]!), "测量中…");
+    assert.equal(textContent(findAll(diagActive, n => n.props.testID === "usage-metric-value-cache")[0]!), "测量中…");
+
+    // Legacy v0.9.0 remote peer fallback in Paseo turn view merges same-model AGY cache/thinking + baselines;
+    // switching to AGY requests view shows 6 cards with "仅回合视图统计" for toolTime & success.
+    diagnosticsResponse = {
+      turn: {
+        id: "legacy-turn",
+        at: now,
+        model: "gemini-4-neon",
+        values: { first: pt(320, "provider"), output: pt(58, "decode") },
+      },
+      baseline: { first: pt(350, "provider", 4) },
+      backfilling: false,
+    };
+    agyResponse = {
+      model: "gemini-4-neon",
+      at: now,
+      mode: "Fast",
+      requests: 3,
+      values: {
+        first: pt(300, "requests"),
+        output: pt(60, "decode"),
+        thinking: pt(44, "requests"),
+        cache: pt(0.91, "countedCache"),
+      },
+      baseline: {
+        thinking: pt(40, "requests", 6),
+        cache: pt(0.85, "countedCache", 8),
+      },
+    };
+    const diagAgy = renderDiag("diag-agy", { provider: "antigravity" });
+    assert.match(textContent(findAll(diagAgy, n => n.props.testID === "usage-metric-thinking")[0]!), /44 token\/秒/);
+    assert.match(textContent(findAll(diagAgy, n => n.props.testID === "usage-metric-thinking")[0]!), /14 天均值 40 token\/秒 · 6 个样本/);
+    assert.match(textContent(findAll(diagAgy, n => n.props.testID === "usage-metric-cache")[0]!), /91%/);
+    assert.match(textContent(findAll(diagAgy, n => n.props.testID === "usage-metric-cache")[0]!), /14 天均值 85% · 8 个样本/);
+
+    // Explicit v0.10.0 missing verdict ("no-thinking") must not be clobbered by AGY fallback values, while 14d baseline remains visible.
+    diagnosticsResponse = {
+      turn: {
+        id: "v0100-no-thinking",
+        at: now,
+        model: "gemini-4-neon",
+        values: { first: pt(320, "provider") },
+        missing: { thinking: "no-thinking", cache: "unreported" },
+      },
+      baseline: {},
+      backfilling: false,
+    };
+    const diagNoClobber = renderDiag("diag-agy-noclover", { provider: "antigravity" });
+    assert.equal(textContent(findAll(diagNoClobber, n => n.props.testID === "usage-metric-value-thinking")[0]!), "本回合无思考");
+    assert.match(textContent(findAll(diagNoClobber, n => n.props.testID === "usage-metric-thinking")[0]!), /14 天均值 40 token\/秒 · 6 个样本/);
+
+    // Different-model AGY payload must not merge into turn values or baselines.
+    diagnosticsResponse = {
+      turn: {
+        id: "other-model-turn",
+        at: now,
+        model: "gemini-4-hydrogen",
+        values: { first: pt(200, "provider") },
+      },
+      baseline: {},
+      backfilling: false,
+    };
+    const diagOtherModel = renderDiag("diag-agy-other-model", { provider: "antigravity" });
+    assert.equal(textContent(findAll(diagOtherModel, n => n.props.testID === "usage-metric-value-thinking")[0]!), "未上报");
+    assert.match(textContent(findAll(diagOtherModel, n => n.props.testID === "usage-metric-thinking")[0]!), /近 14 天暂无同模型样本/);
+
+    // Restore matching turn for AGY requests sub-tab toggle test.
+    diagnosticsResponse = {
+      turn: {
+        id: "legacy-turn",
+        at: now,
+        model: "gemini-4-neon",
+        values: { first: pt(320, "provider"), output: pt(58, "decode") },
+      },
+      baseline: { first: pt(350, "provider", 4) },
+      backfilling: false,
+    };
+    // Switch to "AGY 请求" sub-tab -> toolTime & success show "仅回合视图统计" (still 6 cards).
+    const agyTab = findAll(diagAgy, n => n.props.accessibilityRole === "tab" && textContent(n) === "AGY 请求")[0]!;
+    agyTab.props.onPress();
+    const diagAgyReq = renderDiag("diag-agy", { provider: "antigravity" });
+    assert.equal(textContent(findAll(diagAgyReq, n => n.props.testID === "usage-metric-value-toolTime")[0]!), "仅回合视图统计");
+    assert.equal(textContent(findAll(diagAgyReq, n => n.props.testID === "usage-metric-value-success")[0]!), "仅回合视图统计");
+
+    // ── 3. SessionUsageContent: PopoverShell fixes header & footer outside HostScrollView, inset cards borderless ──
+    sessionUsageResponse = {
+      match: {
+        status: "matched",
+        agentId: "root-1",
+        providerSessionId: "sess-agy-1",
+        session: {
+          id: "sess-agy-1",
+          agent: "antigravity",
+          lastActivity: "2026-12-18T12:00:00Z",
+          usage: { inputTokens: 1000, outputTokens: 500, cacheCreationTokens: 0, cacheReadTokens: 4000, totalTokens: 5500, cost: 0.02 },
+          models: [],
+        },
+      },
+      checkedAt: now,
+    };
+    const popTree = expand(
+      jsx(SessionUsageContent, {
+        theme: DARK_THEME,
+        host: { id: "host-local", label: "Local" },
+        layout: { compact: false, platform: "web" },
+        context: "agent",
+        agentId: "root-1",
+        close: () => {},
+        onUpdate: () => {},
+        onOpenRecords: () => {},
+        requestProvider: "antigravity",
+      }),
+      "session-popover",
+    )[0]!;
+
+    assert.equal(popTree.props.testID, "session-usage-popover");
+    const scrollNode = findAll(popTree, n => n.type === "HostScrollView")[0]!;
+    assert.ok(scrollNode, "PopoverShell must wrap body in HostScrollView");
+    // Header ("session-usage-header") and footer ("session-open-records") must live OUTSIDE HostScrollView so scrolling never clips them!
+    assert.equal(findAll(popTree, n => n.props.testID === "session-usage-header").length, 1);
+    assert.equal(findAll(scrollNode, n => n.props.testID === "session-usage-header").length, 0, "header must stay pinned outside ScrollView");
+    assert.equal(findAll(popTree, n => n.props.testID === "session-open-records").length, 1);
+    assert.equal(findAll(scrollNode, n => n.props.testID === "session-open-records").length, 0, "footer must stay pinned outside ScrollView");
+    // Overview KPI cards inside popover must have borderWidth === 0.
+    const overviewFirstCard = findAll(scrollNode, n => n.props.testID === "usage-first-token")[0]!;
+    assert.equal(flattenStyle(overviewFirstCard.props.style).borderWidth, 0);
+  } finally {
+    stopRemote();
   }
 });

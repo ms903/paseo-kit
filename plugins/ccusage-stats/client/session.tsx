@@ -287,8 +287,64 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
   </>;
   const canOpenTreeRecords = Boolean(showTree && agentId);
   const canOpenSelfRecords = Boolean(recordProvider && recordSession && ["antigravity", "codex", "grok"].includes(recordProvider));
+  const popoverHeader = (
+    <View testID="session-usage-header" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+      {!dense ? <IconTile theme={theme} icon="Gauge" tone="accent" size={30} /> : null}
+      <Text accessibilityRole="header" style={[font.title, { flex: 1, flexShrink: 1, fontSize: dense ? 15 : 17, color: k.c.fg }]}>
+        {t(!showTree && !session && usage ? "latestRequest" : "sessionUsage")}
+      </Text>
+      <IconButton theme={theme} icon="RefreshCw" label={t("sessionRefresh")} busy={busy} disabled={!agentId} size={dense ? 28 : 36}
+        onPress={() => {
+          void queryClient.invalidateQueries({ queryKey: speedQueryKey(host.id, { agentId }) });
+          void queryClient.invalidateQueries({ queryKey: ["usage-diagnostics", host.id, "agent", agentId] });
+          void queryClient.invalidateQueries({ queryKey: ["usage-agy-request-metrics", host.id, "agent", agentId] });
+          void queryClient.invalidateQueries({ queryKey: ["usage-roster", host.id, agentId] });
+          refresh.mutate();
+        }} />
+    </View>
+  );
+  const popoverFooter = onOpenRecords && (canOpenTreeRecords || canOpenSelfRecords) ? (
+    <View style={{ alignSelf: "flex-start" }}>
+      {dense ? (
+        <Pressable
+          testID="session-open-records"
+          accessibilityRole="button"
+          accessibilityLabel={canOpenTreeRecords ? t("treeRequests") : requestText.t("requests")}
+          onPress={() => onOpenRecords(canOpenTreeRecords ? { treeAgentId: agentId } : { provider: recordProvider, session: recordSession })}
+          style={({ hovered, pressed }: PressState) => [{
+            minHeight: 24,
+            paddingHorizontal: 6,
+            marginLeft: -4,
+            borderRadius: 6,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 5,
+            backgroundColor: pressed ? k.c.press : hovered ? k.c.hover : "transparent",
+          }, motion()]}
+        >
+          <Icon name={canOpenTreeRecords ? "GitBranch" : "List"} size={12} color={k.c.accent} />
+          <Text numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 15, fontWeight: "600", color: k.c.accent }}>
+            {canOpenTreeRecords ? t("treeRequests") : requestText.t("requests")}
+          </Text>
+          <Icon name="ArrowUpRight" size={12} color={k.c.accent} />
+        </Pressable>
+      ) : (
+        <Button
+          theme={theme}
+          testID="session-open-records"
+          size="sm"
+          variant="ghost"
+          icon={canOpenTreeRecords ? "GitBranch" : "List"}
+          trailingIcon="ArrowUpRight"
+          label={canOpenTreeRecords ? t("treeRequests") : requestText.t("requests")}
+          onPress={() => onOpenRecords(canOpenTreeRecords ? { treeAgentId: agentId } : { provider: recordProvider, session: recordSession })}
+        />
+      )}
+    </View>
+  ) : undefined;
   return (
     <PopoverShell
+      testID="session-usage-popover"
       theme={theme}
       compact={layout.compact}
       width={392}
@@ -296,63 +352,13 @@ export function SessionUsageContent({ theme, host, layout, onUpdate, readAgentCo
       maxWidth={412}
       padding={dense ? 14 : 16}
       gap={dense ? 8 : 12}
+      header={popoverHeader}
+      footer={popoverFooter}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-        {!dense ? <IconTile theme={theme} icon="Gauge" tone="accent" size={30} /> : null}
-        <Text accessibilityRole="header" style={[font.title, { flex: 1, flexShrink: 1, fontSize: dense ? 15 : 17, color: k.c.fg }]}>
-          {t(!showTree && !session && usage ? "latestRequest" : "sessionUsage")}
-        </Text>
-        <IconButton theme={theme} icon="RefreshCw" label={t("sessionRefresh")} busy={busy} disabled={!agentId} size={dense ? 28 : 36}
-          onPress={() => {
-            void queryClient.invalidateQueries({ queryKey: speedQueryKey(host.id, { agentId }) });
-            void queryClient.invalidateQueries({ queryKey: ["usage-diagnostics", host.id, "agent", agentId] });
-            void queryClient.invalidateQueries({ queryKey: ["usage-agy-request-metrics", host.id, "agent", agentId] });
-            void queryClient.invalidateQueries({ queryKey: ["usage-roster", host.id, agentId] });
-            refresh.mutate();
-          }} />
-      </View>
       {agentId ? <SessionSpeed key={host.id + ":" + agentId} theme={theme} hostId={host.id} currentHost={host} surface="inset"
         target={{ agentId }} readAgentComposer={readAgentComposer} runtime={turnSpeed} dense={dense} usageSummary={summary} tokenBreakdown={dense ? breakdown : undefined}>
         {additional}
       </SessionSpeed> : <>{summary}{dense && breakdown}{additional}</>}
-      {onOpenRecords && (canOpenTreeRecords || canOpenSelfRecords) &&
-        <View style={{ alignSelf: "flex-start" }}>
-          {dense ? (
-            <Pressable
-              testID="session-open-records"
-              accessibilityRole="button"
-              accessibilityLabel={canOpenTreeRecords ? t("treeRequests") : requestText.t("requests")}
-              onPress={() => onOpenRecords(canOpenTreeRecords ? { treeAgentId: agentId } : { provider: recordProvider, session: recordSession })}
-              style={({ hovered, pressed }: PressState) => [{
-                minHeight: 24,
-                paddingHorizontal: 6,
-                marginLeft: -4,
-                borderRadius: 6,
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 5,
-                backgroundColor: pressed ? k.c.press : hovered ? k.c.hover : "transparent",
-              }, motion()]}
-            >
-              <Icon name={canOpenTreeRecords ? "GitBranch" : "List"} size={12} color={k.c.accent} />
-              <Text numberOfLines={1} style={{ fontSize: 11.5, lineHeight: 15, fontWeight: "600", color: k.c.accent }}>
-                {canOpenTreeRecords ? t("treeRequests") : requestText.t("requests")}
-              </Text>
-              <Icon name="ArrowUpRight" size={12} color={k.c.accent} />
-            </Pressable>
-          ) : (
-            <Button
-              theme={theme}
-              testID="session-open-records"
-              size="sm"
-              variant="ghost"
-              icon={canOpenTreeRecords ? "GitBranch" : "List"}
-              trailingIcon="ArrowUpRight"
-              label={canOpenTreeRecords ? t("treeRequests") : requestText.t("requests")}
-              onPress={() => onOpenRecords(canOpenTreeRecords ? { treeAgentId: agentId } : { provider: recordProvider, session: recordSession })}
-            />
-          )}
-        </View>}
     </PopoverShell>
   );
 }
