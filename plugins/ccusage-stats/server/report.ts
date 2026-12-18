@@ -1,5 +1,5 @@
 import type { AgentTreeSnapshot } from "./agent-tree";
-import { agyRequestPerformance, latestRequestMeta } from "./performance";
+import { agyRequestPerformance, latestRequestMeta, type AgyTurn } from "./performance";
 import type { AgyRates } from "../shared/pricing";
 import { randomUUID } from "node:crypto";
 import { createAntigravityReport, mergeAntigravity } from "./antigravity";
@@ -192,7 +192,7 @@ export interface ReportCache {
   readonly pricingRevision: number;
   requestPrices(): Promise<PriceCatalog>;
   agyRoster(): { requests: ReturnType<typeof latestRequestMeta>; activities: ReturnType<ReturnType<typeof createAntigravityReport>["activities"]> };
-  agyPerformance(session: string): Promise<ReturnType<typeof agyRequestPerformance>>;
+  agyPerformance(session: string, turn?: AgyTurn): Promise<ReturnType<typeof agyRequestPerformance>>;
   read(refresh?: boolean): Promise<ReportResponse>;
   read(refresh: boolean | undefined, knownRevision: string | undefined): Promise<UsageRead>;
   updatePrices(): Promise<ReportResponse>;
@@ -478,8 +478,8 @@ export function createReportCache(scan = runCcusage, cacheDirectory?: string, ra
       void observations().catch(() => {});
       return { requests: requestMetadata, activities: workerActivities };
     },
-    async agyPerformance(session: string) {
-      return agyRequestPerformance(await observations(), session, Date.now());
+    async agyPerformance(session, turn) {
+      return agyRequestPerformance(await observations(), session, Date.now(), turn);
     },
     async refreshSession(sessionId) {
       const budget = pricingDeadline(signal, 10_000);

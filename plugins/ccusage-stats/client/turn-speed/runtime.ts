@@ -143,15 +143,17 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
     }
     return changed;
   }
-  function record(agentId: string, store: AgentSpeedStore, thinkingChars: number, thinkingMs: number) {
+  function record(agentId: string, store: AgentSpeedStore, thinkingChars: number, thinkingMs: number, toolApproximate: boolean) {
     const { turnId, endedAt, phase, provisional } = store.state;
     if (!turnId || endedAt === null || phase !== "completed" || provisional) return;
     if (!stillVisible(agentId)) return;
     const summary = store.summary(endedAt);
-    if (summary.partial) return;
+    // Mid-turn attachments can report the tool intervals they saw, but no whole-turn rates.
+    const toolMs = store.state.toolWaits.length && summary.toolMs >= 0 ? summary.toolMs : undefined;
+    if (summary.partial && toolMs === undefined) return;
     const samples = [];
     const measuredAt = new Date(endedAt).toISOString();
-    for (const basis of ["decode", "whole-turn"] as const) {
+    if (!summary.partial) for (const basis of ["decode", "whole-turn"] as const) {
       const rate = basis === "decode" ? summary.tokPerSecDecode : summary.tokPerSecTurn;
       if (!rate || !Number.isFinite(rate) || rate > DEFAULT_MAX_TOK_PER_SEC) continue;
       samples.push({
@@ -160,16 +162,16 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
         durationMs: basis === "decode" && summary.decodeMs > 0 ? summary.decodeMs : undefined,
       });
     }
-    const cacheReported = store.state.usageCached !== null && summary.promptTokens > 0;
-    const toolMs = store.state.toolWaits.length && summary.toolMs >= 0 ? summary.toolMs : undefined;
-    const rate = thinkingMs >= 100 ? thinkingChars * 1000 / (REASONING_CHARS_PER_TOKEN * thinkingMs) : 0;
+    const cacheReported = !summary.partial && store.state.usageCached !== null && summary.promptTokens > 0;
+    const rate = !summary.partial && thinkingMs >= 100 ? thinkingChars * 1000 / (REASONING_CHARS_PER_TOKEN * thinkingMs) : 0;
     const thinking = rate > 0 && rate <= 5000 ? { thinkingRate: rate, thinkingMs } : undefined;
     const legacy = samples.length > 0 || summary.prefillMs !== null || cacheReported;
     if (!legacy && toolMs === undefined && !thinking) return;
     const observation = { turnId, firstMs: summary.prefillMs ?? undefined,
       prompt: cacheReported ? summary.promptTokens : undefined, cached: cacheReported ? summary.cachedTokens : undefined };
     const original = { agentId, samples, observation };
-    const payload = { ...original, observation: { ...observation, ...(toolMs !== undefined ? { toolMs } : {}), ...thinking } };
+    const tool = toolMs === undefined ? undefined : { toolMs, ...(toolApproximate || summary.partial ? { toolApproximate: true } : {}) };
+    const payload = { ...original, observation: { ...observation, ...tool, ...thinking } };
     // v0.9 hosts validate observations strictly. Preserve their original measurements on rejection.
     const send = () => client.rpc(recordSessionSpeedRpc, payload).catch(error => {
       if (disposed || !legacy || toolMs === undefined && !thinking) throw error;
@@ -239,8 +241,8 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
           }
           sync();
         },
-        completed() {
-          record(id, store, thinkingChars, thinkingMs);
+        completed(toolApproximate) {
+          record(id, store, thinkingChars, thinkingMs, toolApproximate);
           clearTimeout(entry.settleTimer);
           entry.settleTimer = undefined;
           if (parents.has(id)) sync();

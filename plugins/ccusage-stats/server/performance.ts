@@ -126,7 +126,8 @@ export function diagnoseTurn(rows: readonly Pick<Row, "timestamp" | "item">[], f
   const toolTime = durationMs(metrics.get("Tool time"));
   if (toolTime !== undefined) values.toolTime = point(toolTime, "provider");
   const calls = toolCalls(rows);
-  const duration = toolDuration(calls, !info.complete);
+  const duration = toolDuration(calls, !info.complete || rows.some(({ item }) =>
+    item.type === "tool_call" && !item.callId && measuredTool(item)));
   if (duration && !values.toolTime) values.toolTime = duration;
   if (info.complete) {
     const decided = calls.filter(c => c.status === "completed" || c.status === "failed");
@@ -143,19 +144,36 @@ export function diagnoseTurn(rows: readonly Pick<Row, "timestamp" | "item">[], f
     ...(Object.keys(missing).length ? { missing } : {}) };
 }
 
-// AGY stores request measurements in its local databases even when the client is closed.
-// Use the latest session/model hour as a clearly labelled request sample, retaining each denominator.
-export function agyRequestPerformance(observations: readonly UsageObservation[], session: string, now: number) {
-  let latest: UsageObservation | undefined;
-  for (const o of observations) if (o.conversation === session && o.last <= now && (!latest || o.last > latest.last)) latest = o;
-  if (!latest) return null;
-  const model = latest.sourceModel ?? latest.model;
+export const agyWindow = 600_000;
+export type AgyTurn = Pick<TurnPerformance, "at" | "model"> & { allowNewer?: boolean };
+
+// The request view follows the session. A turn follows its own model, even if only
+// historical samples are available. Only a history read may switch to a newer AGY turn.
+export function agyRequestPerformance(observations: readonly UsageObservation[], session: string, now: number, turn?: AgyTurn) {
+  let latest: UsageObservation | undefined, nearest: UsageObservation | undefined;
+  let distance = agyWindow;
+  for (const o of observations) {
+    if (o.conversation !== session || o.last > now) continue;
+    if (!latest || o.last > latest.last) latest = o;
+    if (!turn || turn.model && (o.sourceModel ?? o.model) !== turn.model) continue;
+    const delta = Math.abs(o.last - turn.at);
+    if (delta < distance || delta === distance && (!nearest || o.last > nearest.last)) {
+      nearest = o;
+      distance = delta;
+    }
+  }
+  const useLatest = !turn || (turn.allowNewer && latest && latest.last > turn.at + agyWindow);
+  const bucket = useLatest ? latest : nearest;
+  const model = bucket ? bucket.sourceModel ?? bucket.model : turn?.model;
+  // With no matching bucket, keep the turn's timestamp and return only its baseline.
+  const at = bucket?.last ?? turn?.at;
+  if (at === undefined || model == null) return null;
   const values: Measures = {}, baseline: Measures = {};
   const end = utcDay(now), start = end - 14 * dayMs;
   let requests = 0, mode: string | null = null, modeAt = 0;
   for (const o of observations) {
     if ((o.sourceModel ?? o.model) !== model) continue;
-    const current = o.conversation === session && o.hour === latest.hour;
+    const current = o.conversation === session && o.hour === bucket?.hour;
     if (!current && (!model || o.hour < start || o.hour >= end)) continue;
     if (o.last > now) continue;
     const into = current ? values : baseline;
@@ -169,7 +187,7 @@ export function agyRequestPerformance(observations: readonly UsageObservation[],
     if (o.decodeSeconds > 0 && o.decodedTokens > 0) merge(into, "output", point(o.decodedTokens / o.decodeSeconds, "decode", o.decodeSeconds, o.decodeSamples ?? 1));
     if (o.input + o.cached > 0) merge(into, "cache", point(o.cached / (o.input + o.cached), "countedCache", o.input + o.cached, o.requests || 1));
   }
-  return { model: model || latest.model, at: latest.last, mode, requests, values, baseline };
+  return { model: model || bucket?.model || "", at, mode, requests, values, baseline };
 }
 
 export function latestRequestMeta(observations: readonly UsageObservation[], now: number) {

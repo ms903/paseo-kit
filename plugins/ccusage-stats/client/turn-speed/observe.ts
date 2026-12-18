@@ -30,7 +30,7 @@ function mapUsage(usage: Usage) {
 export function observeAgent(handle: Handle, store: AgentSpeedStore, initial: AgentInfo | undefined, deps: {
   hasRunningChildren(): boolean;
   linkSession(childSessionId: string): void;
-  completed(): void;
+  completed(toolApproximate: boolean): void;
   maxRate(): number;
 }) {
   let closed = false;
@@ -40,8 +40,14 @@ export function observeAgent(handle: Handle, store: AgentSpeedStore, initial: Ag
   let usageSignature: string | undefined;
   const approvals = new Set<string>();
   const tools = new Set<string>();
+  const finishedTools = new Set<string>();
+  let toolApproximate = false;
   const delegates = new Set<string>();
-  function clearWaits() { approvals.clear(); tools.clear(); delegates.clear(); }
+  function clearWaits() {
+    // A provisional idle snapshot can close the waits before the terminal event arrives.
+    toolApproximate ||= tools.size > 0;
+    approvals.clear(); tools.clear(); delegates.clear(); finishedTools.clear();
+  }
   function syncWaits() {
     if (!store.isRunning()) return;
     const at = Date.now();
@@ -93,6 +99,7 @@ export function observeAgent(handle: Handle, store: AgentSpeedStore, initial: Ag
       case "turn_started": {
         freshIdentity++;
         clearWaits();
+        toolApproximate = false;
         const boundary = turnStartFromEvent("timestamp" in message ? message.timestamp : null, at);
         store.dispatch({ t: "turn_started", at: boundary.at, turnId: event.turnId || null });
         syncWaits();
@@ -106,7 +113,7 @@ export function observeAgent(handle: Handle, store: AgentSpeedStore, initial: Ag
         if (event.type === "turn_completed") {
           store.dispatch({ t: "turn_ended", at, kind: "completed", turnId: event.turnId || null,
             usage: event.usage ? mapUsage(event.usage) : undefined, maxTokPerSec: deps.maxRate() });
-          deps.completed();
+          deps.completed(toolApproximate);
         } else {
           store.dispatch({ t: "turn_ended", at, kind: event.type === "turn_failed" ? "failed" : "canceled",
             turnId: event.turnId || null, note: event.type === "turn_failed" ? event.error : event.reason });
@@ -133,18 +140,25 @@ export function observeAgent(handle: Handle, store: AgentSpeedStore, initial: Ag
         } else if (item.type === "tool_call") {
           const child = item.detail.type === "sub_agent" || /^sub[-_. ]?agent$/i.test(item.name);
           if (item.detail.type === "sub_agent" && item.detail.childSessionId) deps.linkSession(item.detail.childSessionId);
-          const set = child ? delegates : tools;
-          if (item.callId) {
-            if (item.status === "running") set.add(item.callId);
-            else set.delete(item.callId);
-            syncWaits();
+          if (!item.callId) { toolApproximate = true; break; }
+          if (child) {
+            if (item.status === "running") delegates.add(item.callId);
+            else delegates.delete(item.callId);
+          } else if (!finishedTools.has(item.callId)) {
+            if (item.status === "running") tools.add(item.callId);
+            else {
+              if (!tools.delete(item.callId)) toolApproximate = true;
+              finishedTools.add(item.callId);
+            }
           }
+          syncWaits();
         }
         break;
       }
       case "replacement":
       case "subscription_restored":
         clearWaits();
+        toolApproximate = false;
         usageSignature = undefined;
         store.dispatch({ t: "reset" });
         reseed();

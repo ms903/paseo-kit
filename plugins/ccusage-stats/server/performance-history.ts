@@ -12,7 +12,7 @@ import type { recordSessionSpeedRpc } from "../shared/speed";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { metricIds, type Measures, type MetricId, type PerformanceTarget, type Point, type TurnPerformance } from "../shared/performance";
 import { paseoHome } from "./ccusage";
-import { dayMs, diagnoseTurn, point, utcDay, type Page, type Row } from "./performance";
+import { agyWindow, dayMs, diagnoseTurn, point, utcDay, type AgyTurn, type Page, type Row } from "./performance";
 import { findAgent, indexedSession } from "./session-speed";
 import { speedSession, type SpeedSession } from "./speed-history";
 
@@ -28,11 +28,18 @@ const rank: Record<Point["basis"], number> = {
   reportedCache: 4, clientStream: 4, observed: 3, clientEstimate: 2, estimated: 1,
 };
 
+function preferMeasurement(id: MetricId, prev: Point, next: Point) {
+  // Compare tool coverage before source rank, regardless of which writer arrived first.
+  if (id === "toolTime" && (prev.basis === "observed" || prev.basis === "clientStream") &&
+      (next.basis === "observed" || next.basis === "clientStream") && !!prev.approximate !== !!next.approximate)
+    return !next.approximate;
+  return rank[next.basis] > rank[prev.basis] || next.basis === prev.basis && prev.approximate && !next.approximate;
+}
+
 function mergeValues(turn: TurnPerformance, incoming: Measures) {
   for (const id of metricIds) {
     const next = incoming[id], prev = turn.values[id];
-    if (next && (!prev || rank[next.basis] > rank[prev.basis] ||
-        next.basis === prev.basis && prev.approximate && !next.approximate)) turn.values[id] = next;
+    if (next && (!prev || preferMeasurement(id, prev, next))) turn.values[id] = next;
     if (turn.values[id] && turn.missing) delete turn.missing[id];
   }
   if (turn.missing && (turn.values.toolTime || turn.values.success)) {
@@ -57,13 +64,15 @@ function preferBaseline(current: Point | undefined, prev: Point | undefined, nex
 }
 
 // Request buckets have no Paseo turn ID. Only associate nearby observations on the same model.
-const agyWindow = 600_000;
+function lookupAgy(target: SpeedSession, lookup?: ReportCache["agyPerformance"], turn?: AgyTurn) {
+  if (target.provider === "antigravity") return lookup?.(target.sessionId, turn).catch(() => null);
+}
 function matchesAgy(turn: TurnPerformance, native: AgySample) {
   return (!turn.model || turn.model === native.model) && Math.abs(turn.at - native.at) <= agyWindow;
 }
 function enrichAgy(turn: TurnPerformance, native: AgySample) {
   if (!matchesAgy(turn, native)) return;
-  turn.model ??= native.model;
+  turn.model ||= native.model;
   mergeValues(turn, native.values);
 }
 
@@ -114,15 +123,18 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
       throw error;
     }
   }
-  async function read(target: SpeedSession, native?: Agy) {
+  async function read(target: SpeedSession, lookup?: ReportCache["agyPerformance"] | Agy) {
     const db = await open();
     const row = db.prepare("SELECT turn,at,model,metrics FROM turns WHERE provider=? AND session=? ORDER BY at DESC LIMIT 1")
       .get(target.provider, target.sessionId) as DbRow | undefined;
+    const native = typeof lookup === "function"
+      ? await lookupAgy(target, lookup, row && { at: row.at, model: row.model, allowNewer: true })
+      : lookup;
     let turn: TurnPerformance;
     if (row && (!native || native.at <= row.at + agyWindow)) {
       const { values, missing, archive } = unpack(row.metrics);
       turn = { id: row.turn, at: row.at, model: row.model, values, missing };
-      if (native) enrichAgy(turn, native);
+      if (native?.requests) enrichAgy(turn, native);
       if (archive) enrichAgy(turn, archive);
     } else if (native) {
       turn = { id: "agy:" + native.at, at: native.at, model: native.model, values: { ...native.values } };
@@ -186,8 +198,6 @@ export async function performanceTarget(paseo: Paseo, input: PerformanceTarget) 
 }
 
 export function createSessionDiagnostics(history = createPerformanceHistory(), agyPerformance?: ReportCache["agyPerformance"]) {
-  const agy = (target: SpeedSession) => target.provider === "antigravity"
-    ? agyPerformance?.(target.sessionId).catch(() => null) : undefined;
   const starts = new Map<string, TurnObservation>();
   const jobs = new Set<Promise<void>>();
   let epoch = 0;
@@ -210,19 +220,19 @@ export function createSessionDiagnostics(history = createPerformanceHistory(), a
         expected && (target.provider !== expected.provider || target.sessionId !== expected.sessionId)) return;
     const rows = canonical.rows;
     const footer = tail.entries.find(r => r.turnId === id && r.turnMetrics?.length);
-    const native = await agy(target);
-    const archive = native && (!observation || native.at >= observation.start)
-      ? { at: native.at, model: native.model, values: native.values } : undefined;
     const at = Date.parse(rows.at(-1)?.timestamp ?? footer?.timestamp ?? "");
+    const model = live ? tail.agent?.runtimeInfo?.model ?? tail.agent?.model ?? null : null;
     if (!Number.isFinite(at)) {
-      if (archive && live && generation === epoch && archive.at >= (observation?.start ?? Date.now() - agyWindow))
-        await history.save(target, { id, at: archive.at, model: archive.model, values: {} }, archive);
+      if (!live) return;
+      const native = await lookupAgy(target, agyPerformance, { at: Date.now(), model });
+      if (native?.requests && generation === epoch && native.at >= (observation?.start ?? Date.now() - agyWindow))
+        await history.save(target, { id, at: native.at, model: native.model, values: {} },
+          { at: native.at, model: native.model, values: native.values });
       return;
     }
     const prompt = rows.find(row => row.item.type === "user_message");
     const promptAt = prompt && Date.parse(prompt.timestamp);
-    const turn = diagnoseTurn(rows, footer, { id, at, start: observation?.start ?? promptAt, complete: canonical.complete,
-      model: live ? tail.agent?.runtimeInfo?.model ?? tail.agent?.model : null });
+    const turn = diagnoseTurn(rows, footer, { id, at, start: observation?.start ?? promptAt, complete: canonical.complete, model });
     if (observation) {
       const streamed = observation.measures(rows, canonical.complete);
       for (const key of metricIds) {
@@ -233,8 +243,10 @@ export function createSessionDiagnostics(history = createPerformanceHistory(), a
         }
       }
     }
-    const nearby = archive && matchesAgy(turn, archive) ? archive : undefined;
-    if (nearby) turn.model ??= nearby.model;
+    const native = await lookupAgy(target, agyPerformance, turn);
+    const nearby = native?.requests && matchesAgy(turn, native)
+      ? { at: native.at, model: native.model, values: native.values } : undefined;
+    if (nearby) turn.model ||= nearby.model;
     if (generation === epoch) await history.save(target, turn, nearby);
     if (nearby) enrichAgy(turn, nearby);
     return turn;
@@ -335,7 +347,7 @@ export function createSessionDiagnostics(history = createPerformanceHistory(), a
     }
     if (!target) return { ...empty(), liveFirst };
     await rollout(target, snapshot?.createdAt);
-    let saved = await history.read(target, await agy(target));
+    let saved = await history.read(target, agyPerformance);
     if (!saved.turn) {
       const id = "agentId" in input ? input.agentId : (await findAgent(paseo, target))?.id;
       if (!id) return { ...saved, liveFirst };
@@ -344,7 +356,7 @@ export function createSessionDiagnostics(history = createPerformanceHistory(), a
       const last = [...tail.entries].reverse().find(row => row.turnId && row.turnId !== tail.agent?.activeTurn?.turnId);
       if (last?.turnId) {
         const sample = await capture(ref, last.turnId, false, undefined, target);
-        saved = await history.read(target);
+        saved = await history.read(target, agyPerformance);
         if (!saved.turn && sample) return { turn: sample, baseline: {}, liveFirst };
       }
     }
@@ -354,7 +366,10 @@ export function createSessionDiagnostics(history = createPerformanceHistory(), a
     const o = input.observation;
     if (!o) return;
     const values: Measures = {};
-    if (o.toolMs !== undefined) values.toolTime = point(o.toolMs, "clientStream");
+    if (o.toolMs !== undefined) {
+      values.toolTime = point(o.toolMs, "clientStream");
+      if (o.toolApproximate) values.toolTime.approximate = true;
+    }
     if (o.thinkingRate !== undefined) values.thinking = { ...point(o.thinkingRate, "clientStream", o.thinkingMs ?? 1), approximate: true };
     if (o.firstMs !== undefined) values.first = point(o.firstMs, "clientStream");
     if (o.prompt && o.cached !== undefined && o.cached <= o.prompt) values.cache = point(o.cached / o.prompt, "countedCache", o.prompt);

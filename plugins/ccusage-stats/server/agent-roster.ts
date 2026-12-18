@@ -311,11 +311,13 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
       let cached = snapshots.get(a.id);
       if (wire) {
         if (!cached || Date.now() - cached.at >= (a.status === "running" || cached.children.some(c => c.status === "running") || scope === "session" ? 5000 : 120_000)) {
-          const listed = await wire.listProviderSubagents(a.id, { timeout: 2200 }).catch(() => null);
+          let listed;
+          try { listed = await wire.listProviderSubagents(a.id, { timeout: 2200 }); }
+          catch { /* Older CLI clients may lack this optional method. */ }
           if (disposed || paused || epoch !== generation) return;
           if (!listed) {
             cached = snapshots.get(a.id);
-            if (!cached || scope === "active") partial = true;
+            if (scope === "active") partial = true;
           } else if (snapshots.get(a.id) === cached) {
             cached = { at: Date.now(), children: listed.subagents };
             snapshots.set(a.id, cached);

@@ -94,14 +94,17 @@ test("14-day reference is durable, weighted, idempotent and scoped to model, pro
   } finally {await store.close();await rm(dir,{recursive:true,force:true});}
 });
 
-test("AGY request history uses the latest session/model hour, with token/time rather than percentage averages", () => {
-  const make=(conversation:string,at:number,partial:Partial<UsageObservation> = {}):UsageObservation=>({
+function request(conversation: string, at: number, partial: Partial<UsageObservation> = {}): UsageObservation {
+  return {
     conversation,hour:Math.floor(at/3600000)*3600000,first:at,last:at,day:"",file:"",model:"m",requests:1,cost:0,
     input:90,cached:10,output:10,firstSamples:1,firstSeconds:0.4,decodeSeconds:1,decodedTokens:10,decodeSamples:1,...partial
-  } as UsageObservation);
-  const agy=agyRequestPerformance([make("here",now,{thinkingTokens:60,thinkingMs:2000,thinkingSamples:1,tier:"priority",tierAt:now}),
-    make("other",now-dayMs),make("older",now-2*dayMs,{cached:90,input:810,decodeSeconds:4,decodedTokens:90,firstSamples:3,firstSeconds:3}),
-    make("ignore",now-dayMs,{model:"other"})],"here",now)!;
+  };
+}
+
+test("AGY request history uses the latest session/model hour, with token/time rather than percentage averages", () => {
+  const agy=agyRequestPerformance([request("here",now,{thinkingTokens:60,thinkingMs:2000,thinkingSamples:1,tier:"priority",tierAt:now}),
+    request("other",now-dayMs),request("older",now-2*dayMs,{cached:90,input:810,decodeSeconds:4,decodedTokens:90,firstSamples:3,firstSeconds:3}),
+    request("ignore",now-dayMs,{model:"other"})],"here",now)!;
   assert.equal(agy.mode,"Fast");assert.equal(agy.values.thinking?.value,30);
   assert.equal(agy.baseline.first?.value,850);assert.equal(agy.baseline.output?.value,20);assert.equal(agy.baseline.cache?.value,0.1);
   assert.equal(agyRequestPerformance([],"missing",now),null);
@@ -502,6 +505,8 @@ test("partial and folded tool windows, reasoning stalls and real absences are di
   const values = (...rows:Row[]) => diagnoseTurn(rows,undefined,info).values;
   assert.deepEqual(values(tool(10,"a","running"), tool(40,"a","completed"),tool(50,"b","failed")).toolTime,
     {...point(30,"observed"),approximate:true});
+  assert.deepEqual(values(tool(10,"a","running"), tool(40,"a","completed"),tool(50,"","completed")).toolTime,
+    {...point(30,"observed"),approximate:true});
   assert.deepEqual(values(reasoning(1),tool(501,"a","completed")).toolTime,{...point(500,"observed"),approximate:true});
   const partial = diagnoseTurn([tool(1,"a","running"),tool(101,"a","completed")],undefined,{...info,complete:false});
   assert.deepEqual(partial.values.toolTime,{...point(100,"observed"),approximate:true});
@@ -515,6 +520,27 @@ test("partial and folded tool windows, reasoning stalls and real absences are di
   assert.equal(no.missing?.thinking,"no-thinking");
   assert.equal(no.missing?.success,"no-tools");
   assert.equal(no.missing?.toolTime,"no-tools");
+});
+
+test("tool coverage takes precedence over stream rank in either completion order", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "kit-tool-order-"));
+  const history = createPerformanceHistory(dir, () => now), diagnostics = createSessionDiagnostics(history);
+  t.after(async () => { await diagnostics.stop(); await rm(dir, { recursive: true, force: true }); });
+  for (const serverPartial of [true, false]) for (const clientPartial of [true, false]) for (const clientFirst of [true, false]) {
+    const sessionId = JSON.stringify({ serverPartial, clientPartial, clientFirst });
+    const target = { provider: "codex", sessionId };
+    const rows = [tool(0, "a", "running"), tool(1000, "a", "completed")];
+    if (serverPartial) rows.push(tool(1100, "b", "completed"));
+    const server = () => history.save(target, diagnoseTurn(rows, undefined, info));
+    const client = () => diagnostics.observed(target, { at: now, model: null }, recordSessionSpeedRpc.input.parse({
+      agentId: "agent", samples: [], observation: { turnId: info.id, toolMs: 980, ...(clientPartial ? { toolApproximate: true } : {}) },
+    }));
+    for (const write of clientFirst ? [client, server] : [server, client]) await write();
+    const result = (await history.read(target)).turn?.values.toolTime;
+    const expected = !serverPartial && clientPartial ? point(1000, "observed") : point(980, "clientStream");
+    if (serverPartial && clientPartial) expected.approximate = true;
+    assert.deepEqual(result, expected, sessionId);
+  }
 });
 
 test("missing-only turns survive SQLite and retain the highest-ranked baseline until a matching basis exists", async t => {
@@ -570,6 +596,79 @@ test("AGY fills a missing session, enriches estimates, preserves provider points
   assert.equal((await read()).baseline.thinking,undefined);
 });
 
+test("AGY selects the closest hour for the turn and computes its model baseline independently", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "kit-agy-models-"));
+  const history = createPerformanceHistory(dir, () => now);
+  const model = "gemini-2.5-pro", at = now - dayMs;
+  const target = { provider: "antigravity", sessionId: "mixed" };
+  const sample = { model, thinkingMs: 1000, thinkingTokens: 25, thinkingSamples: 1 };
+  const observations = [
+    request("mixed", at - 5000, { ...sample, firstSeconds: .12, decodedTokens: 50, cached: 90 }),
+    request("mixed", at + 30000, { model: "B" }),
+    request("other", now - 14 * dayMs, sample), request("mixed", now - 2 * dayMs, sample),
+    request("other", now - 15 * dayMs, sample), request("other", now, sample),
+    request("other", now - 2 * dayMs, { model: "B" }),
+  ];
+  const native = async (session: string, turn?: Parameters<typeof agyRequestPerformance>[3]) =>
+    agyRequestPerformance(observations, session, now, turn);
+  const diagnostics = createSessionDiagnostics(history, native);
+  t.after(async () => { await diagnostics.stop(); await rm(dir, { recursive: true, force: true }); });
+  const latest = await native("mixed");
+  assert.equal(latest?.model, "B");
+  assert.equal(latest?.baseline.first?.samples, 1);
+  const acrossHours = agyRequestPerformance([...observations, request("mixed", at + 10000, sample)],
+    "mixed", now, { at, model });
+  assert.equal(acrossHours?.values.first?.value, 120);
+  assert.equal(acrossHours?.baseline.first?.samples, 3);
+  const read = () => diagnostics.read({} as never, target);
+  const save = (id: string, model: string | null, at: number) =>
+    history.save(target, { id, model, at, values: { success: point(1, "observed") } });
+  await save("unknown", null, at);
+  assert.equal((await read()).turn?.model, model);
+  await save("known", model, at + 25000);
+  const current = await read();
+  assert.equal(current.turn?.id, "known");
+  for (const [key, value] of [["first", 120], ["output", 50], ["thinking", 25], ["cache", .5]] as const) {
+    assert.equal(current.turn?.values[key]?.value, value, key);
+    assert.equal(current.baseline[key]?.samples, 2, key);
+  }
+  await save("outside", model, now);
+  const outside = await read();
+  assert.equal(outside.turn?.values.first, undefined);
+  assert.equal(outside.baseline.first?.samples, 3);
+  observations.push(request("mixed", now - 1000, { model: "B" }));
+  assert.equal((await read()).baseline.first?.samples, 3);
+  const other = { ...target, sessionId: "other-session" };
+  await history.save(other, { id: "old", model, at, values: { success: point(1, "observed") } });
+  observations.push(request(other.sessionId, now, { model: "B" }));
+  assert.equal((await diagnostics.read({} as never, other)).turn?.model, "B");
+});
+
+test("AGY capture archives the matching model and cold timeline recovery keeps its baseline", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "kit-agy-capture-"));
+  const history = createPerformanceHistory(dir, () => now);
+  const provider = "antigravity", model = "A";
+  const observations = [request("live", now - 60000, { model }), request("live", now, { model: "B" }),
+    request("past", now - dayMs, { model })];
+  const diagnostics = createSessionDiagnostics(history, async (session, turn) =>
+    agyRequestPerformance(observations, session, now, turn));
+  t.after(async () => { await diagnostics.stop(); await rm(dir, { recursive: true, force: true }); });
+  const api = { agents: { ref: (id: string) => {
+    const agent = { id, provider, persistence: { provider, sessionId: id }, model: "B" };
+    const footer = { ...row(-30000, { type: "assistant_message", text: "answer" }), turnMetrics: [{ label: "Model", value: model }] };
+    return { refresh: async () => ({ agent }), timeline: { refetch: async () => ({ agent, entries: [footer], epoch: "a", hasOlder: false }) } };
+  } } } as never;
+  diagnostics.end(api, "live", "turn");
+  const target = { provider, sessionId: "live" };
+  await t.waitFor(async () => assert.ok((await history.read(target)).turn));
+  assert.equal((await history.read(target)).turn?.values.first?.value, 400);
+  const cold = await diagnostics.read(api, { agentId: "cold" });
+  assert.equal(cold.turn?.model, model);
+  assert.equal(cold.turn?.values.first, undefined);
+  assert.equal(cold.baseline.first?.samples, 1);
+  assert.equal((await history.read({ provider, sessionId: "cold" })).turn?.values.first, undefined);
+});
+
 test("native Grok and Codex logs supply completed turns, thinking bounds and historical baselines", async t => {
   const dir = await mkdtemp(join(tmpdir(),"kit-native-"));
   const prev = {...process.env};
@@ -614,6 +713,7 @@ test("native Grok and Codex logs supply completed turns, thinking bounds and his
 
 test("session roster distinguishes missing CLI access from truncated pages and failed reads", async t => {
   let cursor: string | undefined;
+  let page = 0;
   let running = false;
   let listener: any;
   const api = {
@@ -621,7 +721,7 @@ test("session roster distinguishes missing CLI access from truncated pages and f
       ref: () => ({ address: { serverId: "host" }, timeline: { refetch: async () => { throw Error("offline"); } } }),
       list: async () => ({
         entries: [{ agent: { id: "r", provider: "codex", status: running ? "running" : "idle", activeTurn: { turnId: "t" } } }],
-        pageInfo: { nextCursor: cursor },
+        pageInfo: { nextCursor: cursor === "more" ? String(++page) : cursor },
       }),
     },
     observeEvents: () => ({ subscribe(handlers: any) { listener = handlers; return () => {}; }, release: async () => {} }),
@@ -636,11 +736,15 @@ test("session roster distinguishes missing CLI access from truncated pages and f
   assert.equal((await unavailable.read(api, "r")).partial, false);
   cursor = "loop";
   assert.equal((await unavailable.read(api, "r")).partial, true);
+  cursor = "more";
+  assert.equal((await unavailable.read(api, "r")).partial, true);
+  assert.equal(page, 16);
   cursor = undefined;
   running = true;
   assert.equal((await unavailable.read(api, "r")).partial, true);
   running = false;
-  assert.equal((await wire.read(api, "r")).partial, true);
+  assert.equal((await wire.read(api, "r", "session")).partial, false);
+  assert.equal((await wire.read(api, "r", "active")).partial, true);
   listener.update({ type: "agent.provider_subagents.update", payload: { kind: "upsert",
     subagent: { parentAgentId: "r", id: "sub", status: "running", provider: "codex" } } });
   assert.equal((await wire.read(api, "r")).partial, true);
@@ -649,6 +753,20 @@ test("session roster distinguishes missing CLI access from truncated pages and f
   const cached = await wire.read(api, "r");
   assert.equal(cached.partial, false);
   assert.equal(cached.members[1].phase, "tool");
+});
+
+test("an idle session tolerates an unsupported or empty provider list", async t => {
+  const api = { agents: {
+    ref: () => ({ address: { serverId: "host" } }),
+    list: async () => ({ entries: [{ agent: { id: "r", provider: "codex", status: "idle" } }], pageInfo: {} }),
+  } } as never;
+  for (const listProviderSubagents of [undefined, () => { throw Error("unsupported"); }, async () => ({ subagents: [] })]) {
+    const roster = createAgentRoster(async () => ({
+      close: async () => {}, getConnectionState: () => ({ status: "connected" }), listProviderSubagents,
+    }) as never);
+    t.after(() => roster.stop());
+    assert.equal((await roster.read(api, "r", "session")).partial, false);
+  }
 });
 
 test("AGY completion archives native observations and clears contradictory missing reasons", async t => {

@@ -23,6 +23,7 @@ export const recordSessionSpeedRpc = defineRpc({
     observation: z.object({
       turnId: z.string().min(1).max(300), firstMs: z.number().nonnegative().max(7 * 86400000).optional(),
       toolMs: z.number().nonnegative().optional(),
+      toolApproximate: z.boolean().optional(),
       thinkingRate: z.number().positive().max(5000).optional(), thinkingMs: z.number().positive().optional(),
       prompt: z.number().int().nonnegative().max(1e12).optional(), cached: z.number().int().nonnegative().max(1e12).optional(),
     }).strict().optional(),

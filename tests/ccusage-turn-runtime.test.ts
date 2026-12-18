@@ -82,6 +82,7 @@ test("only the watched team opens live streams, shares overlapping views and rec
     assert.equal(recorded.length,1);
     assert.equal(recorded[0].agentId,"parent");
     assert.equal(recorded[0].observation.toolMs,600);
+    assert.equal(recorded[0].observation.toolApproximate,undefined);
     assert.equal(recorded[0].observation.thinkingMs,3000);
     assert.equal(recorded[0].observation.thinkingRate,10);
     assert.ok(recorded[0].samples.every((s:any) => s.turnId === "turn" && s.tokensPerSecond > 0));
@@ -220,6 +221,56 @@ test("two retained idle tabs stop polling after a streamed turn and keep its fin
   }
 });
 
+test("tool coverage survives provisional ends and resets for each new turn", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 10_000 });
+  const recorded: any[] = [];
+  let receive!: (message: object) => void;
+  const runtime = createTurnSpeedRuntime({
+    paseo: { agents: { ref: () => ({
+      refresh: async () => ({}),
+      timeline: { subscribe(listener: typeof receive) {
+        receive = listener;
+        return { ready: Promise.resolve(), release: async () => {} };
+      } },
+    }) } },
+    rpc: async (method: {name: string}, input: any) => {
+      if (method.name.endsWith(".record")) recorded.push(input);
+      return { recorded: true, status: "ready", values: { calibration: {} } };
+    },
+  } as any);
+  t.after(() => runtime.dispose());
+  runtime.watch("agent", () => {});
+  await new Promise(resolve => setImmediate(resolve));
+  for (const turnId of ["seed", "terminal", "anonymous", "open", "provisional", "complete"]) {
+    const send = (type: string, item?: object) => receive({ event: { type, turnId, item }, timestamp: new Date().toISOString() });
+    const call = (callId: string | undefined, status: string, name = "shell") =>
+      send("timeline", { type: "tool_call", detail: { type: "unknown" }, name, callId, status });
+    if (turnId === "seed") runtime.upsert({ id: "agent", status: "running",
+      activeTurn: { turnId, startedAt: new Date(Date.now() - 1000).toISOString() } });
+    else send("turn_started");
+    call("a", "running");
+    t.mock.timers.tick(1000);
+    call("a", "completed");
+    if (turnId === "anonymous") call(undefined, "completed");
+    if (turnId === "terminal") call("b", "completed");
+    if (turnId === "open" || turnId === "provisional") {
+      call("b", "running");
+      t.mock.timers.tick(100);
+      if (turnId === "provisional") runtime.upsert({ id: "agent", status: "idle" });
+    }
+    if (turnId === "complete") {
+      call("a", "completed");
+      call("child", "completed", "sub_agent");
+    }
+    send("turn_completed");
+    const observed = recorded.at(-1)?.observation;
+    assert.equal(observed?.turnId, turnId);
+    assert.equal(observed.toolMs, ["open", "provisional"].includes(turnId) ? 1100 : 1000);
+    assert.equal(observed.toolApproximate, turnId === "complete" ? undefined : true, turnId);
+    if (turnId === "seed") assert.deepEqual(recorded.at(-1).samples, []);
+  }
+});
+
 test("a strict v0.9 host can still record the original observation after rejecting tool timings", async t => {
   t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1000 });
   const attempts: any[] = [];
@@ -235,7 +286,8 @@ test("a strict v0.9 host can still record the original observation after rejecti
     rpc: async (method: {name: string}, input: any) => {
       if (!method.name.endsWith(".record")) return { status: "ready", values: { calibration: {} } };
       attempts.push(input);
-      if ("toolMs" in input.observation) throw new Error("Unrecognized key");
+      const legacy = ["turnId", "firstMs", "prompt", "cached"];
+      if (Object.keys(input.observation).some(key => !legacy.includes(key))) throw new Error("Unrecognized key");
       return { recorded: true };
     },
   } as any);
@@ -251,10 +303,14 @@ test("a strict v0.9 host can still record the original observation after rejecti
   send("timeline", { ...call, status: "running" });
   t.mock.timers.tick(200);
   send("timeline", { ...call, status: "completed" });
+  send("timeline", { ...call, callId: "other", status: "completed" });
   send("turn_completed");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(attempts.length, 2);
   assert.equal(attempts[0].observation.toolMs, 200);
+  assert.equal(attempts[0].observation.toolApproximate, true);
   assert.ok(!("toolMs" in attempts[1].observation));
+  assert.ok(!("toolApproximate" in attempts[1].observation));
+  assert.deepEqual(attempts[1].samples, attempts[0].samples);
   assert.equal(attempts[1].observation.firstMs, 100);
 });
