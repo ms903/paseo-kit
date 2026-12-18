@@ -228,7 +228,7 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
     retryAt = 0;
     await (await closing)?.close().catch(() => {});
   }
-  async function read(paseo: Paseo, id: string, scope: "session" | "active") {
+  async function read(paseo: Paseo, id: string, scope: "session" | "active" = "session") {
     if (disposed) return { members: [], partial: true };
     if (paused) return { members: [], partial: false };
     const epoch = generation;
@@ -313,14 +313,16 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
         if (!cached || Date.now() - cached.at >= (a.status === "running" || cached.children.some(c => c.status === "running") || scope === "session" ? 5000 : 120_000)) {
           const listed = await wire.listProviderSubagents(a.id, { timeout: 2200 }).catch(() => null);
           if (disposed || paused || epoch !== generation) return;
-          if (!listed) partial = true;
-          else if (snapshots.get(a.id) === cached) {
+          if (!listed) {
+            cached = snapshots.get(a.id);
+            if (!cached || scope === "active") partial = true;
+          } else if (snapshots.get(a.id) === cached) {
             cached = { at: Date.now(), children: listed.subagents };
             snapshots.set(a.id, cached);
             pruneTimelinesForOwner(a.id, new Set(listed.subagents.filter(c => c.status === "running").map(c => c.id)));
           } else cached = snapshots.get(a.id);
         }
-      } else if (a.provider && /^(antigravity|codex|claude|opencode)(\/|$)/.test(a.provider)) {
+      } else if (scope === "active" && a.provider && /^(antigravity|codex|claude|opencode)(\/|$)/.test(a.provider)) {
         partial = true;
       }
       for (const child of cached?.children ?? []) {
@@ -341,8 +343,9 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
         ? await wire.fetchProviderSubagentTimeline(owner, child.id, { limit: 32, timeout: 2200 }).catch(() => undefined)
         : undefined;
       if (disposed || paused || epoch !== generation) return;
-      if (!result) partial = true;
-      const rows = result?.rows ?? eventTimelines.get(timelineKey(owner, child.id)) ?? [];
+      const events = eventTimelines.get(timelineKey(owner, child.id));
+      if (!result && (scope === "active" || wire && !events?.length)) partial = true;
+      const rows = result?.rows ?? events ?? [];
       members.push({ id: childId, parent: child.parentSubagentId ? nativeId(owner, child, child.parentSubagentId) : owner,
         title: child.title || child.id, phase: activityPhase(child.status, false, rows), provider: child.provider,
         model: null, mode: null, effort: null, thinking: thinkingSpeed(rows), request: request(child.provider, key(child.provider, child.id).slice("antigravity/".length)) });

@@ -1,5 +1,6 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { recordSessionSpeedRpc } from "../../shared/speed";
+import { REASONING_CHARS_PER_TOKEN } from "../../shared/token-estimates";
 import { createCalibration } from "./calibration";
 import { parentAgentIdOf } from "./links";
 import { DEFAULT_MAX_TOK_PER_SEC, type MeterState, type TurnSummary } from "./meter";
@@ -142,7 +143,7 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
     }
     return changed;
   }
-  function record(agentId: string, store: AgentSpeedStore) {
+  function record(agentId: string, store: AgentSpeedStore, thinkingChars: number, thinkingMs: number) {
     const { turnId, endedAt, phase, provisional } = store.state;
     if (!turnId || endedAt === null || phase !== "completed" || provisional) return;
     if (!stillVisible(agentId)) return;
@@ -160,15 +161,26 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
       });
     }
     const cacheReported = store.state.usageCached !== null && summary.promptTokens > 0;
-    if (!samples.length && summary.prefillMs === null && !cacheReported) return;
-    const payload = { agentId, samples, observation: { turnId, firstMs: summary.prefillMs ?? undefined,
-      prompt: cacheReported ? summary.promptTokens : undefined, cached: cacheReported ? summary.cachedTokens : undefined } };
+    const toolMs = store.state.toolWaits.length && summary.toolMs >= 0 ? summary.toolMs : undefined;
+    const rate = thinkingMs >= 100 ? thinkingChars * 1000 / (REASONING_CHARS_PER_TOKEN * thinkingMs) : 0;
+    const thinking = rate > 0 && rate <= 5000 ? { thinkingRate: rate, thinkingMs } : undefined;
+    const legacy = samples.length > 0 || summary.prefillMs !== null || cacheReported;
+    if (!legacy && toolMs === undefined && !thinking) return;
+    const observation = { turnId, firstMs: summary.prefillMs ?? undefined,
+      prompt: cacheReported ? summary.promptTokens : undefined, cached: cacheReported ? summary.cachedTokens : undefined };
+    const original = { agentId, samples, observation };
+    const payload = { ...original, observation: { ...observation, ...(toolMs !== undefined ? { toolMs } : {}), ...thinking } };
+    // v0.9 hosts validate observations strictly. Preserve their original measurements on rejection.
+    const send = () => client.rpc(recordSessionSpeedRpc, payload).catch(error => {
+      if (disposed || !legacy || toolMs === undefined && !thinking) throw error;
+      return client.rpc(recordSessionSpeedRpc, original);
+    });
     // The daemon's completed-turn hook can run just after the client receives its terminal event.
-    void client.rpc(recordSessionSpeedRpc, payload).then(result => {
+    void send().then(result => {
       if (result.recorded || disposed) return;
       const timer = setTimeout(() => {
         retryTimers.delete(timer);
-        if (!disposed) void client.rpc(recordSessionSpeedRpc, payload).catch(() => {});
+        if (!disposed) void send().catch(() => {});
       }, 350);
       retryTimers.add(timer);
     }).catch(() => {});
@@ -180,7 +192,25 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
     });
     const entry: Attachment = { store, unsubscribe: () => {} };
     attachments.set(id, entry);
+    // The meter has already normalized snapshots and deltas. Time only adjacent reasoning growth.
+    let previous = store.state, lastThinking: number | null = null, thinkingChars = 0, thinkingMs = 0;
     entry.unsubscribe = store.subscribe(() => {
+      const state = store.state;
+      if (state.turnId !== previous.turnId || state.startedAt !== previous.startedAt || state.phase === "idle") {
+        lastThinking = null;
+        thinkingChars = thinkingMs = 0;
+      } else if (state.toolAt !== null || state.delegatedAt !== null || state.pausedAt !== null || state.steps !== previous.steps) {
+        lastThinking = null;
+      } else if (state.totalChars > previous.totalChars && state.lastTextAt !== null) {
+        const growth = state.totalReasoningChars - previous.totalReasoningChars;
+        const elapsed = lastThinking === null ? 0 : state.lastTextAt - lastThinking;
+        if (growth > 0 && elapsed > 0 && elapsed <= 15_000) {
+          thinkingChars += growth;
+          thinkingMs += elapsed;
+        }
+        lastThinking = growth > 0 ? state.lastTextAt : null;
+      }
+      previous = state;
       const parent = parents.get(id);
       if (parent) {
         attachments.get(parent)?.stream?.syncWaits();
@@ -210,7 +240,7 @@ export function createTurnSpeedRuntime(client: PluginClientContext) {
           sync();
         },
         completed() {
-          record(id, store);
+          record(id, store, thinkingChars, thinkingMs);
           clearTimeout(entry.settleTimer);
           entry.settleTimer = undefined;
           if (parents.has(id)) sync();

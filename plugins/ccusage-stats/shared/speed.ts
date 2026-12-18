@@ -22,10 +22,13 @@ export const recordSessionSpeedRpc = defineRpc({
     agentId: z.string().min(1).max(200),
     observation: z.object({
       turnId: z.string().min(1).max(300), firstMs: z.number().nonnegative().max(7 * 86400000).optional(),
+      toolMs: z.number().nonnegative().optional(),
+      thinkingRate: z.number().positive().max(5000).optional(), thinkingMs: z.number().positive().optional(),
       prompt: z.number().int().nonnegative().max(1e12).optional(), cached: z.number().int().nonnegative().max(1e12).optional(),
     }).strict().optional(),
     samples: z.array(speedSample.extend({ basis: z.enum(["decode", "whole-turn"]) }).strict()).max(2),
   }).strict().refine(input => input.samples.length > 0 || input.observation?.firstMs !== undefined ||
+    input.observation?.toolMs !== undefined || input.observation?.thinkingRate !== undefined ||
     (input.observation?.prompt !== undefined && input.observation.prompt > 0 && input.observation.cached !== undefined)),
   output: z.object({ recorded: z.boolean() }),
 });

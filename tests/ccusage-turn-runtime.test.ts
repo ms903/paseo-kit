@@ -42,6 +42,9 @@ test("only the watched team opens live streams, shares overlapping views and rec
     event("parent",{type:"turn_started",turnId:"turn"});
     put("parent",{status:"running",activeTurn:{turnId:"turn",startedAt:new Date().toISOString()}});
     t.mock.timers.tick(150);
+    event("parent",{type:"timeline",turnId:"turn",item:{type:"reasoning",text:"a"}});
+    t.mock.timers.tick(3000);
+    event("parent",{type:"timeline",turnId:"turn",item:{type:"reasoning",text:"a"+"x".repeat(111)}});
     for (let n=1; n<=12; n++) {
       event("parent",{type:"timeline",turnId:"turn",item:{type:"assistant_message",messageId:"m",text:"x".repeat(n*6)}});
       t.mock.timers.tick(50);
@@ -78,6 +81,9 @@ test("only the watched team opens live streams, shares overlapping views and rec
     assert.equal(runtime.read("parent",3)!.phase,"completed");
     assert.equal(recorded.length,1);
     assert.equal(recorded[0].agentId,"parent");
+    assert.equal(recorded[0].observation.toolMs,600);
+    assert.equal(recorded[0].observation.thinkingMs,3000);
+    assert.equal(recorded[0].observation.thinkingRate,10);
     assert.ok(recorded[0].samples.every((s:any) => s.turnId === "turn" && s.tokensPerSecond > 0));
     cleanParent();
     const keepWorker = runtime.watch("worker", () => {});
@@ -212,4 +218,43 @@ test("two retained idle tabs stop polling after a streamed turn and keep its fin
     assert.equal(polls, drained);
     assert.deepEqual(runtime.read("first", 5)!.trend, trend);
   }
+});
+
+test("a strict v0.9 host can still record the original observation after rejecting tool timings", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1000 });
+  const attempts: any[] = [];
+  let receive!: (message: object) => void;
+  const runtime = createTurnSpeedRuntime({
+    paseo: { agents: { ref: () => ({
+      refresh: async () => ({}),
+      timeline: { subscribe(listener: typeof receive) {
+        receive = listener;
+        return { ready: Promise.resolve(), release: async () => {} };
+      } },
+    }) } },
+    rpc: async (method: {name: string}, input: any) => {
+      if (!method.name.endsWith(".record")) return { status: "ready", values: { calibration: {} } };
+      attempts.push(input);
+      if ("toolMs" in input.observation) throw new Error("Unrecognized key");
+      return { recorded: true };
+    },
+  } as any);
+  t.after(() => runtime.dispose());
+  runtime.upsert({ id: "agent", status: "idle" });
+  runtime.watch("agent", () => {});
+  await new Promise(resolve => setImmediate(resolve));
+  const send = (type: string, item?: object) => receive({ event: { type, turnId: "t", item }, timestamp: new Date().toISOString() });
+  send("turn_started");
+  t.mock.timers.tick(100);
+  send("timeline", { type: "assistant_message", messageId: "m", text: "hello" });
+  const call = { type: "tool_call", detail: { type: "unknown" }, name: "shell", callId: "id" };
+  send("timeline", { ...call, status: "running" });
+  t.mock.timers.tick(200);
+  send("timeline", { ...call, status: "completed" });
+  send("turn_completed");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0].observation.toolMs, 200);
+  assert.ok(!("toolMs" in attempts[1].observation));
+  assert.equal(attempts[1].observation.firstMs, 100);
 });

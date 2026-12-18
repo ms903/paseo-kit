@@ -1,3 +1,5 @@
+import type { ReportCache } from "./report";
+import { createGrokReader } from "./grok-speed";
 import { readCodexRolloutSpeed } from "./codex-speed";
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
@@ -18,6 +20,53 @@ type Paseo = PluginHandlerContext["paseo"];
 type Handle = ReturnType<Paseo["agents"]["ref"]>;
 type DbRow = { turn: string; at: number; model: string | null; metrics: string };
 const empty = () => ({ turn: null, baseline: {} as Measures });
+type Agy = Awaited<ReturnType<ReportCache["agyPerformance"]>>;
+type AgySample = Pick<NonNullable<Agy>, "at" | "model" | "values">;
+type Missing = NonNullable<TurnPerformance["missing"]>;
+const rank: Record<Point["basis"], number> = {
+  provider: 6, response: 6, "model-time": 6, "whole-turn": 5, decode: 5, requests: 5, countedCache: 5,
+  reportedCache: 4, clientStream: 4, observed: 3, clientEstimate: 2, estimated: 1,
+};
+
+function mergeValues(turn: TurnPerformance, incoming: Measures) {
+  for (const id of metricIds) {
+    const next = incoming[id], prev = turn.values[id];
+    if (next && (!prev || rank[next.basis] > rank[prev.basis] ||
+        next.basis === prev.basis && prev.approximate && !next.approximate)) turn.values[id] = next;
+    if (turn.values[id] && turn.missing) delete turn.missing[id];
+  }
+  if (turn.missing && (turn.values.toolTime || turn.values.success)) {
+    if (turn.missing.success === "no-tools") delete turn.missing.success;
+    if (turn.missing.toolTime === "no-tools") delete turn.missing.toolTime;
+  }
+}
+
+// Keep the v1 database and its existing metric keys. Metadata never participates in aggregation.
+function unpack(metrics: string) {
+  const { _missing: missing, _agy: archive, ...values } = JSON.parse(metrics) as Measures & {
+    _missing?: Missing; _agy?: AgySample;
+  };
+  return { values, missing, archive };
+}
+
+function preferBaseline(current: Point | undefined, prev: Point | undefined, next: Point) {
+  if (!prev) return true;
+  if (current?.basis === prev.basis) return false;
+  if (current?.basis === next.basis) return true;
+  return rank[next.basis] > rank[prev.basis] || rank[next.basis] === rank[prev.basis] && next.samples > prev.samples;
+}
+
+// Request buckets have no Paseo turn ID. Only associate nearby observations on the same model.
+const agyWindow = 600_000;
+function matchesAgy(turn: TurnPerformance, native: AgySample) {
+  return (!turn.model || turn.model === native.model) && Math.abs(turn.at - native.at) <= agyWindow;
+}
+function enrichAgy(turn: TurnPerformance, native: AgySample) {
+  if (!matchesAgy(turn, native)) return;
+  turn.model ??= native.model;
+  mergeValues(turn, native.values);
+}
+
 export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusage-stats"), now = Date.now) {
   let opened: Promise<DatabaseSync> | undefined;
   let lastPruned = -1, closed = false;
@@ -35,9 +84,10 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
     }).catch(error => { opened = undefined; throw error; });
     return opened;
   }
-  async function save(target: SpeedSession, sample: TurnPerformance) {
+  async function save(target: SpeedSession, sample: TurnPerformance, archive?: AgySample) {
     const day = utcDay(now());
-    if (sample.at < day - 45 * dayMs || sample.at > now() + 60_000 || !Object.keys(sample.values).length) return;
+    if (sample.at < day - 45 * dayMs || sample.at > now() + 60_000 ||
+        !archive && !Object.keys(sample.values).length && !Object.keys(sample.missing ?? {}).length) return;
     const db = await open();
     if (lastPruned !== day) {
       db.prepare("DELETE FROM turns WHERE at < ?").run(day - 45 * dayMs);
@@ -49,42 +99,60 @@ export function createPerformanceHistory(dir = join(paseoHome(), "cache", "ccusa
     try {
       const old = db.prepare("SELECT metrics FROM turns WHERE provider=? AND session=? AND turn=?")
         .get(target.provider,target.sessionId,sample.id);
-      const values: Measures = old ? JSON.parse(String(old.metrics)) : {};
-      const rank = (p: Point) => ({ provider: 6, response: 6, "model-time": 6, "whole-turn": 5, decode: 5, requests: 5,
-        countedCache: 5, reportedCache: 4, clientStream: 4, observed: 3, clientEstimate: 2, estimated: 1 })[p.basis];
-      for (const id of metricIds) {
-        const next = sample.values[id], previous = values[id];
-        if (next && (!previous || rank(next) > rank(previous))) values[id] = next;
-      }
+      const prior = old ? unpack(String(old.metrics)) : undefined;
+      const turn = { ...sample, values: prior?.values ?? {}, missing: { ...prior?.missing, ...sample.missing } };
+      mergeValues(turn, sample.values);
+      // Several turns may share one AGY hour. Keep its fallback snapshot out of per-turn averages.
+      const metrics = JSON.stringify({ ...turn.values, _missing: Object.keys(turn.missing).length ? turn.missing : undefined,
+        _agy: archive ?? prior?.archive });
       db.prepare(`INSERT INTO turns VALUES(?,?,?,?,?,?) ON CONFLICT(provider,session,turn)
         DO UPDATE SET model=coalesce(excluded.model,turns.model),metrics=excluded.metrics`)
-        .run(target.provider, target.sessionId, sample.id, Math.trunc(sample.at), sample.model, JSON.stringify(values));
+        .run(target.provider, target.sessionId, sample.id, Math.trunc(sample.at), sample.model, metrics);
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;
     }
   }
-  async function read(target: SpeedSession) {
+  async function read(target: SpeedSession, native?: Agy) {
     const db = await open();
     const row = db.prepare("SELECT turn,at,model,metrics FROM turns WHERE provider=? AND session=? ORDER BY at DESC LIMIT 1")
       .get(target.provider, target.sessionId) as DbRow | undefined;
-    if (!row) return empty();
-    const turn: TurnPerformance = { id: row.turn, at: row.at, model: row.model, values: JSON.parse(row.metrics) };
+    let turn: TurnPerformance;
+    if (row && (!native || native.at <= row.at + agyWindow)) {
+      const { values, missing, archive } = unpack(row.metrics);
+      turn = { id: row.turn, at: row.at, model: row.model, values, missing };
+      if (native) enrichAgy(turn, native);
+      if (archive) enrichAgy(turn, archive);
+    } else if (native) {
+      turn = { id: "agy:" + native.at, at: native.at, model: native.model, values: { ...native.values } };
+    } else return empty();
     const baseline: Measures = {};
-    if (row.model) {
+    if (turn.model) {
       const end = utcDay(now());
       const rows = db.prepare(`SELECT j.key AS metric, json_extract(j.value,'$.basis') AS basis,
         1.0 * SUM(json_extract(j.value,'$.value') * json_extract(j.value,'$.weight')) / SUM(json_extract(j.value,'$.weight')) AS value,
         MAX(json_extract(j.value,'$.approximate')) AS approximate, SUM(json_extract(j.value,'$.weight')) AS weight, SUM(json_extract(j.value,'$.samples')) AS samples
         FROM turns, json_each(turns.metrics) j WHERE provider=? AND model=? AND at>=? AND at<?
-          AND NOT (session=? AND turn=?) GROUP BY j.key,basis`).all(target.provider, row.model, end - 14 * dayMs, end, target.sessionId, row.turn);
+          AND j.key NOT IN ('_missing','_agy') AND NOT (session=? AND turn=?) GROUP BY j.key,basis`)
+        .all(target.provider, turn.model, end - 14 * dayMs, end, target.sessionId, turn.id);
       for (const r of rows) {
         const id = r.metric as MetricId;
-        if (metricIds.includes(id) && turn.values[id]?.basis === r.basis) baseline[id] = {
+        if (!metricIds.includes(id)) continue;
+        const candidate = {
           value: Number(r.value), weight: Number(r.weight), samples: Number(r.samples), basis: r.basis as Point["basis"], ...(r.approximate ? { approximate: true } : {}),
         };
+        if (preferBaseline(turn.values[id], baseline[id], candidate)) baseline[id] = candidate;
       }
+      if (native?.model === turn.model) for (const id of metricIds) {
+        const candidate = native.baseline[id];
+        if (candidate && candidate.basis !== baseline[id]?.basis && preferBaseline(turn.values[id], baseline[id], candidate))
+          baseline[id] = candidate;
+      }
+    }
+    // v1 rows and sources without event detail cannot establish why a metric is absent.
+    for (const id of metricIds) {
+      if (id !== "stepFirst" && !turn.values[id]) (turn.missing ??= {})[id] ??= "unreported";
     }
     return { turn, baseline };
   }
@@ -117,7 +185,9 @@ export async function performanceTarget(paseo: Paseo, input: PerformanceTarget) 
   return indexedSession(input.provider, input.sessionId);
 }
 
-export function createSessionDiagnostics(history = createPerformanceHistory()) {
+export function createSessionDiagnostics(history = createPerformanceHistory(), agyPerformance?: ReportCache["agyPerformance"]) {
+  const agy = (target: SpeedSession) => target.provider === "antigravity"
+    ? agyPerformance?.(target.sessionId).catch(() => null) : undefined;
   const starts = new Map<string, TurnObservation>();
   const jobs = new Set<Promise<void>>();
   let epoch = 0;
@@ -140,8 +210,15 @@ export function createSessionDiagnostics(history = createPerformanceHistory()) {
         expected && (target.provider !== expected.provider || target.sessionId !== expected.sessionId)) return;
     const rows = canonical.rows;
     const footer = tail.entries.find(r => r.turnId === id && r.turnMetrics?.length);
+    const native = await agy(target);
+    const archive = native && (!observation || native.at >= observation.start)
+      ? { at: native.at, model: native.model, values: native.values } : undefined;
     const at = Date.parse(rows.at(-1)?.timestamp ?? footer?.timestamp ?? "");
-    if (!Number.isFinite(at)) return;
+    if (!Number.isFinite(at)) {
+      if (archive && live && generation === epoch && archive.at >= (observation?.start ?? Date.now() - agyWindow))
+        await history.save(target, { id, at: archive.at, model: archive.model, values: {} }, archive);
+      return;
+    }
     const prompt = rows.find(row => row.item.type === "user_message");
     const promptAt = prompt && Date.parse(prompt.timestamp);
     const turn = diagnoseTurn(rows, footer, { id, at, start: observation?.start ?? promptAt, complete: canonical.complete,
@@ -150,17 +227,35 @@ export function createSessionDiagnostics(history = createPerformanceHistory()) {
       const streamed = observation.measures(rows, canonical.complete);
       for (const key of metricIds) {
         const v = streamed[key], prev = turn.values[key];
-        if (v && (!prev || prev.basis === "observed" || prev.basis === "estimated")) turn.values[key] = v;
+        if (v && (!prev || prev.basis === "observed" && (!v.approximate || prev.approximate) || prev.basis === "estimated")) {
+          turn.values[key] = v;
+          if (turn.missing) delete turn.missing[key];
+        }
       }
     }
-    if (generation === epoch) await history.save(target, turn);
+    const nearby = archive && matchesAgy(turn, archive) ? archive : undefined;
+    if (nearby) turn.model ??= nearby.model;
+    if (generation === epoch) await history.save(target, turn, nearby);
+    if (nearby) enrichAgy(turn, nearby);
     return turn;
   }
+  let grok = createGrokReader();
+  let imported = new WeakSet<Awaited<ReturnType<typeof readCodexRolloutSpeed>>>();
   async function rollout(target: SpeedSession, createdAt?: string) {
-    if (target.provider !== "codex") return;
     const generation = epoch;
-    const native = await readCodexRolloutSpeed(target.sessionId, createdAt);
-    for (const turn of native.performances) if (generation === epoch) await history.save(target, turn);
+    if (target.provider === "grok") {
+      await grok(target.sessionId, async turn => {
+        if (generation === epoch) await history.save(target, turn);
+      }).catch(() => {});
+    } else if (target.provider === "codex") {
+      const native = await readCodexRolloutSpeed(target.sessionId, createdAt).catch(() => null);
+      if (!native || imported.has(native)) return;
+      for (const turn of native.performances) {
+        if (generation !== epoch) return;
+        await history.save(target, turn);
+      }
+      imported.add(native);
+    }
   }
   function end(paseo: Paseo, agentId: string, id: string | null) {
     const start = starts.get(agentId);
@@ -224,7 +319,8 @@ export function createSessionDiagnostics(history = createPerformanceHistory()) {
     return true;
   }
   async function read(paseo: Paseo, input: PerformanceTarget, scan = false) {
-    const target = await performanceTarget(paseo, input);
+    const snapshot = "agentId" in input ? (await paseo.agents.ref(input.agentId).refresh())?.agent : undefined;
+    const target = "agentId" in input ? speedSession(snapshot) : indexedSession(input.provider, input.sessionId);
     let liveFirst: { id: string; ms: number } | undefined;
     if ("agentId" in input) {
       const probe = starts.get(input.agentId);
@@ -238,12 +334,8 @@ export function createSessionDiagnostics(history = createPerformanceHistory()) {
       }
     }
     if (!target) return { ...empty(), liveFirst };
-    let saved = await history.read(target);
-    if (target.provider === "codex" && (!saved.turn?.values.output || !saved.turn?.values.first)) {
-      const snapshot = "agentId" in input ? (await paseo.agents.ref(input.agentId).refresh())?.agent : undefined;
-      await rollout(target, snapshot?.createdAt);
-      saved = await history.read(target);
-    }
+    await rollout(target, snapshot?.createdAt);
+    let saved = await history.read(target, await agy(target));
     if (!saved.turn) {
       const id = "agentId" in input ? input.agentId : (await findAgent(paseo, target))?.id;
       if (!id) return { ...saved, liveFirst };
@@ -262,13 +354,22 @@ export function createSessionDiagnostics(history = createPerformanceHistory()) {
     const o = input.observation;
     if (!o) return;
     const values: Measures = {};
+    if (o.toolMs !== undefined) values.toolTime = point(o.toolMs, "clientStream");
+    if (o.thinkingRate !== undefined) values.thinking = { ...point(o.thinkingRate, "clientStream", o.thinkingMs ?? 1), approximate: true };
     if (o.firstMs !== undefined) values.first = point(o.firstMs, "clientStream");
     if (o.prompt && o.cached !== undefined && o.cached <= o.prompt) values.cache = point(o.cached / o.prompt, "countedCache", o.prompt);
     const decode = input.samples.find(s => s.basis === "decode");
     if (decode) values.output = point(decode.tokensPerSecond, decode.approximate ? "clientEstimate" : "decode", decode.durationMs ?? 1);
     await history.save(target, { id: o.turnId, ...info, values });
   }
-  function clear() { epoch++; scans.clear(); for (const obs of starts.values()) obs.stop(); starts.clear(); }
+  function clear() {
+    epoch++;
+    grok = createGrokReader();
+    imported = new WeakSet();
+    scans.clear();
+    for (const obs of starts.values()) obs.stop();
+    starts.clear();
+  }
   return { begin, end, read, observed, live(agentId: string, turnId?: string) {
     const live = starts.get(agentId); return live?.id === turnId ? live : undefined;
   }, clear, async stop() {

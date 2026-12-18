@@ -41,7 +41,7 @@ export default function contribute(server: PluginServerContext) {
     void readyRates.then(() => cache.invalidatePrices());
   });
   const matcher = createSessionMatcher(cache, agentTree);
-  const diagnostics = createSessionDiagnostics();
+  const diagnostics = createSessionDiagnostics(undefined, cache.agyPerformance);
   const speed = createSessionSpeed({ onObservation: diagnostics.observed });
   const roster = createAgentRoster(undefined, diagnostics.live, cache.agyRoster, agentTree);
   const settings = server.registerSettings(CCUSAGE_SETTINGS);

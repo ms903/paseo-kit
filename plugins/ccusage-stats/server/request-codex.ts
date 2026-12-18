@@ -3,9 +3,11 @@ import type { NativeRequest } from "../shared/requests";
 import { readRequestLines } from "./request-jsonl";
 import { count, milliseconds, object, record, safeError, splitUsage, stamp, text } from "./request-record";
 
+export type CodexThinking = { tokens: number | null; ms: number; streamingMs: number | null };
+
 export async function readCodexRequests(file: string, since: number, signal: AbortSignal,
   visit?: (entry: Record<string, unknown>, line: number) => void,
-  onRow?: (row: NativeRequest, line: number) => void) {
+  onRow?: (row: NativeRequest, line: number, thinking: CodexThinking) => void) {
   let session = /([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\.jsonl(?:\.zst)?$/i.exec(file)?.[1] ?? basename(file);
   let model: string | null = null, effort: string | null = null, tier: string | null = null;
   let sessionEstablished = session !== basename(file), isFork = false, isSubagent = false;
@@ -17,13 +19,14 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
   const rows = new Map<string, NativeRequest>(), compactions = new Set<string>();
   const knownResponses = new Map<string, { row: NativeRequest; turnId: string | null; residual: boolean }>();
   let stepStartMs: number | null = null, firstModelStartMs: number | null = null, lastModelEventMs: number | null = null;
+  let reasoningMs = 0, reasoningEnd = 0;
   let hasStreamedReasoning = false, sawToolOutput = false;
   let turnRows: NativeRequest[] = [];
   let turnAborted = false, turnHadTool = false, turnOpen = false;
   let activeTurnId: string | null = null;
   const abortedTurns = new Set<string>();
   const details = new Map<NativeRequest, { explicit: boolean; silent: boolean }>();
-  const resetStep = () => { stepStartMs = firstModelStartMs = lastModelEventMs = null; hasStreamedReasoning = sawToolOutput = false; };
+  const resetStep = () => { reasoningMs = reasoningEnd = 0; stepStartMs = firstModelStartMs = lastModelEventMs = null; hasStreamedReasoning = sawToolOutput = false; };
   const start = (at: number | null) => { if (at !== null && firstModelStartMs === null && lastModelEventMs === null) stepStartMs = Math.max(stepStartMs ?? 0, at); };
   const beginTurn = (at: number | null, id: string | null = null) => {
     lastResponse = null; lastCountScope = null;
@@ -96,7 +99,13 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
           stepStartMs !== null && began >= stepStartMs - 50 && began <= at + 5000) {
         const s = Math.max(stepStartMs, began);
         firstModelStartMs = firstModelStartMs === null ? s : Math.min(firstModelStartMs, s);
-        if (item.type === "Reasoning" && (typeof ended === "number" ? ended : s) - s >= 250) hasStreamedReasoning = true;
+        if (item.type === "Reasoning" && typeof ended === "number") {
+          if (ended - s >= 250) hasStreamedReasoning = true;
+          if (ended <= at + 5000 && ended > s) {
+            reasoningMs += Math.max(0, ended - Math.max(s, reasoningEnd));
+            reasoningEnd = Math.max(reasoningEnd, ended);
+          }
+        }
         lastModelEventMs = Math.max(lastModelEventMs ?? 0, typeof ended === "number" ? ended : at);
         if (sawToolOutput) lastResponse = null;
         sawToolOutput = false;
@@ -160,8 +169,11 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
     const totalKey = cumulative ? JSON.stringify(cumulative) : "";
     const raw = object(direct ? payload.usage : info.last_token_usage);
     let usage = Object.keys(raw).length ? splitUsage(raw) : null;
-    const totalReasoning = count(total.reasoning_output_tokens ?? object(total.output_tokens_details).reasoning_tokens) ?? 0;
-    let reasoning = count(raw.reasoning_output_tokens ?? object(raw.output_tokens_details).reasoning_tokens) ?? 0;
+    const totalCount = count(total.reasoning_output_tokens ?? object(total.output_tokens_details).reasoning_tokens);
+    const rawCount = count(raw.reasoning_output_tokens ?? object(raw.output_tokens_details).reasoning_tokens);
+    const totalReasoning = totalCount ?? 0;
+    const reported = (usage ? rawCount : totalCount) !== null;
+    let reasoning = rawCount ?? 0;
     const repeatedTotal = !direct && Boolean(totalKey) && totalKey === lastTotal &&
       (!usage || Boolean(previous) || Boolean(lastCountScope && sameScope(lastCountScope)));
     if (repeatedTotal) { lastCountScope = { turnId: usageTurn, residual }; return; }
@@ -214,6 +226,8 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
     }
     // Apply the same physical bounds to provider metadata and inferred intervals.
     if (row.durationMs === null && row.ttftMs !== null && row.decodeMs !== null) row.durationMs = milliseconds(row.ttftMs + row.decodeMs);
+    // Preserve explicit streaming time for single-step thinking diagnostics only.
+    const thinking = { tokens: reported ? reasoning : null, ms: reasoningMs, streamingMs: explicit ? row.decodeMs : null };
     if (silent) row.decodeMs = null;
     guard(row);
     if (!residual) {
@@ -228,7 +242,7 @@ export async function readCodexRequests(file: string, since: number, signal: Abo
       // Token-usage metadata and token_count can mirror the same response.
       if (knownResponses.size > 512) knownResponses.delete(knownResponses.keys().next().value!);
     }
-    keep(row); onRow?.(row, line);
+    keep(row); onRow?.(row, line, thinking);
   });
   return { rows: [...rows.values()], skipped: skipped + Number(limited) };
 }

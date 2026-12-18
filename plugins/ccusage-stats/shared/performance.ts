@@ -15,7 +15,9 @@ const target = z.union([z.object({ agentId }).strict(), z.object({
   provider: z.string().min(1).max(120), sessionId: z.string().min(1).max(1024),
 }).strict()]);
 export type PerformanceTarget = z.infer<typeof target>;
-const turn = z.object({ id: z.string(), at: z.number(), model: z.string().nullable(), values: measures });
+const turn = z.object({ id: z.string(), at: z.number(), model: z.string().nullable(), values: measures,
+  missing: z.partialRecord(z.enum(metricIds), z.enum(["no-tools", "no-thinking", "unreported"])).optional(),
+});
 export type TurnPerformance = z.infer<typeof turn>;
 
 export const diagnosticsRpc = defineRpc({
@@ -37,6 +39,6 @@ const member = z.object({
 });
 export type Member = z.infer<typeof member>;
 export const rosterRpc = defineRpc({
-  name: "usage.session.agents", input: z.object({ agentId, scope: z.enum(["session", "active"]) }),
+  name: "usage.session.agents", input: z.object({ agentId, scope: z.enum(["session", "active"]).default("session") }),
   output: z.object({ members: z.array(member), partial: z.boolean() }),
 });

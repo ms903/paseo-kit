@@ -1,7 +1,7 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { AgentPhase, Measures } from "../shared/performance";
 import { DEFAULT_CHARS_PER_TOKEN, REASONING_CHARS_PER_TOKEN } from "../shared/token-estimates";
-import { measuredTool, point, type Row } from "./performance";
+import { measuredTool, point, toolDuration, type Row } from "./performance";
 
 type Handle = ReturnType<PluginHandlerContext["paseo"]["agents"]["ref"]>;
 type Event = Parameters<Parameters<Handle["timeline"]["subscribe"]>[0]>[0];
@@ -35,14 +35,16 @@ export function observeTurn(handle: Handle, id: string, arrival: number) {
         const growth = snapshot ? item.text.length - lastSize : item.text.length;
         if (growth === 0) return;
         const elapsed = at - lastAt;
-        if (elapsed > 0 && elapsed <= 2000) {
-          chars += growth; ms += elapsed;
+        if (elapsed > 0 && elapsed <= 15_000) {
+          if (elapsed <= 2000) { chars += growth; ms += elapsed; }
           if (key === "reasoning") { thinkingChars += growth; thinkingMs += elapsed; }
         }
       }
       lastKey = key; lastAt = at; lastSize = item.text.length; lastTail = item.text.slice(-48);
-    } else if (item.type === "tool_call" && item.callId && measuredTool(item)) {
-      lastKey = ""; phase = "working";
+    } else if (item.type === "tool_call") {
+      lastKey = "";
+      if (!item.callId || !measuredTool(item)) return;
+      phase = "working";
       if (!calls.has(item.callId) && calls.size >= 4096) { toolOverflow = true; return; }
       const call = calls.get(item.callId) ?? {};
       if (item.status === "running" && call.start === undefined && call.end === undefined) { call.start = at; opened++; }
@@ -81,16 +83,8 @@ export function observeTurn(handle: Handle, id: string, arrival: number) {
       const rate = thinking();
       if (rate) result.thinking = rate;
       const expected = new Set(rows.flatMap(({ item }) => item.type === "tool_call" && measuredTool(item) ? [item.callId] : []));
-      if (complete && !toolOverflow && calls.size && [...expected].every(key => calls.has(key))) {
-        const windows = [...calls.values()];
-        if (windows.every(c => c.start !== undefined && c.end !== undefined && c.end >= c.start)) {
-          let union = 0, end = 0;
-          for (const c of windows.sort((a, b) => a.start! - b.start!)) {
-            union += Math.max(0, c.end! - Math.max(end, c.start!)); end = Math.max(end, c.end!);
-          }
-          result.toolTime = point(union, "observed");
-        }
-      }
+      const duration = toolDuration([...calls.values()], !complete || toolOverflow || [...expected].some(key => !calls.has(key)));
+      if (duration) result.toolTime = duration;
       return result;
     },
     stop() { void sub.release().catch(() => {}); },

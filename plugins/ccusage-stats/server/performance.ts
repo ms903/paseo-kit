@@ -22,9 +22,24 @@ function merge(values: Measures, id: MetricId, next: Point) {
 export function measuredTool(item: Pick<Row, "item">["item"]) {
   return item.type === "tool_call" && !/^(ask_question|AskUserQuestion|request_user_input)$/i.test(item.name);
 }
+type ToolWindow = { start?: number; end?: number; inferred?: boolean };
+export function toolDuration(calls: ToolWindow[], partial = false) {
+  const windows = calls.filter((c): c is ToolWindow & { start: number; end: number } =>
+    c.start !== undefined && c.end !== undefined && c.end >= c.start);
+  if (!windows.length) return;
+  let union = 0, end = -Infinity;
+  for (const c of windows.sort((a, b) => a.start - b.start)) {
+    union += Math.max(0, c.end - Math.max(c.start, end));
+    end = Math.max(end, c.end);
+  }
+  const result = point(union, "observed");
+  if (partial || windows.length !== calls.length || windows.some(c => c.inferred)) result.approximate = true;
+  return result;
+}
+
 function toolCalls(rows: readonly Pick<Row, "timestamp" | "item">[]) {
-  const calls = new Map<string, { start?: number; end?: number; status: string }>();
-  for (const { item, timestamp } of rows) {
+  const calls = new Map<string, ToolWindow & { status: string }>();
+  for (const [index, { item, timestamp }] of rows.entries()) {
     if (item.type !== "tool_call" || !item.callId || !measuredTool(item)) continue;
     const time = Date.parse(timestamp);
     const call = calls.get(item.callId) ?? { status: "running" };
@@ -32,7 +47,14 @@ function toolCalls(rows: readonly Pick<Row, "timestamp" | "item">[]) {
     call.status = item.status;
     if (Number.isFinite(time)) {
       if (item.status === "running") call.start ??= time;
-      else call.end = time;
+      else {
+        call.end = time;
+        const prev = rows[index - 1];
+        if (call.start === undefined && prev && prev.item.type !== "tool_call" && (item.status === "completed" || item.status === "failed")) {
+          const start = Date.parse(prev.timestamp);
+          if (time > start && time - start <= 600_000) { call.start = start; call.inferred = true; }
+        }
+      }
     }
     calls.set(item.callId, call);
   }
@@ -63,8 +85,8 @@ function textTiming(rows: readonly Pick<Row, "timestamp" | "item">[]) {
       const delta = item.text.startsWith(previous) ? item.text.length - previous.length : item.text.length;
       if (delta === 0) continue;
       const elapsed = time - at;
-      if (elapsed > 0 && elapsed <= 2000) {
-        streamChars += delta; streamMs += elapsed;
+      if (elapsed > 0 && elapsed <= 15_000) {
+        if (elapsed <= 2000) { streamChars += delta; streamMs += elapsed; }
         if (id === "reasoning") { reasonChars += delta; reasonMs += elapsed; }
       }
     }
@@ -100,23 +122,25 @@ export function diagnoseTurn(rows: readonly Pick<Row, "timestamp" | "item">[], f
   if (time.thinking) values.thinking = time.thinking;
   const thinking = /^(\d+(?:\.\d+)?) tok\/s$/.exec(metrics.get("Thinking speed") ?? "");
   if (thinking) values.thinking = point(Number(thinking[1]), "provider");
+  const missing: NonNullable<TurnPerformance["missing"]> = {};
   const toolTime = durationMs(metrics.get("Tool time"));
   if (toolTime !== undefined) values.toolTime = point(toolTime, "provider");
+  const calls = toolCalls(rows);
+  const duration = toolDuration(calls, !info.complete);
+  if (duration && !values.toolTime) values.toolTime = duration;
   if (info.complete) {
-    const calls = toolCalls(rows);
     const decided = calls.filter(c => c.status === "completed" || c.status === "failed");
     if (decided.length) values.success = point(decided.filter(c => c.status === "completed").length / decided.length, "observed", decided.length, decided.length);
-    if (!values.toolTime && calls.length && calls.every(c => c.start !== undefined && c.end !== undefined && c.end >= c.start)) {
-      let union = 0, end = 0;
-      for (const c of calls.sort((a,b) => a.start! - b.start!)) {
-        union += Math.max(0, c.end! - Math.max(c.start!, end)); end = Math.max(end, c.end!);
-      }
-      values.toolTime = point(union, "observed");
+    if (!calls.length && !values.toolTime?.value) {
+      delete values.toolTime;
+      missing.toolTime = missing.success = "no-tools";
     }
+    if (!values.thinking && !rows.some(r => r.item.type === "reasoning")) missing.thinking = "no-thinking";
   }
   const pct = /^(\d+(?:\.\d+)?)%$/.exec(metrics.get("Cache") ?? "");
   if (pct && Number(pct[1]) <= 100) values.cache = point(Number(pct[1]) / 100, "reportedCache");
-  return { id: info.id, at: info.at, model: metrics.get("Model") || info.model || null, values };
+  return { id: info.id, at: info.at, model: metrics.get("Model") || info.model || null, values,
+    ...(Object.keys(missing).length ? { missing } : {}) };
 }
 
 // AGY stores request measurements in its local databases even when the client is closed.
