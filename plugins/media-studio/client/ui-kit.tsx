@@ -6,7 +6,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView as HostScrollView } from "@getpaseo/plugin/client/ui";
 import type { ReactNode } from "react";
 import {
-  ActivityIndicator, Platform, Pressable, ScrollView as NativeScrollView, Text, View,
+  ActivityIndicator, Dimensions, Platform, Pressable, ScrollView as NativeScrollView, Text, useWindowDimensions, View,
   type LayoutChangeEvent, type PressableStateCallbackType, type StyleProp, type TextStyle, type ViewStyle,
 } from "react-native";
 
@@ -115,7 +115,19 @@ export const tabular: TextStyle = { fontVariant: ["tabular-nums"] };
 export const FOOTER = { height: 30, padX: 8, padY: 4, radius: 8, icon: 14, iconSlot: 16, gap: 8, font: 12, meter: 4 } as const;
 
 /** Unified outer breathing geometry for Paseo 0.21+ raw bounded popovers and bottom sheets. */
-export const POPOVER = { pad: 16, compactPad: 16, width: 368, minWidth: 300, maxWidth: 408, gap: 12 } as const;
+export const POPOVER = {
+  pad: 16,
+  compactPad: 16,
+  width: 368,
+  minWidth: 300,
+  maxWidth: 408,
+  maxHeight: 440,
+  compactFallbackMaxHeight: 440,
+  minSheetMaxHeight: 180,
+  sheetRatio: 0.8,
+  sheetChromeReserve: 144,
+  gap: 12,
+} as const;
 
 export type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
 
@@ -240,26 +252,85 @@ export function Card({ theme, children, style, tone, variant = "raised", padding
   }, style]}>{children}</View>;
 }
 
+function readWindowDimensionsHeight(): number | null {
+  if (typeof Dimensions?.get !== "function") return null;
+  try {
+    const height = Dimensions.get("window")?.height;
+    return typeof height === "number" && Number.isFinite(height) && height > 0 ? height : null;
+  } catch {
+    return null;
+  }
+}
+
+const useSafeWindowHeight: () => number | null =
+  typeof useWindowDimensions === "function"
+    ? () => {
+        const height = useWindowDimensions()?.height;
+        return typeof height === "number" && Number.isFinite(height) && height > 0
+          ? height
+          : readWindowDimensionsHeight();
+      }
+    : readWindowDimensionsHeight;
+
+/**
+ * Computes a bounded vertical viewport height for PopoverShell.
+ * Desktop wide popovers match Paseo's 440px canvas cap; compact/native sheets reserve room
+ * inside the host's 80% bottom sheet for its drag handle, native header bar, and bottom safe area.
+ */
+export function resolvePopoverMaxHeight({
+  compact = false,
+  platform = Platform?.OS,
+  windowHeight,
+  maxHeight,
+}: {
+  compact?: boolean;
+  platform?: string;
+  windowHeight?: number | null;
+  maxHeight?: number;
+}): number {
+  if (typeof maxHeight === "number" && Number.isFinite(maxHeight) && maxHeight > 0) {
+    return maxHeight;
+  }
+  const isNative = platform === "ios" || platform === "android";
+  const height = typeof windowHeight === "number" && Number.isFinite(windowHeight) && windowHeight > 0
+    ? windowHeight
+    : null;
+  const computeSheet = (h: number | null): number => {
+    if (h === null) return POPOVER.compactFallbackMaxHeight;
+    const sheetHeight = Math.floor(h * POPOVER.sheetRatio);
+    const chromeReserve = Math.min(POPOVER.sheetChromeReserve, Math.round(h * 0.25));
+    const safeFloor = Math.min(POPOVER.minSheetMaxHeight, Math.max(0, sheetHeight - 40));
+    return Math.max(safeFloor, sheetHeight - chromeReserve);
+  };
+  if (compact) return computeSheet(height);
+  if (isNative) return Math.min(POPOVER.maxHeight, computeSheet(height));
+  return POPOVER.maxHeight;
+}
+
 /**
  * Shared frame for Paseo 0.21+ popovers and mobile bottom sheets.
  * Supplies generous outer inset, safe width bounds inside Paseo's 280–420px canvas,
+ * bounded viewport height for desktop popovers and mobile dynamic-sizing sheets,
  * sheet-aware ScrollView wrapping, and transparent root background so host chrome stays intact.
  */
 export function PopoverShell({
   theme, compact = false, width = POPOVER.width, minWidth = POPOVER.minWidth, maxWidth = POPOVER.maxWidth,
-  padding, gap = POPOVER.gap, header, footer, scrollable = true, style, contentStyle, testID, children,
+  maxHeight, padding, gap = POPOVER.gap, header, footer, scrollable = true, style, contentStyle, testID, children,
 }: {
-  theme: PluginTheme; compact?: boolean; width?: number; minWidth?: number; maxWidth?: number;
+  theme: PluginTheme; compact?: boolean; width?: number; minWidth?: number; maxWidth?: number; maxHeight?: number;
   padding?: number; gap?: number; header?: ReactNode; footer?: ReactNode; scrollable?: boolean;
   style?: StyleProp<ViewStyle>; contentStyle?: StyleProp<ViewStyle>; testID?: string; children?: ReactNode;
 }) {
   const k = kit(theme);
+  const windowHeight = useSafeWindowHeight();
+  const resolvedMaxHeight = resolvePopoverMaxHeight({ compact, windowHeight, maxHeight });
   const pad = padding ?? (compact ? POPOVER.compactPad : POPOVER.pad);
   const Scroll = HostScrollView ?? NativeScrollView;
   const boxStyle: ViewStyle = {
     width: compact ? "100%" : width,
     minWidth: compact ? 260 : minWidth,
     maxWidth: compact ? "100%" : maxWidth,
+    maxHeight: resolvedMaxHeight,
     flexShrink: 1,
     minHeight: 0,
   };
@@ -267,16 +338,17 @@ export function PopoverShell({
     if (!scrollable || !Scroll) {
       return <View testID={testID} style={[boxStyle, { padding: pad, gap }, style, contentStyle]}>{children}</View>;
     }
-    return <Scroll testID={testID} keyboardShouldPersistTaps="handled"
-      style={[boxStyle, { flexGrow: 0 }, style]}
+    return <Scroll testID={testID} keyboardShouldPersistTaps="handled" nestedScrollEnabled
+      style={[boxStyle, { flexGrow: 0, flexBasis: "auto" }, style]}
       contentContainerStyle={[{ padding: pad, gap }, contentStyle]}>
       {children}
     </Scroll>;
   }
-  return <View testID={testID} style={[boxStyle, style]}>
-    {header ? <View style={{ paddingHorizontal: pad, paddingTop: pad, paddingBottom: space.md }}>{header}</View> : null}
+  return <View testID={testID} style={[boxStyle, { overflow: "hidden" }, style]}>
+    {header ? <View style={{ flexShrink: 0, paddingHorizontal: pad, paddingTop: pad, paddingBottom: space.md }}>{header}</View> : null}
     {scrollable && Scroll ? (
-      <Scroll keyboardShouldPersistTaps="handled" style={{ flexGrow: 0, flexShrink: 1, minHeight: 0 }}
+      <Scroll keyboardShouldPersistTaps="handled" nestedScrollEnabled
+        style={{ flexGrow: 0, flexShrink: 1, flexBasis: "auto", minHeight: 0 }}
         contentContainerStyle={[{
           paddingHorizontal: pad,
           paddingTop: header ? space.xxs : pad,
@@ -287,6 +359,8 @@ export function PopoverShell({
       </Scroll>
     ) : (
       <View style={[{
+        flexShrink: 1,
+        minHeight: 0,
         paddingHorizontal: pad,
         paddingTop: header ? space.xxs : pad,
         paddingBottom: footer ? space.md : pad,
@@ -295,7 +369,7 @@ export function PopoverShell({
         {children}
       </View>
     )}
-    {footer ? <View style={{ paddingHorizontal: pad, paddingTop: space.sm, paddingBottom: pad, borderTopWidth: 1, borderTopColor: k.c.lineSoft }}>{footer}</View> : null}
+    {footer ? <View style={{ flexShrink: 0, paddingHorizontal: pad, paddingTop: space.sm, paddingBottom: pad, borderTopWidth: 1, borderTopColor: k.c.lineSoft }}>{footer}</View> : null}
   </View>;
 }
 

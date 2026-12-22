@@ -26,11 +26,11 @@ async function collectTsFiles(dir: string): Promise<string[]> {
   return files;
 }
 
-test("ccusage-stats 0.10.0 targets Paseo 0.21.3, aligns zod 4.6.7, and removes deprecated SDK APIs", async () => {
+test("ccusage-stats 0.10.1 targets Paseo 0.21.3, aligns zod 4.6.7, and removes deprecated SDK APIs", async () => {
   const pkg = JSON.parse(await readFile(join(pluginRoot, "package.json"), "utf8"));
   const manifest = JSON.parse(await readFile(join(pluginRoot, "paseo-plugin.json"), "utf8"));
 
-  assert.equal(pkg.version, "0.10.0");
+  assert.equal(pkg.version, "0.10.1");
   assert.equal(pkg.devDependencies["@getpaseo/plugin"], "0.21.3");
   assert.equal(pkg.devDependencies.zod, "4.6.7");
   assert.deepEqual(manifest.requirements, { paseo: ">=0.21.0", app: ">=0.20.0" });
@@ -57,6 +57,7 @@ test("all 8 active plugins carry identical self-contained client/ui-kit.tsx with
   ];
   const canonical = await readFile(join(pluginsDir, "ccusage-stats/client/ui-kit.tsx"), "utf8");
   assert.match(canonical, /export function PopoverShell\b/);
+  assert.match(canonical, /export function resolvePopoverMaxHeight\b/);
   assert.match(canonical, /export function HostBadge\b/);
   for (const id of activePlugins) {
     const copy = await readFile(join(pluginsDir, id, "client/ui-kit.tsx"), "utf8");
@@ -4619,4 +4620,451 @@ test("v0.10.0 Roster single-layer tree, Diagnostics 6-card grid with semantic re
   } finally {
     stopRemote();
   }
+});
+
+test("PopoverShell bounds viewport height and preserves scroll/header/footer invariants across desktop web, mobile sheets, and stripped RN mocks", async () => {
+  const result = await build({
+    stdin: {
+      contents: [
+        'export { POPOVER, PopoverShell, resolvePopoverMaxHeight } from "./ui-kit";',
+        'export { SessionUsageContent } from "./session";',
+        'export { UsagePopover } from "./sidebar";',
+      ].join("\n"),
+      resolveDir: join(pluginRoot, "client"),
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "cjs",
+    platform: "neutral",
+    mainFields: ["module", "main"],
+    jsx: "automatic",
+    external: [
+      "react",
+      "react/jsx-runtime",
+      "react-native",
+      "@tanstack/react-query",
+      "@getpaseo/plugin",
+      "@getpaseo/plugin/client",
+      "@getpaseo/plugin/client/ui",
+    ],
+  });
+
+  const code = result.outputFiles[0]!.text;
+
+  function flattenStyle(style: any): Record<string, any> {
+    if (!style) return {};
+    if (Array.isArray(style)) return Object.assign({}, ...style.map(flattenStyle));
+    return typeof style === "object" ? style : {};
+  }
+
+  function createEnv(options: {
+    os: "web" | "android" | "ios";
+    windowApi: "hook" | "dimensions" | "none";
+    windowSize?: { width: number; height: number };
+  }) {
+    const hookStores = new Map<string, any[]>();
+    let activePath = "";
+    let hookIndex = 0;
+    let currentSize = options.windowSize ?? { width: 390, height: 844 };
+
+    const reactMock = {
+      useState(initial: any) {
+        const store = hookStores.get(activePath) ?? [];
+        hookStores.set(activePath, store);
+        const idx = hookIndex++;
+        if (!(idx in store)) store[idx] = typeof initial === "function" ? initial() : initial;
+        const setState = (next: any) => {
+          store[idx] = typeof next === "function" ? next(store[idx]) : next;
+        };
+        return [store[idx], setState];
+      },
+      useRef(initial: any) {
+        const store = hookStores.get(activePath) ?? [];
+        hookStores.set(activePath, store);
+        const idx = hookIndex++;
+        if (!(idx in store)) store[idx] = { current: initial };
+        return store[idx];
+      },
+      useEffect() {},
+      useMemo(fn: () => any) { return fn(); },
+      useCallback(fn: any) { return fn; },
+      useSyncExternalStore(_sub: any, getSnapshot: () => any) { return getSnapshot(); },
+      memo(comp: any) { return comp; },
+      Fragment: Symbol.for("react.fragment"),
+    };
+
+    const jsx = (type: any, props: any, key?: any) => ({ $$el: true, type, props: props ?? {}, key });
+    const jsxRuntimeMock = { jsx, jsxs: jsx, Fragment: reactMock.Fragment };
+    const hostComponent = (name: string) => {
+      const comp = (props: any) => jsx(name, props);
+      Object.defineProperty(comp, "name", { value: name });
+      return comp;
+    };
+
+    const rnMock: Record<string, any> = {
+      ActivityIndicator: hostComponent("ActivityIndicator"),
+      Platform: { OS: options.os },
+      Pressable: hostComponent("Pressable"),
+      ScrollView: hostComponent("ScrollView"),
+      Text: hostComponent("Text"),
+      View: hostComponent("View"),
+    };
+    if (options.windowApi === "hook") {
+      rnMock.useWindowDimensions = () => currentSize;
+      rnMock.Dimensions = { get: () => currentSize };
+    } else if (options.windowApi === "dimensions") {
+      rnMock.Dimensions = { get: () => currentSize };
+    }
+
+    const sampleUsage = {
+      inputTokens: 326000,
+      outputTokens: 28900,
+      cacheCreationTokens: 0,
+      cacheReadTokens: 3290000,
+      totalTokens: 3644900,
+      cost: 2.54,
+    };
+    const sampleReport = {
+      today: "2026-12-22",
+      timezone: "UTC",
+      generatedAt: Date.parse("2026-12-22T15:29:00Z"),
+      usageRefreshedAt: Date.parse("2026-12-22T15:29:00Z"),
+      agents: ["antigravity"],
+      daily: [{ period: "2026-12-22", usage: sampleUsage, agents: [{ agent: "antigravity", usage: sampleUsage, models: [] }] }],
+      weekly: [],
+      monthly: [],
+      recentSessions: [],
+      refreshError: null,
+    };
+    const sampleSessionUsage = {
+      match: {
+        status: "matched",
+        agentId: "agent-mobile-1",
+        providerSessionId: "sess-mobile-1",
+        session: {
+          id: "sess-mobile-1",
+          agent: "antigravity",
+          lastActivity: "2026-12-22T15:29:00Z",
+          usage: sampleUsage,
+          models: [{ model: "gemini-4-neon", usage: sampleUsage }],
+        },
+      },
+      context: { used: 327000, limit: 1050000 },
+      checkedAt: Date.parse("2026-12-22T15:29:00Z"),
+    };
+
+    const module = { exports: {} as any };
+    const localGlobal = Object.create(globalThis);
+    runInNewContext(code, {
+      globalThis: localGlobal,
+      module,
+      exports: module.exports,
+      setTimeout,
+      clearTimeout,
+      console,
+      Intl,
+      Date,
+      Math,
+      JSON,
+      Number,
+      String,
+      Boolean,
+      Array,
+      Object,
+      Promise,
+      Set,
+      Map,
+      WeakMap,
+      Symbol,
+      Error,
+      RegExp,
+      require(id: string) {
+        if (id === "react") return reactMock;
+        if (id === "react/jsx-runtime") return jsxRuntimeMock;
+        if (id === "react-native") return rnMock;
+        if (id === "@tanstack/react-query") {
+          return {
+            useQuery(opts: any) {
+              const tag = String(opts.queryKey?.[0] ?? "");
+              if (tag === "session-usage") return { data: sampleSessionUsage, isPending: false, isFetching: false, isError: false, refetch: async () => {} };
+              if (tag === "usage-session-speed") return { data: { turns: [], active: false }, isPending: false, isFetching: false, isError: false, refetch: async () => {} };
+              if (tag === "usage-report") return { data: sampleReport, isPending: false, isFetching: false, isError: false, refetch: async () => {} };
+              return { data: undefined, isPending: false, isFetching: false, isError: false, refetch: async () => {} };
+            },
+            useQueries: ({ queries }: { queries: any[] }) => queries.map(() => ({
+              data: sampleReport,
+              error: null,
+              isError: false,
+              isPending: false,
+              isFetching: false,
+              refetch: async () => {},
+            })),
+            useMutation: () => ({ mutate: () => {}, isPending: false, isError: false }),
+            useIsMutating: () => 0,
+            useQueryClient: () => ({ invalidateQueries: () => {}, setQueryData: () => {}, getQueryData: () => undefined }),
+          };
+        }
+        if (id === "@getpaseo/plugin") return pluginRequire("@getpaseo/plugin");
+        if (id === "@getpaseo/plugin/client") {
+          return {
+            useHosts: () => [{ serverId: "host-local", label: "Local", status: "online" }],
+            useRpc: () => async () => ({}),
+            useAgent: (_id: string, sel?: (a: any) => any) => sel ? sel({ status: "idle", provider: "antigravity" }) : null,
+            useSettings: () => ({ status: "ready", values: { showSessionSpeed: true, speedWindowSeconds: 5, speedPillBasis: "live" } }),
+            defineTranslations: undefined,
+            useTranslation: undefined,
+          };
+        }
+        if (id === "@getpaseo/plugin/client/ui") {
+          return {
+            Icon: hostComponent("Icon"),
+            ScrollView: hostComponent("HostScrollView"),
+            ProviderIcon: hostComponent("ProviderIcon"),
+            useToast: () => ({ show: () => {}, error: () => {} }),
+          };
+        }
+        return pluginRequire(id);
+      },
+    }, { filename: `client/popover-${options.os}-${options.windowApi}.tsx` });
+
+    function expand(el: any, path: string): RenderedNode[] {
+      if (el === null || el === undefined || typeof el === "boolean") return [];
+      if (typeof el === "string" || typeof el === "number") {
+        return [{ type: "#text", props: {}, children: [], text: String(el) }];
+      }
+      if (Array.isArray(el)) return el.flatMap((item, i) => expand(item, `${path}[${i}]`));
+      if (!el.$$el) return [];
+      if (el.type === reactMock.Fragment) return expand(el.props.children, `${path}.F`);
+      if (typeof el.type === "function") {
+        const key = el.key != null ? String(el.key) : "";
+        const fnPath = `${path}/${el.type.name || "fn"}#${key}`;
+        const prevPath = activePath;
+        const prevIdx = hookIndex;
+        activePath = fnPath;
+        hookIndex = 0;
+        const rendered = el.type(el.props);
+        activePath = prevPath;
+        hookIndex = prevIdx;
+        return expand(rendered, fnPath);
+      }
+      const childrenProp = typeof el.props.children === "function" ? el.props.children({}) : el.props.children;
+      return [{ type: el.type, props: el.props, children: expand(childrenProp, `${path}.${String(el.type)}`) }];
+    }
+
+    return {
+      exports: module.exports,
+      jsx,
+      expand,
+      setWindowSize(size: { width: number; height: number }) { currentSize = size; },
+    };
+  }
+
+  function assertScrollFlexInvariants(scrollNode: RenderedNode, label: string) {
+    assert.equal(scrollNode.type, "HostScrollView", `${label}: must use HostScrollView`);
+    assert.equal(scrollNode.props.keyboardShouldPersistTaps, "handled", `${label}: must keep keyboardShouldPersistTaps="handled"`);
+    assert.equal(scrollNode.props.nestedScrollEnabled, true, `${label}: must enable nestedScrollEnabled for Android sheets`);
+    const style = flattenStyle(scrollNode.props.style);
+    assert.equal(style.flex, undefined, `${label}: must not set bare flex: 1 (flexBasis: 0 collapses short popovers)`);
+    assert.equal(style.height, undefined, `${label}: must not force fixed height (short popovers must shrink-wrap)`);
+    assert.equal(style.flexGrow, 0, `${label}: must keep flexGrow: 0 so short content does not stretch into blank space`);
+    assert.equal(style.flexShrink, 1, `${label}: must keep flexShrink: 1 to fit within bounded viewport`);
+    assert.equal(style.flexBasis, "auto", `${label}: must keep flexBasis: "auto" so short content wraps naturally`);
+    assert.equal(style.minHeight, 0, `${label}: must set minHeight: 0 so flex item can shrink and scroll`);
+  }
+
+  function assertHeaderFooterPinned(root: RenderedNode, expectedMaxHeight: number, expectedWidth: number | "100%", label: string) {
+    assert.equal(root.type, "View", `${label}: header/footer shell root must be View`);
+    const rootStyle = flattenStyle(root.props.style);
+    assert.equal(rootStyle.maxHeight, expectedMaxHeight, `${label}: root maxHeight`);
+    assert.equal(rootStyle.height, undefined, `${label}: root must not force fixed height`);
+    assert.equal(rootStyle.overflow, "hidden", `${label}: root must clip overflow when header/footer present`);
+    assert.equal(rootStyle.width, expectedWidth, `${label}: root width`);
+    assert.equal(rootStyle.flexShrink, 1, `${label}: root flexShrink`);
+    assert.equal(rootStyle.minHeight, 0, `${label}: root minHeight`);
+
+    const headerWrapper = root.children.find(child => findAll(child, n => n.props.testID === "session-usage-header").length > 0);
+    const scrollNode = root.children.find(child => child.type === "HostScrollView");
+    const footerWrapper = root.children.find(child => findAll(child, n => n.props.testID === "session-open-records").length > 0);
+    assert.ok(headerWrapper, `${label}: header wrapper must be direct child outside HostScrollView`);
+    assert.ok(scrollNode, `${label}: body HostScrollView must be direct child`);
+    assert.ok(footerWrapper, `${label}: footer wrapper must be direct child outside HostScrollView`);
+    assert.equal(flattenStyle(headerWrapper.props.style).flexShrink, 0, `${label}: header wrapper must stay pinned (flexShrink: 0)`);
+    assert.equal(flattenStyle(footerWrapper.props.style).flexShrink, 0, `${label}: footer wrapper must stay pinned (flexShrink: 0)`);
+    assert.equal(findAll(scrollNode, n => n.props.testID === "session-usage-header").length, 0);
+    assert.equal(findAll(scrollNode, n => n.props.testID === "session-open-records").length, 0);
+    assertScrollFlexInvariants(scrollNode, `${label} body`);
+  }
+
+  // 1. Desktop web (compact: false, platform: "web"): exact 440px cap, short-wrap & pinned header/footer invariants.
+  const desktop = createEnv({ os: "web", windowApi: "hook", windowSize: { width: 1440, height: 900 } });
+  const { POPOVER, PopoverShell, resolvePopoverMaxHeight } = desktop.exports;
+
+  assert.equal(resolvePopoverMaxHeight({ compact: false, platform: "web", windowHeight: 900 }), 440);
+  assert.equal(resolvePopoverMaxHeight({ compact: false, platform: "web", windowHeight: null }), 440);
+  assert.equal(resolvePopoverMaxHeight({ compact: true, platform: "android", windowHeight: 857 }), 541);
+  assert.equal(resolvePopoverMaxHeight({ compact: true, platform: "ios", windowHeight: 667 }), 389);
+  assert.equal(resolvePopoverMaxHeight({ compact: true, platform: "android", windowHeight: 390 }), 214);
+  assert.equal(resolvePopoverMaxHeight({ compact: true, platform: "android", windowHeight: 200 }), 120);
+  assert.equal(resolvePopoverMaxHeight({ compact: true, platform: "android", windowHeight: null }), POPOVER.compactFallbackMaxHeight);
+  assert.equal(resolvePopoverMaxHeight({ compact: false, platform: "ios", windowHeight: 900 }), 440);
+  assert.equal(resolvePopoverMaxHeight({ compact: false, platform: "android", windowHeight: 390 }), 214);
+  assert.equal(resolvePopoverMaxHeight({ compact: true, platform: "android", windowHeight: 857, maxHeight: 320 }), 320);
+
+  const desktopSession = desktop.expand(
+    desktop.jsx(desktop.exports.SessionUsageContent, {
+      theme: DARK_THEME,
+      host: { id: "host-local", label: "Local" },
+      layout: { compact: false, platform: "web" },
+      context: "agent",
+      agentId: "agent-mobile-1",
+      close: () => {},
+      onUpdate: () => {},
+      onOpenRecords: () => {},
+      requestProvider: "antigravity",
+    }),
+    "desktop-session",
+  )[0]!;
+  assertHeaderFooterPinned(desktopSession, 440, 392, "desktop SessionUsageContent");
+
+  const desktopUsage = desktop.expand(
+    desktop.jsx(desktop.exports.UsagePopover, {
+      theme: DARK_THEME,
+      host: { id: "host-local", label: "Local" },
+      layout: { compact: false, platform: "web" },
+      close: () => {},
+      openScreen: () => {},
+    }),
+    "desktop-usage",
+  )[0]!;
+  assertScrollFlexInvariants(desktopUsage, "desktop UsagePopover");
+  assert.equal(flattenStyle(desktopUsage.props.style).maxHeight, 440);
+  assert.equal(flattenStyle(desktopUsage.props.style).width, 376);
+
+  // Short-content single-layer PopoverShell wraps without fixed height or flexBasis: 0 collapse.
+  const desktopShort = desktop.expand(
+    desktop.jsx(PopoverShell, {
+      theme: DARK_THEME,
+      compact: false,
+      testID: "short-popover",
+      children: desktop.jsx("Text", { children: "1 task" }),
+    }),
+    "desktop-short",
+  )[0]!;
+  assertScrollFlexInvariants(desktopShort, "desktop short PopoverShell");
+  assert.equal(flattenStyle(desktopShort.props.style).maxHeight, 440);
+
+  // 2. Android mobile (compact: true, platform: "android", useWindowDimensions portrait 857dp -> landscape 386dp).
+  const android = createEnv({ os: "android", windowApi: "hook", windowSize: { width: 386, height: 857 } });
+  const androidSessionPortrait = android.expand(
+    android.jsx(android.exports.SessionUsageContent, {
+      theme: DARK_THEME,
+      host: { id: "host-local", label: "Local" },
+      layout: { compact: true, platform: "android" },
+      context: "agent",
+      agentId: "agent-mobile-1",
+      close: () => {},
+      onUpdate: () => {},
+      onOpenRecords: () => {},
+      requestProvider: "antigravity",
+    }),
+    "android-session",
+  )[0]!;
+  assertHeaderFooterPinned(androidSessionPortrait, 541, "100%", "android portrait SessionUsageContent");
+  assert.ok(flattenStyle(androidSessionPortrait.props.style).maxHeight < 857 * 0.8);
+
+  const androidUsagePortrait = android.expand(
+    android.jsx(android.exports.UsagePopover, {
+      theme: DARK_THEME,
+      host: { id: "host-local", label: "Local" },
+      layout: { compact: true, platform: "android" },
+      close: () => {},
+      openScreen: () => {},
+    }),
+    "android-usage",
+  )[0]!;
+  assertScrollFlexInvariants(androidUsagePortrait, "android portrait UsagePopover");
+  assert.equal(flattenStyle(androidUsagePortrait.props.style).maxHeight, 541);
+  assert.equal(flattenStyle(androidUsagePortrait.props.style).width, "100%");
+
+  // Rotate Android phone to landscape (386dp tall): maxHeight dynamically shrinks below 80% sheet budget.
+  android.setWindowSize({ width: 857, height: 386 });
+  const androidSessionLandscape = android.expand(
+    android.jsx(android.exports.SessionUsageContent, {
+      theme: DARK_THEME,
+      host: { id: "host-local", label: "Local" },
+      layout: { compact: true, platform: "android" },
+      context: "agent",
+      agentId: "agent-mobile-1",
+      close: () => {},
+      onUpdate: () => {},
+      onOpenRecords: () => {},
+      requestProvider: "antigravity",
+    }),
+    "android-session",
+  )[0]!;
+  assertHeaderFooterPinned(androidSessionLandscape, 211, "100%", "android landscape SessionUsageContent");
+  assert.ok(flattenStyle(androidSessionLandscape.props.style).maxHeight < 386 * 0.8);
+
+  // 3. iOS mobile with Dimensions.get("window") only (no useWindowDimensions hook exported).
+  const ios = createEnv({ os: "ios", windowApi: "dimensions", windowSize: { width: 375, height: 667 } });
+  const iosSession = ios.expand(
+    ios.jsx(ios.exports.SessionUsageContent, {
+      theme: DARK_THEME,
+      host: { id: "host-local", label: "Local" },
+      layout: { compact: true, platform: "ios" },
+      context: "agent",
+      agentId: "agent-mobile-1",
+      close: () => {},
+      onUpdate: () => {},
+      onOpenRecords: () => {},
+      requestProvider: "antigravity",
+    }),
+    "ios-session",
+  )[0]!;
+  assertHeaderFooterPinned(iosSession, 389, "100%", "ios SE SessionUsageContent");
+
+  const iosUsage = ios.expand(
+    ios.jsx(ios.exports.UsagePopover, {
+      theme: DARK_THEME,
+      host: { id: "host-local", label: "Local" },
+      layout: { compact: true, platform: "ios" },
+      close: () => {},
+      openScreen: () => {},
+    }),
+    "ios-usage",
+  )[0]!;
+  assertScrollFlexInvariants(iosUsage, "ios SE UsagePopover");
+  assert.equal(flattenStyle(iosUsage.props.style).maxHeight, 389);
+
+  // 4. Stripped react-native mock (no useWindowDimensions, no Dimensions): zero errors and bounded fallback.
+  const stripped = createEnv({ os: "android", windowApi: "none" });
+  const strippedSession = stripped.expand(
+    stripped.jsx(stripped.exports.SessionUsageContent, {
+      theme: DARK_THEME,
+      host: { id: "host-local", label: "Local" },
+      layout: { compact: true, platform: "android" },
+      context: "agent",
+      agentId: "agent-mobile-1",
+      close: () => {},
+      onUpdate: () => {},
+      onOpenRecords: () => {},
+      requestProvider: "antigravity",
+    }),
+    "stripped-session",
+  )[0]!;
+  assertHeaderFooterPinned(strippedSession, POPOVER.compactFallbackMaxHeight, "100%", "stripped RN mock SessionUsageContent");
+
+  const strippedUsage = stripped.expand(
+    stripped.jsx(stripped.exports.UsagePopover, {
+      theme: DARK_THEME,
+      host: { id: "host-local", label: "Local" },
+      layout: { compact: true, platform: "android" },
+      close: () => {},
+      openScreen: () => {},
+    }),
+    "stripped-usage",
+  )[0]!;
+  assertScrollFlexInvariants(strippedUsage, "stripped RN mock UsagePopover");
+  assert.equal(flattenStyle(strippedUsage.props.style).maxHeight, POPOVER.compactFallbackMaxHeight);
 });

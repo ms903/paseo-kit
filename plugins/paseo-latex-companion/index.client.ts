@@ -36,10 +36,12 @@ var scales = ["100", "110", "125", "150"];
 import { Icon, ScrollView as HostScrollView } from "@getpaseo/plugin/client/ui";
 import {
   ActivityIndicator,
+  Dimensions,
   Platform,
   Pressable,
   ScrollView as NativeScrollView,
   Text,
+  useWindowDimensions,
   View
 } from "react-native";
 import { jsx, jsxs } from "react/jsx-runtime";

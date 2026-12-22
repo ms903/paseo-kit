@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-22 移动端底部抽屉浮层下滑与底栏裁切修复（7 款主力插件补丁更新）
+
+- **移动端底部抽屉最大高度与嵌套滚动修复**：共享组件 `PopoverShell`（`client/ui-kit.tsx`）新增运行时安全的窗口高度读取（兼容精简测试桩）与自适应高度上限计算（`resolvePopoverMaxHeight`）：移动端／紧凑抽屉在宿主 80% 屏幕抽屉预算内扣除顶部拖拽把手、原生标题栏与底部安全区余量，并对横屏、极小窗口及缺少窗口尺寸 API 的环境提供保底上限；桌面宽屏端严格保持 `440px` 浮层上限。
+- **固定顶底栏防挤出与短内容自然收缩**：带 `header`/`footer` 浮层（如 `ccusage-stats` 会话用量弹窗）外层启用 `overflow: "hidden"`，顶栏与底栏固定 `flexShrink: 0` 稳固停留在可视区域上下缘不被挤出屏幕，内层 `HostScrollView` 与无顶底栏单层浮层均启用 Android `nestedScrollEnabled`、保留 `keyboardShouldPersistTaps="handled"` 与 `flexGrow: 0` / `flexBasis: "auto"`，长内容可完整顺畅下滑到底部，短内容自然包裹收缩不留空白或坍缩。
+- **跨插件自包含同步与补丁发布**：同步更新 7 款活跃主力插件至补丁版本：`ccusage-stats` `0.10.1`、`antigravity-accounts` `0.11.4`、`colab-status` `0.2.4`、`host-monitor` `0.2.4`、`file-download` `0.3.2`、`media-studio` `0.3.2`、`paseo-latex-companion` `1.2.3`（重新构建客户端产物）；已退役归档的 `heartbeat-status` 保持 `0.5.1` 版本号不变，仅同步 `client/ui-kit.tsx` 以维持 8 插件一致性。
+
 ## 2026-12-18 Token Usage (ccusage-stats) 0.10.0 会话性能诊断与活动视图精修
 
 - **性能诊断固定 6 宫格与明确缺失说明**：会话「性能诊断」固定以 2×3 六宫格展示首 token 延迟、输出速度、思考吞吐、工具耗时、工具成功率与缓存命中率，多步回合的平均请求首 token 延迟合并为首 token 卡片附注；无实测值时不再显示裸横线，而是按实际原因清晰标注「本回合无工具」「本回合无思考」「仅回合视图统计」「测量中…」或「未上报」，并始终保留同模型近 14 天历史均值与样本数底注（仅同口径指标显示涨跌幅徽章）。

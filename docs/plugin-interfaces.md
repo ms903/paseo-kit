@@ -2,13 +2,13 @@
 
 | 插件 | 版本 | 在 Paseo 中可以看到的变化 |
 | --- | --- | --- |
-| Antigravity 工作台 | 0.11.3 | 升级 Paseo 0.21.3 SDK 与 `workspaceLayout`：纯插件原生子代理面板支持「并排分屏（`beside`）」「标签页」「右侧抽屉」、动态标签页标题、Zod `params.childId` 原地切换与已关闭会话停轮询（无需旧 `0.18` 补丁）；全量迁移异步 `addHook` 与必选插件保护；草稿切换 provider 自动清理残留账号 metadata，子代理浮窗消除双态叠加并以结构化 `unavailable` 状态替代轮询报错；保留「账号」胶囊常驻，「任务」与「子代理」胶囊改用声明式 `addComposerPillItem` + `ComposerPill` 按需显示（无任务／无内置子代理时自动隐藏并停止空闲后台轮询，触发 `update_steps` 或 `invoke_subagent` / `/swarm` 后即时浮现）；额度、换号、任务与子代理四处浮层统一接入 `PopoverShell` 安全边距与下沉无框 `inset` 卡片，消除双重贴边描边。[截图](images/quota-phone.png) |
-| Token Usage | 0.10.0 | 默认跨所有已连接就绪主机实时汇总侧栏今日用量与费用、总览趋势、会话列表与请求记录，支持「全部主机／单机」范围筛选、「按主机」分布排行、远端会话速度与诊断对等 RPC 路由及跨主机只读预览与会话跳转；会话「Agent 活动」聚焦当前主会话与单层聚合子代理列表，「性能诊断」采用固定 6 宫格、清晰缺失原因与独立 14 天同模型均值底注（补齐 Antigravity / Codex / Grok 原生回填），浮层固定顶栏与 `inset` 无描边层级避免滚动裁切。[设计与数据口径](request-records.md) |
-| [Colab 状态](../plugins/colab-status) | 0.2.3 | 左下角显示剩余 CU 和活动机器数，详情对照账号色标看余额分布与近期 CU/h 曲线；弹窗换用 `PopoverShell` 舒适外边距与 `inset` 下沉卡片，消除账号卡与宿主弹窗外框贴边重叠。 |
-| 主机监控 | 0.2.3 | 上传与下载按同一刻度上下对照显示实际速率，修复慢采样率下速率与 CPU 误报为零；侧栏浮层移除硬编码底色并改用 `PopoverShell` 与下沉指标卡，折线与基线留出舒适退距。[截图](images/network-traffic.png) |
-| 文件下载 | 0.3.1 | 将进行中的下载置顶并单独列出历史记录，清理历史时仍可查看和取消活动下载；统一历史面板顶栏、分组标题与列表卡片边距。[截图](images/download-queue.png) |
-| 媒体工作室 | 0.3.1 | 传输队列可展开查看完整列表并提供进行中与可续传任务入口；精修工作区媒体面板、时间轴卡片与设置页的边距和分隔线层级。[截图](images/media-transfers.png) |
-| LaTeX Companion | 1.2.2 | 在设置页的表格单元格内实时预览字号和公式开关，优化预览卡片的表格细分隔线与单选组呼吸间距。[截图](images/formula-settings.png) |
+| Antigravity 工作台 | 0.11.4 | 升级 Paseo 0.21.3 SDK 与 `workspaceLayout`：纯插件原生子代理面板支持「并排分屏（`beside`）」「标签页」「右侧抽屉」、动态标签页标题、Zod `params.childId` 原地切换与已关闭会话停轮询（无需旧 `0.18` 补丁）；全量迁移异步 `addHook` 与必选插件保护；草稿切换 provider 自动清理残留账号 metadata，子代理浮窗消除双态叠加并以结构化 `unavailable` 状态替代轮询报错；保留「账号」胶囊常驻，「任务」与「子代理」胶囊改用声明式 `addComposerPillItem` + `ComposerPill` 按需显示（无任务／无内置子代理时自动隐藏并停止空闲后台轮询，触发 `update_steps` 或 `invoke_subagent` / `/swarm` 后即时浮现）；额度、换号、任务与子代理四处浮层统一接入 `PopoverShell` 安全边距、移动端底部抽屉自适应最大高度与嵌套滚动约束以及下沉无框 `inset` 卡片，消除双重贴边描边与手机端无法下滑问题。[截图](images/quota-phone.png) |
+| Token Usage | 0.10.1 | 默认跨所有已连接就绪主机实时汇总侧栏今日用量与费用、总览趋势、会话列表与请求记录，支持「全部主机／单机」范围筛选、「按主机」分布排行、远端会话速度与诊断对等 RPC 路由及跨主机只读预览与会话跳转；会话「Agent 活动」聚焦当前主会话与单层聚合子代理列表，「性能诊断」采用固定 6 宫格、清晰缺失原因与独立 14 天同模型均值底注（补齐 Antigravity / Codex / Grok 原生回填），浮层固定顶底栏与移动端底部抽屉最大高度约束确保可完整顺畅下滑且底栏不被裁切。[设计与数据口径](request-records.md) |
+| [Colab 状态](../plugins/colab-status) | 0.2.4 | 左下角显示剩余 CU 和活动机器数，详情对照账号色标看余额分布与近期 CU/h 曲线；弹窗换用 `PopoverShell` 舒适外边距、移动端底部抽屉最大高度滚动约束与 `inset` 下沉卡片，消除账号卡与宿主弹窗外框贴边重叠。 |
+| 主机监控 | 0.2.4 | 上传与下载按同一刻度上下对照显示实际速率，修复慢采样率下速率与 CPU 误报为零；侧栏浮层移除硬编码底色并改用 `PopoverShell`（含移动端抽屉最大高度与嵌套滚动约束）与下沉指标卡，折线与基线留出舒适退距。[截图](images/network-traffic.png) |
+| 文件下载 | 0.3.2 | 将进行中的下载置顶并单独列出历史记录，清理历史时仍可查看和取消活动下载；同步最新共享 `client/ui-kit.tsx` 浮层壳与统一历史面板顶栏、分组标题及列表卡片边距。[截图](images/download-queue.png) |
+| 媒体工作室 | 0.3.2 | 传输队列可展开查看完整列表并提供进行中与可续传任务入口；同步最新共享 `client/ui-kit.tsx` 浮层壳并精修工作区媒体面板、时间轴卡片与设置页的边距和分隔线层级。[截图](images/media-transfers.png) |
+| LaTeX Companion | 1.2.3 | 在设置页的表格单元格内实时预览字号和公式开关，同步最新共享 `client/ui-kit.tsx` 并优化预览卡片的表格细分隔线与单选组呼吸间距。[截图](images/formula-settings.png) |
 | 会话管理（退役归档 · 兼容保留） | 0.5.1 | Paseo `0.21+` 已在侧栏原生显示子 Agent 和定时心跳计数，输入框上方的心跳胶囊可打开「管理心跳」。仅为存量安装保留自定义侧栏和[已关闭会话搜索](images/closed-session-filter.png)。 |
 | Antigravity Artifacts（兼容旧版） | 0.2.3 | 已并入 Antigravity 工作台，目录仅作存量安装升级兼容保留。同步升级至 Paseo 0.21.3 SDK（`workspaceLayout.open`、`paseo >= 0.20.0`、`app >= 0.20.0`），独立版和工作台内置版共用同一文件列表布局。 |
 | Tab Recovery（兼容旧版） | 0.2.2 | 已并入会话管理，目录仅作存量安装升级兼容保留。独立版的已关闭会话面板同步支持标题、模型和服务商搜索。 |

@@ -1,6 +1,6 @@
 # Antigravity Console 功能对照
 
-对照版本为 Antigravity Console 的 `acee7e8`。Kit 使用 Ubuntu daemon，**Antigravity 工作台 `0.11.3`** 基于 Paseo `0.21.3` SDK（要求 `paseo >= 0.21.0`、`app >= 0.20.0`），并支持运行 `paseo plugin require antigravity-accounts` 开启 Paseo `0.21.0+` 必选插件保护。[原版功能说明](https://github.com/Kel077/paseo-antigravity-console/blob/acee7e846f17c2399e3dc979e85f2bed95136da9/README.md)
+对照版本为 Antigravity Console 的 `acee7e8`。Kit 使用 Ubuntu daemon，**Antigravity 工作台 `0.11.4`** 基于 Paseo `0.21.3` SDK（要求 `paseo >= 0.21.0`、`app >= 0.20.0`），并支持运行 `paseo plugin require antigravity-accounts` 开启 Paseo `0.21.0+` 必选插件保护。[原版功能说明](https://github.com/Kel077/paseo-antigravity-console/blob/acee7e846f17c2399e3dc979e85f2bed95136da9/README.md)
 
 | 功能 | Kit 中的位置和行为 | 核对方式 |
 | --- | --- | --- |
