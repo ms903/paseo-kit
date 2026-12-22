@@ -299,8 +299,8 @@ export function resolvePopoverMaxHeight({
     if (h === null) return POPOVER.compactFallbackMaxHeight;
     const sheetHeight = Math.floor(h * POPOVER.sheetRatio);
     const chromeReserve = Math.min(POPOVER.sheetChromeReserve, Math.round(h * 0.25));
-    const safeFloor = Math.min(POPOVER.minSheetMaxHeight, Math.max(0, sheetHeight - 40));
-    return Math.max(safeFloor, sheetHeight - chromeReserve);
+    const safeFloor = Math.min(POPOVER.minSheetMaxHeight, Math.max(1, sheetHeight - 40));
+    return Math.max(1, safeFloor, sheetHeight - chromeReserve);
   };
   if (compact) return computeSheet(height);
   if (isNative) return Math.min(POPOVER.maxHeight, computeSheet(height));

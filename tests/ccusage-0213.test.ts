@@ -5067,4 +5067,102 @@ test("PopoverShell bounds viewport height and preserves scroll/header/footer inv
   )[0]!;
   assertScrollFlexInvariants(strippedUsage, "stripped RN mock UsagePopover");
   assert.equal(flattenStyle(strippedUsage.props.style).maxHeight, POPOVER.compactFallbackMaxHeight);
+
+  // 5. Tiny positive windowHeight (0.5, 1, 2, 3, 40) and invalid maxHeight / windowHeight boundaries
+  // must always yield a strictly positive finite maxHeight > 0 on both helper and rendered PopoverShell.
+  assert.equal(resolvePopoverMaxHeight({ compact: true, platform: "android", windowHeight: 800 }), 496);
+  assert.equal(resolvePopoverMaxHeight({ compact: true, platform: "android", windowHeight: 386 }), 211);
+  assert.equal(resolvePopoverMaxHeight({ compact: true, platform: "android", windowHeight: 40 }), 22);
+  for (const tinyHeight of [Number.MIN_VALUE, 0.5, 1, 2, 3, 40]) {
+    for (const platform of ["android", "ios", "web"] as const) {
+      for (const compact of [true, false]) {
+        const resolved = resolvePopoverMaxHeight({ compact, platform, windowHeight: tinyHeight });
+        assert.ok(
+          Number.isFinite(resolved) && resolved >= 1,
+          `expected finite maxHeight >= 1 for compact=${compact} platform=${platform} windowHeight=${tinyHeight}, got ${resolved}`,
+        );
+      }
+    }
+  }
+  for (const tinyHeight of [0.5, 1, 2, 3]) {
+    assert.equal(resolvePopoverMaxHeight({ compact: true, platform: "android", windowHeight: tinyHeight }), 1);
+    assert.equal(resolvePopoverMaxHeight({ compact: false, platform: "ios", windowHeight: tinyHeight }), 1);
+  }
+  for (const invalidWindow of [0, -10, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.equal(
+      resolvePopoverMaxHeight({ compact: true, platform: "android", windowHeight: invalidWindow }),
+      POPOVER.compactFallbackMaxHeight,
+    );
+    assert.equal(
+      resolvePopoverMaxHeight({ compact: false, platform: "web", windowHeight: invalidWindow }),
+      POPOVER.maxHeight,
+    );
+  }
+  for (const invalidMaxHeight of [0, -50, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const mobileFallback = resolvePopoverMaxHeight({
+      compact: true,
+      platform: "android",
+      windowHeight: 857,
+      maxHeight: invalidMaxHeight,
+    });
+    assert.equal(mobileFallback, 541);
+    const tinyFallback = resolvePopoverMaxHeight({
+      compact: true,
+      platform: "ios",
+      windowHeight: 1,
+      maxHeight: invalidMaxHeight,
+    });
+    assert.equal(tinyFallback, 1);
+    const desktopFallback = resolvePopoverMaxHeight({
+      compact: false,
+      platform: "web",
+      windowHeight: 900,
+      maxHeight: invalidMaxHeight,
+    });
+    assert.equal(desktopFallback, 440);
+  }
+
+  for (const tinyHeight of [0.5, 1, 2, 3, 40]) {
+    android.setWindowSize({ width: 320, height: tinyHeight });
+    const tinySingle = android.expand(
+      android.jsx(android.exports.PopoverShell, {
+        theme: DARK_THEME,
+        compact: true,
+        maxHeight: -50,
+        testID: `tiny-single-${tinyHeight}`,
+        children: android.jsx("Text", { children: "compact" }),
+      }),
+      `tiny-single-${tinyHeight}`,
+    )[0]!;
+    const tinySingleMax = flattenStyle(tinySingle.props.style).maxHeight;
+    assert.ok(Number.isFinite(tinySingleMax) && tinySingleMax > 0, `single PopoverShell maxHeight must be > 0 for h=${tinyHeight}`);
+
+    const tinyWithChrome = android.expand(
+      android.jsx(android.exports.PopoverShell, {
+        theme: DARK_THEME,
+        compact: true,
+        maxHeight: Number.NaN,
+        header: android.jsx("Text", { children: "H" }),
+        footer: android.jsx("Text", { children: "F" }),
+        testID: `tiny-chrome-${tinyHeight}`,
+        children: android.jsx("Text", { children: "body" }),
+      }),
+      `tiny-chrome-${tinyHeight}`,
+    )[0]!;
+    const tinyChromeMax = flattenStyle(tinyWithChrome.props.style).maxHeight;
+    assert.ok(Number.isFinite(tinyChromeMax) && tinyChromeMax > 0, `header/footer PopoverShell maxHeight must be > 0 for h=${tinyHeight}`);
+
+    const tinyNativeNonCompact = android.expand(
+      android.jsx(android.exports.PopoverShell, {
+        theme: DARK_THEME,
+        compact: false,
+        maxHeight: 0,
+        testID: `tiny-native-${tinyHeight}`,
+        children: android.jsx("Text", { children: "native" }),
+      }),
+      `tiny-native-${tinyHeight}`,
+    )[0]!;
+    const tinyNativeMax = flattenStyle(tinyNativeNonCompact.props.style).maxHeight;
+    assert.ok(Number.isFinite(tinyNativeMax) && tinyNativeMax > 0, `native non-compact PopoverShell maxHeight must be > 0 for h=${tinyHeight}`);
+  }
 });
