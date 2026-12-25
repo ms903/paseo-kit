@@ -23,6 +23,7 @@ import {
   MAX_SUBAGENTS,
   MAX_TOOL_OUTPUT_CHARS,
   readSubagent,
+  sliceCodeUnitsSafe,
   stripToolHeader,
   subagentUuid,
   type SubagentDetail,
@@ -369,7 +370,7 @@ async function readSwarmMembersFile(resolvedBrain: string, parentId: string) {
 function normalizeTimestamp(value: unknown): string | null {
   if (typeof value === "string") {
     const trimmed = value.trim();
-    return trimmed ? trimmed.slice(0, 80) : null;
+    return trimmed ? sliceCodeUnitsSafe(trimmed, 80) : null;
   }
   if (typeof value === "number" && Number.isFinite(value) && value > 0) {
     const ms = value < 10_000_000_000 ? value * 1000 : value;
@@ -382,17 +383,18 @@ function normalizeModel(primary: string | null | undefined, ...fallbacks: Array<
   for (const candidate of [primary, ...fallbacks]) {
     const cleaned = candidate?.trim();
     if (cleaned && cleaned.toLowerCase() !== "inherit") {
-      return cleaned.slice(0, 160);
+      return sliceCodeUnitsSafe(cleaned, 160);
     }
   }
   for (const candidate of [primary, ...fallbacks]) {
     const cleaned = candidate?.trim();
-    if (cleaned) return cleaned.slice(0, 160);
+    if (cleaned) return sliceCodeUnitsSafe(cleaned, 160);
   }
   return null;
 }
 
 function sliceUtf8(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
   if (Buffer.byteLength(text, "utf8") <= maxBytes && text.length <= maxBytes) return text;
   const buf = Buffer.from(text, "utf8");
   let end = Math.min(buf.length, maxBytes);
@@ -400,12 +402,15 @@ function sliceUtf8(text: string, maxBytes: number): string {
     end--;
   }
   const sliced = buf.subarray(0, end).toString("utf8");
-  return sliced.length <= maxBytes ? sliced : sliced.slice(0, maxBytes);
+  return sliced.length <= maxBytes ? sliced : sliceCodeUnitsSafe(sliced, maxBytes);
 }
 
 function sliceChars(text: string, maxChars: number): string {
+  if (maxChars <= 0) return "";
   if (text.length <= maxChars) return text;
-  return `${text.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+  if (maxChars === 1) return ELLIPSIS;
+  const prefix = sliceCodeUnitsSafe(text, maxChars - 1).trimEnd();
+  return prefix ? `${prefix}${ELLIPSIS}` : ELLIPSIS;
 }
 
 function truncateUtf8WithEllipsis(text: string, maxBytes: number): string {
@@ -1120,7 +1125,7 @@ function parseChildTranscript(
         const callObj = rawCall && typeof rawCall === "object" && !Array.isArray(rawCall)
           ? (rawCall as Record<string, unknown>)
           : {};
-        const name = (cleanString(callObj.name) ?? "tool").slice(0, 160);
+        const name = sliceCodeUnitsSafe(cleanString(callObj.name) ?? "tool", 160) || "tool";
         const args = callObj.args && typeof callObj.args === "object" && !Array.isArray(callObj.args)
           ? (callObj.args as Record<string, unknown>)
           : {};
@@ -1231,11 +1236,13 @@ function parseChildTranscript(
     latestActivity = latestReplySnippet ?? latestToolSnippet ?? latestThinkingSnippet ?? promptPreview;
   }
 
-  const role = (
+  const roleFallback = seed.kind === "swarm" ? "swarm-worker" : "subagent";
+  const role = sliceCodeUnitsSafe(
     seed.role ||
     seed.typeName ||
-    (seed.kind === "swarm" ? "swarm-worker" : "subagent")
-  ).slice(0, 200);
+    roleFallback,
+    200,
+  ) || roleFallback;
 
   const createdAt = firstCreatedAt ?? seed.createdAt ?? (slice.birthtimeMs ? new Date(slice.birthtimeMs).toISOString() : null);
   const updatedAt = lastCreatedAt ?? (slice.mtimeMs ? new Date(slice.mtimeMs).toISOString() : createdAt);
@@ -1265,7 +1272,7 @@ function parseChildTranscript(
     depth: seed.depth,
     kind: seed.kind,
     role,
-    typeName: seed.typeName ? seed.typeName.slice(0, 120) : null,
+    typeName: seed.typeName ? sliceCodeUnitsSafe(seed.typeName, 120) : null,
     model: normalizeModel(childModel, seed.model),
     status,
     stepCount,

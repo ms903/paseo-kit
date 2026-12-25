@@ -17,6 +17,8 @@ import {
 import {
   DEFAULT_SUBAGENT_TAIL_BYTES,
   DEFAULT_TOOL_OUTPUT_CHARS,
+  extractSwarmWorkers,
+  listSubagents,
   MAX_SUBAGENT_DEPTH,
   MAX_SUBAGENT_ENTRIES,
   MAX_SUBAGENT_FULL_ENTRIES,
@@ -24,8 +26,8 @@ import {
   MAX_SUBAGENTS,
   MAX_TOOL_OUTPUT_CHARS,
   readSubagent,
+  sliceCodeUnitsSafe,
   subagentDetail,
-  type listSubagents,
   type SubagentDetail,
   type SubagentEntry,
 } from "../plugins/antigravity-accounts/shared/subagents";
@@ -5562,4 +5564,719 @@ test("SubagentDetailPane interactive trace controls: zero-extra-arg default, ver
     const matches = messagesSource.match(new RegExp(`\\b${key}:`, "g")) ?? [];
     assert.equal(matches.length, 2, `expected en and zh-CN translations for ${key}`);
   }
+});
+
+function findLoneSurrogate(text: string): number {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xD800 && code <= 0xDBFF) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        i += 1;
+        continue;
+      }
+      return i;
+    }
+    if (code >= 0xDC00 && code <= 0xDFFF) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function assertNoLoneSurrogates(value: unknown, trail = "$"): void {
+  if (typeof value === "string") {
+    const badIdx = findLoneSurrogate(value);
+    assert.equal(
+      badIdx,
+      -1,
+      `Found lone UTF-16 surrogate U+${badIdx >= 0 ? value.charCodeAt(badIdx).toString(16).toUpperCase() : ""} at ${trail}[${badIdx}]`,
+    );
+    return;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item, idx) => assertNoLoneSurrogates(item, `${trail}[${idx}]`));
+    return;
+  }
+  if (value && typeof value === "object") {
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      assertNoLoneSurrogates(entry, `${trail}.${key}`);
+    }
+  }
+}
+
+test(
+  "Contract A regression: UTF-16 4-byte emoji straddling every character, byte, and metadata truncation boundary never emits lone surrogates and always satisfies Zod schemas",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    // Direct unit checks on sliceCodeUnitsSafe and extractSwarmWorkers across surrogate boundaries
+    assert.equal(sliceCodeUnitsSafe("a🧪b", 2), "a");
+    assert.equal(sliceCodeUnitsSafe("a🧪b", 3), "a🧪");
+    assert.equal(sliceCodeUnitsSafe("🧪", 1), "");
+    assert.equal(sliceCodeUnitsSafe("🧪", 0), "");
+
+    const swarmWorkerId = uuidFor(702);
+    const parsedSwarm = extractSwarmWorkers(
+      JSON.stringify({
+        added: [
+          {
+            conversationId: swarmWorkerId,
+            name: `${"W".repeat(159)}🚀extra`,
+            brief: `${"B".repeat(7_999)}🧪extra`,
+            model: `${"M".repeat(159)}🧪extra`,
+            state: `${"S".repeat(63)}🚀extra`,
+          },
+        ],
+      }),
+      "add",
+    );
+    assert.equal(parsedSwarm.length, 1);
+    assertNoLoneSurrogates(parsedSwarm, "extractSwarmWorkers");
+    assert.equal(parsedSwarm[0]!.name?.length, 159);
+    assert.equal(parsedSwarm[0]!.brief?.length, 7_999);
+    assert.equal(parsedSwarm[0]!.model?.length, 159);
+    assert.equal(parsedSwarm[0]!.state?.length, 63);
+
+    const root = await mkdtemp(path.join(os.tmpdir(), "paseo-agy-surrogate-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const gemini = path.join(root, "gemini");
+    const brain = path.join(gemini, "antigravity-cli", "brain");
+    await mkdir(brain, { recursive: true });
+
+    const rootConv = uuidFor(700);
+    const emojiChild = uuidFor(701);
+
+    // Every metadata field places a 4-byte emoji exactly across its max code-unit boundary
+    const roleAt200 = `${"R".repeat(199)}🚀role-tail`;
+    const typeAt120 = `${"T".repeat(119)}🧪type-tail`;
+    const modelAt160 = `${"M".repeat(159)}🚀model-tail`;
+    const createdAt80 = `${"C".repeat(79)}🧪ts-tail`;
+    const toolNameAt160 = `${"N".repeat(159)}🧪tool-tail`;
+
+    await writeJsonLines(path.join(brain, rootConv, ".system_generated", "logs", "transcript.jsonl"), [
+      {
+        type: "PLANNER_RESPONSE",
+        step_index: 1,
+        status: "DONE",
+        created_at: createdAt80,
+        tool_calls: [
+          {
+            name: "invoke_subagent",
+            args: {
+              Role: JSON.stringify(roleAt200),
+              TypeName: JSON.stringify(typeAt120),
+              Model: JSON.stringify(modelAt160),
+              Prompt: JSON.stringify(`${"P".repeat(198)}🧪prompt-preview-tail`),
+            },
+          },
+          {
+            name: "swarm",
+            args: {
+              action: '"add"',
+              name: JSON.stringify(`${"W".repeat(159)}🚀worker`),
+              brief: JSON.stringify(`${"B".repeat(7_999)}🧪brief`),
+            },
+          },
+        ],
+      },
+      { type: "GENERIC", content: `Created the following subagent:\n{\n  "conversationId": "${emojiChild}"\n}` },
+      {
+        type: "GENERIC",
+        content: JSON.stringify({
+          added: [
+            {
+              conversationId: swarmWorkerId,
+              name: `${"W".repeat(159)}🚀worker`,
+              brief: `${"B".repeat(7_999)}🧪brief`,
+              model: `${"M".repeat(159)}🚀model`,
+              state: `${"S".repeat(63)}🧪state`,
+            },
+          ],
+        }),
+      },
+    ]);
+
+    // Craft a child transcript with 4-byte emoji straddling EVERY single boundary:
+    // - prompt / message at 200 chars (promptPreview) AND 16,384 UTF-8 bytes
+    // - thinking at 220 chars (latestThinkingSnippet) AND 16,384 UTF-8 bytes
+    // - tool summary at 320 chars (summarizeToolCall) and 400 chars
+    // - tool output at 1,200 chars (default) AND 16,384 chars (fullToolOutput)
+    // - reply / finalReply at 240 chars (latestActivity) AND 32,768 UTF-8 bytes
+    const promptStraddling200And16k = `${"p".repeat(198)}🧪${"q".repeat(16_180)}🚀prompt-end`;
+    const thinkingStraddling220And16k = `${"t".repeat(218)}🧪${"u".repeat(16_161)}🚀thinking-end`;
+    const summaryStraddling320 = `${"s".repeat(318)}🧪summary-tail`;
+    const outputStraddling1200 = `${"o".repeat(1_198)}🧪output-1200-tail`;
+    const outputStraddling16384 = `${"x".repeat(16_382)}🚀output-16384-tail`;
+    const replyStraddling240And32k = `${"r".repeat(238)}🚀${"y".repeat(32_524)}🧪reply-end`;
+
+    await writeJsonLines(path.join(brain, emojiChild, ".system_generated", "logs", "transcript.jsonl"), [
+      {
+        type: "USER_REQUEST",
+        step_index: 0,
+        created_at: createdAt80,
+        content: `<USER_REQUEST>${promptStraddling200And16k}</USER_REQUEST>`,
+      },
+      {
+        type: "PLANNER_RESPONSE",
+        step_index: 1,
+        status: "DONE",
+        created_at: createdAt80,
+        model: modelAt160,
+        thinking: thinkingStraddling220And16k,
+        tool_calls: [
+          {
+            name: toolNameAt160,
+            args: { Query: JSON.stringify(summaryStraddling320) },
+          },
+          {
+            name: "run_command",
+            args: { CommandLine: JSON.stringify(`${"c".repeat(318)}🚀cmd-tail`) },
+          },
+        ],
+      },
+      { type: "GENERIC", content: outputStraddling1200 },
+      { type: "GENERIC", content: outputStraddling16384 },
+      {
+        type: "PLANNER_RESPONSE",
+        step_index: 2,
+        status: "DONE",
+        created_at: createdAt80,
+        model: modelAt160,
+        tool_calls: [],
+        content: replyStraddling240And32k,
+      },
+    ]);
+
+    const harness = createHarness(brain, path.join(root, "data"), gemini, {
+      main: mockAgent("main", rootConv),
+    });
+
+    // Validate listSubagents output against Zod schema + zero lone surrogates across every string
+    const listing = listSubagents.output.parse(await harness.list("main"));
+    assertNoLoneSurrogates(listing, "subagents.list");
+
+    // Validate readSubagent (default 1,200-char tool output limit)
+    const detailDefault = subagentDetail.parse(
+      await harness.read({ agentId: "main", childConversationId: emojiChild }),
+    );
+    assertNoLoneSurrogates(detailDefault, "subagents.read(default)");
+
+    const defaultTools = detailDefault.entries.filter(
+      (entry): entry is Extract<SubagentEntry, { kind: "tool_call" }> => entry.kind === "tool_call",
+    );
+    assert.equal(defaultTools.length, 2);
+    assert.equal(defaultTools[0]!.outputTruncated, true);
+    assert.equal(defaultTools[0]!.output, `${"o".repeat(1_198)}…`);
+    assert.equal(defaultTools[0]!.summary, `${"s".repeat(318)}…`);
+    assert.equal(defaultTools[0]!.name, "N".repeat(159));
+    assert.equal(detailDefault.summary.role, "R".repeat(199));
+    assert.equal(detailDefault.summary.typeName, "T".repeat(119));
+    assert.equal(detailDefault.summary.model, "M".repeat(159));
+    assert.equal(detailDefault.summary.createdAt, "C".repeat(79));
+    assert.equal(detailDefault.summary.promptPreview, `${"p".repeat(198)}…`);
+    assert.equal(detailDefault.summary.latestActivity, `${"r".repeat(238)}…`);
+
+    // Validate readSubagent (fullToolOutput: 16,384-char tool output limit)
+    const detailFull = subagentDetail.parse(
+      await harness.read({
+        agentId: "main",
+        childConversationId: emojiChild,
+        maxEntries: MAX_SUBAGENT_FULL_ENTRIES,
+        maxBytes: MAX_SUBAGENT_READ_BYTES,
+        fullToolOutput: true,
+      }),
+    );
+    assertNoLoneSurrogates(detailFull, "subagents.read(fullToolOutput)");
+    const fullTools = detailFull.entries.filter(
+      (entry): entry is Extract<SubagentEntry, { kind: "tool_call" }> => entry.kind === "tool_call",
+    );
+    assert.equal(fullTools[0]!.output, outputStraddling1200);
+    assert.equal(fullTools[0]!.outputTruncated, false);
+    assert.equal(fullTools[1]!.outputTruncated, true);
+    assert.equal(fullTools[1]!.output, `${"x".repeat(16_382)}…`);
+
+    // Closing reply and finalReply remain byte-identical after UTF-8 slicing so dedup still matches
+    const replyEntry = detailFull.entries.find((e): e is Extract<SubagentEntry, { kind: "reply" }> => e.kind === "reply");
+    assert.ok(replyEntry);
+    assert.equal(replyEntry.text, detailFull.finalReply);
+
+    // Budget trimmer also preserves UTF-16 surrogate integrity when trimming 4-byte emoji
+    const emojiBudgetEntries: SubagentEntry[] = [
+      { kind: "tool_call", stepIndex: 1, createdAt: null, name: "run", summary: `${"S".repeat(100)}🚀`, output: "🧪".repeat(800), outputTruncated: false, status: "completed" },
+      { kind: "thinking", stepIndex: 2, createdAt: null, text: "🚀".repeat(800) },
+      { kind: "reply", stepIndex: 3, createdAt: null, text: "latest intact 🎯" },
+    ];
+    const budgeted = enforceEntriesTextBudget(emojiBudgetEntries, 1_500);
+    assertNoLoneSurrogates(budgeted, "enforceEntriesTextBudget");
+    assert.equal(budgeted[2]?.kind === "reply" ? budgeted[2].text : null, "latest intact 🎯");
+  },
+);
+
+test("Contract B regression: SubagentDetailPane switching summary.conversationId on the same component instance (without changing key) emits exactly one pure 2-key RPC and never leaks previous child's placeholderData", async () => {
+  const clientFile = path.join(process.cwd(), "plugins/antigravity-accounts/client/subagents.tsx");
+  const source = await readFile(clientFile, "utf8");
+  const { code } = await transform(source, {
+    loader: "tsx",
+    jsx: "automatic",
+    format: "cjs",
+    target: "es2022",
+  });
+
+  const sharedAccounts = await import("../plugins/antigravity-accounts/shared/accounts");
+  const sharedSubagents = await import("../plugins/antigravity-accounts/shared/subagents");
+  const { createRequire } = await import("node:module");
+  const realZod = createRequire(path.join(process.cwd(), "plugins/antigravity-accounts/package.json"))("zod");
+
+  const noop = () => null;
+  const MockButton = Object.assign(() => null, { displayName: "Button" });
+  const MockSkeleton = Object.assign(() => null, { displayName: "Skeleton" });
+  const MockSectionTitle = Object.assign(
+    (props: { title?: string; meta?: string | null; trailing?: unknown }) => ({
+      type: "SectionTitleFrame",
+      props: { title: props.title, meta: props.meta, children: props.trailing },
+    }),
+    { displayName: "SectionTitle" },
+  );
+  const MockCard = Object.assign(
+    (props: { children?: unknown }) => ({ type: "CardFrame", props: { children: props.children } }),
+    { displayName: "Card" },
+  );
+
+  // Faithful post-commit React hook scheduler: effects run ONLY when flushEffects() is called after render
+  type EffectSlot = { deps?: readonly unknown[]; cleanup?: (() => void) | void };
+  type HookState = { states: unknown[]; refs: Array<{ current: unknown }>; effects: EffectSlot[] };
+  const instances = new Map<string, HookState>();
+  const pendingEffects: Array<{ instKey: string; idx: number; fn: () => (() => void) | void; deps?: readonly unknown[] }> = [];
+  let activeInstance = "same-instance";
+  let stateIdx = 0;
+  let refIdx = 0;
+  let effectIdx = 0;
+
+  function beginInstance(name: string) {
+    activeInstance = name;
+    stateIdx = 0;
+    refIdx = 0;
+    effectIdx = 0;
+    if (!instances.has(name)) instances.set(name, { states: [], refs: [], effects: [] });
+  }
+  function depsChanged(prev?: readonly unknown[], next?: readonly unknown[]): boolean {
+    if (!prev || !next || prev.length !== next.length) return true;
+    for (let i = 0; i < next.length; i += 1) {
+      if (!Object.is(prev[i], next[i])) return true;
+    }
+    return false;
+  }
+  function flushEffects() {
+    while (pendingEffects.length > 0) {
+      const job = pendingEffects.shift()!;
+      const state = instances.get(job.instKey);
+      if (!state) continue;
+      const prev = state.effects[job.idx];
+      if (typeof prev?.cleanup === "function") prev.cleanup();
+      const cleanup = job.fn();
+      state.effects[job.idx] = { deps: job.deps, cleanup };
+    }
+  }
+
+  type QueryEntry = { data: unknown; isFetching: boolean; error: Error | null; promise: Promise<unknown> | null };
+  const queryStore = new Map<string, QueryEntry>();
+  let previousQueryData: unknown = undefined;
+  const recordedReadInputs: Array<Record<string, unknown>> = [];
+  let readResponder: (input: Record<string, unknown>) => Promise<SubagentDetail> = async () => {
+    throw new Error("readResponder not configured");
+  };
+
+  const reactMock = {
+    jsx: (type: unknown, props: unknown, key?: unknown) => ({ type, props, key }),
+    jsxs: (type: unknown, props: unknown, key?: unknown) => ({ type, props, key }),
+    Fragment: "Fragment",
+    useCallback: (fn: unknown) => fn,
+    useRef: (initial: unknown) => {
+      const state = instances.get(activeInstance)!;
+      const idx = refIdx++;
+      if (!state.refs[idx]) state.refs[idx] = { current: initial };
+      return state.refs[idx];
+    },
+    useState: (initial: unknown) => {
+      const instKey = activeInstance;
+      const state = instances.get(instKey)!;
+      const idx = stateIdx++;
+      if (!(idx in state.states)) {
+        state.states[idx] = typeof initial === "function" ? (initial as () => unknown)() : initial;
+      }
+      const setState = (next: unknown) => {
+        const cur = instances.get(instKey)!;
+        cur.states[idx] = typeof next === "function" ? (next as (prev: unknown) => unknown)(cur.states[idx]) : next;
+      };
+      return [state.states[idx], setState];
+    },
+    useEffect: (fn: () => (() => void) | void, deps?: readonly unknown[]) => {
+      const instKey = activeInstance;
+      const state = instances.get(instKey)!;
+      const idx = effectIdx++;
+      const prev = state.effects[idx];
+      if (!prev || depsChanged(prev.deps, deps)) {
+        pendingEffects.push({ instKey, idx, fn, deps });
+      }
+    },
+  };
+
+  const mod = { exports: {} as Record<string, unknown> };
+  runInNewContext(
+    code,
+    {
+      module: mod,
+      exports: mod.exports,
+      Set,
+      Map,
+      Date,
+      Math,
+      Number,
+      Array,
+      Object,
+      require(id: string) {
+        if (id === "zod") return realZod;
+        if (id === "react" || id === "react/jsx-runtime") return reactMock;
+        if (id === "react-native") {
+          return {
+            Pressable: "Pressable",
+            ScrollView: "ScrollView",
+            Text: "Text",
+            View: "View",
+            useWindowDimensions: () => ({ width: 360, height: 800 }),
+          };
+        }
+        if (id === "@tanstack/react-query") {
+          return {
+            useQuery: (opts: {
+              queryKey: readonly unknown[];
+              queryFn: () => Promise<unknown>;
+              placeholderData?: (prev: unknown) => unknown;
+            }) => {
+              const key = JSON.stringify(opts.queryKey);
+              let entry = queryStore.get(key);
+              if (!entry) {
+                entry = { data: undefined, isFetching: true, error: null, promise: null };
+                queryStore.set(key, entry);
+                entry.promise = Promise.resolve(opts.queryFn())
+                  .then((data) => {
+                    entry!.data = data;
+                    entry!.isFetching = false;
+                    previousQueryData = data;
+                    return data;
+                  })
+                  .catch((err) => {
+                    entry!.error = err as Error;
+                    entry!.isFetching = false;
+                  });
+              }
+              const effectiveData =
+                entry.data !== undefined
+                  ? entry.data
+                  : opts.placeholderData
+                    ? opts.placeholderData(previousQueryData)
+                    : undefined;
+              return {
+                data: effectiveData,
+                isPending: effectiveData === undefined && entry.isFetching,
+                isFetching: entry.isFetching,
+                isPlaceholderData: entry.data === undefined && effectiveData !== undefined,
+                error: entry.error,
+                refetch: async () => entry!.promise,
+              };
+            },
+          };
+        }
+        if (id === "@getpaseo/plugin/client") {
+          return {
+            useAgent: () => "idle",
+            useRpc: () => async (input: Record<string, unknown>) => {
+              recordedReadInputs.push(JSON.parse(JSON.stringify(input)));
+              return readResponder(input);
+            },
+            useTabState: (_t: unknown, _s: unknown, def: unknown) => [def, noop],
+            useTranslation: () => ({ t: (key: string) => key }),
+          };
+        }
+        if (id === "@getpaseo/plugin/client/ui") {
+          return {
+            ComposerPill: noop,
+            copyText: async () => {},
+            Icon: "Icon",
+            Markdown: "Markdown",
+            Modal: Object.assign(() => null, { Content: () => null }),
+            Select: "Select",
+            useToast: () => ({ show: noop, error: noop }),
+          };
+        }
+        if (id === "../shared/accounts") return sharedAccounts;
+        if (id === "../shared/subagents") return sharedSubagents;
+        if (id === "./messages") return { messages: {} };
+        if (id === "./quotas") return { useAccounts: () => ({ data: undefined, error: null, isError: false }) };
+        if (id === "./ui-kit") {
+          return {
+            Badge: noop,
+            Button: MockButton,
+            Card: MockCard,
+            Divider: noop,
+            Dot: noop,
+            EmptyState: noop,
+            IconButton: noop,
+            Notice: noop,
+            PanelHeader: noop,
+            PopoverShell: noop,
+            SectionTitle: MockSectionTitle,
+            Skeleton: MockSkeleton,
+            font: { heading: {}, body: {}, small: {}, caption: {}, label: {} },
+            kit: () => ({
+              c: { fg: "#111", muted: "#666", faint: "#999", accent: "#06f", lineSoft: "#ddd", raised: "#fff", inset: "#f5f5f5", well: "#eee", bg: "#fff", hover: "#eee", press: "#ddd" },
+              tone: () => ({ fg: "#9a6700", soft: "#fff8e1", line: "#e5c158" }),
+            }),
+            mono: () => ({}),
+            motion: () => ({}),
+            radius: { xs: 4, sm: 6, md: 8, lg: 12 },
+            space: { xs: 4, sm: 6, md: 8, lg: 12, xl: 16 },
+            tabular: {},
+          };
+        }
+        throw new Error(`Unexpected import: ${id}`);
+      },
+    },
+    { filename: clientFile, timeout: 2_000 },
+  );
+
+  const { SubagentDetailPane } = mod.exports as {
+    SubagentDetailPane: (props: Record<string, unknown>) => unknown;
+  };
+
+  interface RenderedNode {
+    type: unknown;
+    props: Record<string, unknown>;
+    children: RenderedNode[];
+  }
+  function renderNode(node: unknown, pathKey = "same-instance"): RenderedNode[] {
+    if (node == null || typeof node === "boolean") return [];
+    if (typeof node === "string" || typeof node === "number") {
+      return [{ type: "#text", props: { text: String(node) }, children: [] }];
+    }
+    if (Array.isArray(node)) {
+      return node.flatMap((child, idx) => renderNode(child, `${pathKey}[${idx}]`));
+    }
+    if (typeof node === "object" && "type" in node && "props" in node) {
+      const el = node as { type: unknown; key?: string | number | null; props: Record<string, unknown> };
+      const nodeKey = el.key != null ? `${pathKey}:${String(el.key)}` : pathKey;
+      if (typeof el.type === "function" && el.type !== MockButton && el.type !== MockSkeleton) {
+        beginInstance(nodeKey);
+        return renderNode((el.type as (p: Record<string, unknown>) => unknown)(el.props), nodeKey);
+      }
+      return [{ type: el.type, props: el.props, children: renderNode(el.props.children, nodeKey) }];
+    }
+    return [];
+  }
+  function collectAll(nodes: RenderedNode[], predicate: (n: RenderedNode) => boolean, out: RenderedNode[] = []): RenderedNode[] {
+    for (const node of nodes) {
+      if (predicate(node)) out.push(node);
+      collectAll(node.children, predicate, out);
+    }
+    return out;
+  }
+  function collectText(nodes: RenderedNode[]): string {
+    return collectAll(nodes, (n) => n.type === "#text")
+      .map((n) => String(n.props.text ?? ""))
+      .join(" ");
+  }
+  const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  const theme = {
+    colors: {
+      surface0: "#fff",
+      surface1: "#f8f8f8",
+      foreground: "#111",
+      foregroundMuted: "#666",
+      accent: "#06f",
+      statusSuccess: "#16a34a",
+      statusWarning: "#d97706",
+      statusDanger: "#dc2626",
+    },
+  };
+
+  const childAId = uuidFor(711);
+  const childBId = uuidFor(712);
+  const makeChildSummary = (id: string, role: string, promptPreview: string): SubagentDetail["summary"] => ({
+    conversationId: id,
+    parentConversationId: uuidFor(710),
+    depth: 1,
+    kind: "swarm",
+    role,
+    typeName: "swarm",
+    model: "gemini-4-carbon-high",
+    status: "stopped",
+    stepCount: 28,
+    toolCallCount: 127,
+    outputTokens: 41_100,
+    createdAt: "2026-12-25T10:00:00Z",
+    updatedAt: "2026-12-25T10:15:00Z",
+    promptPreview,
+    latestActivity: "done",
+  });
+
+  const summaryA = makeChildSummary(childAId, "worker-alpha", "ALPHA_PREVIEW");
+  const summaryB = makeChildSummary(childBId, "worker-beta", "BETA_PREVIEW");
+  const longPromptA = `CHILD_A_LONG_PROMPT ${"A".repeat(420)}`;
+  const deferredB = Promise.withResolvers<SubagentDetail>();
+
+  readResponder = async (input) => {
+    if (input.childConversationId === childAId) {
+      if (input.maxEntries === 2_000) {
+        return {
+          summary: summaryA,
+          prompt: longPromptA,
+          finalReply: "CHILD_A_FINAL_REPLY",
+          truncated: false,
+          totalEntries: 2,
+          byteTruncated: false,
+          entryTruncated: false,
+          transcriptBytes: 50_000,
+          loadedBytes: 50_000,
+          canLoadMore: false,
+          entries: [
+            { kind: "thinking", stepIndex: 1, createdAt: null, text: "CHILD_A_TRACE_ENTRY" },
+            { kind: "reply", stepIndex: 2, createdAt: null, text: "CHILD_A_FINAL_REPLY" },
+          ],
+        };
+      }
+      return {
+        summary: summaryA,
+        prompt: longPromptA,
+        finalReply: "CHILD_A_FINAL_REPLY",
+        truncated: true,
+        totalEntries: 156,
+        byteTruncated: false,
+        entryTruncated: true,
+        transcriptBytes: 50_000,
+        loadedBytes: 50_000,
+        canLoadMore: true,
+        entries: [
+          { kind: "thinking", stepIndex: 1, createdAt: null, text: "CHILD_A_TRACE_ENTRY" },
+          { kind: "reply", stepIndex: 2, createdAt: null, text: "CHILD_A_FINAL_REPLY" },
+        ],
+      };
+    }
+    if (input.childConversationId === childBId && input.maxEntries === 360) {
+      return {
+        summary: summaryB,
+        prompt: "CHILD_B_PROMPT",
+        finalReply: "CHILD_B_FINAL_REPLY",
+        truncated: false,
+        totalEntries: 150,
+        byteTruncated: false,
+        entryTruncated: false,
+        transcriptBytes: 40_000,
+        loadedBytes: 40_000,
+        canLoadMore: false,
+        entries: [{ kind: "thinking", stepIndex: 1, createdAt: null, text: "CHILD_B_EARLIER_TRACE" }],
+      };
+    }
+    return deferredB.promise;
+  };
+
+  // Render on the EXACT same instance path ("same-instance") without ever changing key
+  const renderSameInstance = (summary: SubagentDetail["summary"]) =>
+    renderNode(
+      {
+        type: SubagentDetailPane,
+        props: { theme, hostId: "h1", agentId: "agent-1", summary, compact: true },
+      },
+      "same-instance",
+    );
+
+  // 1. Mount Child A, expand its prompt, and expand its trace window to full (2,000 / 16 MiB / fullToolOutput: true)
+  renderSameInstance(summaryA);
+  flushEffects();
+  await flush();
+  const treeADefault = renderSameInstance(summaryA);
+  flushEffects();
+  const expandPromptBtnA = collectAll(treeADefault, (n) => n.type === MockButton && n.props.label === "subagentExpand")[0];
+  assert.ok(expandPromptBtnA);
+  (expandPromptBtnA.props.onPress as () => void)();
+  const loadAllBtnA = collectAll(treeADefault, (n) => n.props.testID === "subagent-load-all")[0];
+  assert.ok(loadAllBtnA);
+  (loadAllBtnA.props.onPress as () => void)();
+
+  renderSameInstance(summaryA);
+  flushEffects();
+  await flush();
+  const treeAFull = renderSameInstance(summaryA);
+  flushEffects();
+  assert.ok(collectText(treeAFull).includes("CHILD_A_FINAL_REPLY"));
+  assert.ok(collectText(treeAFull).includes("CHILD_A_TRACE_ENTRY"));
+  assert.equal(collectAll(treeAFull, (n) => n.type === MockButton && n.props.label === "subagentCollapse").length, 1);
+
+  // 2. Switch directly to Child B on the EXACT same component instance (no key change, before effects flush!)
+  const treeBFirstFrame = renderSameInstance(summaryB);
+
+  const callsForB = recordedReadInputs.filter((input) => input.childConversationId === childBId);
+  assert.equal(callsForB.length, 1, "switching to Child B without key change must fire exactly one RPC");
+  assert.deepEqual(Object.keys(callsForB[0]!), ["agentId", "childConversationId"]);
+  assert.deepEqual(callsForB[0], { agentId: "agent-1", childConversationId: childBId });
+
+  // While Child B is pending on first frame, Child A's placeholderData MUST NOT leak into the rendered tree
+  const firstFrameText = collectText(treeBFirstFrame);
+  assert.ok(firstFrameText.includes("worker-beta"));
+  assert.ok(!firstFrameText.includes("CHILD_A_LONG_PROMPT"), "must not leak Child A prompt");
+  assert.ok(!firstFrameText.includes("CHILD_A_FINAL_REPLY"), "must not leak Child A finalReply");
+  assert.ok(!firstFrameText.includes("CHILD_A_TRACE_ENTRY"), "must not leak Child A trace entries");
+  assert.ok(collectAll(treeBFirstFrame, (n) => n.type === MockSkeleton).length > 0, "must show loading skeletons instead of Child A trace");
+  assert.equal(collectAll(treeBFirstFrame, (n) => n.props.testID === "subagent-reset-window").length, 0);
+
+  // Post-commit effects flush and re-render must NOT issue a second RPC for Child B
+  flushEffects();
+  renderSameInstance(summaryB);
+  flushEffects();
+  assert.equal(
+    recordedReadInputs.filter((input) => input.childConversationId === childBId).length,
+    1,
+    "post-commit effect flush must not trigger a duplicate RPC for Child B",
+  );
+
+  // 3. Resolve Child B (truncated) and click "Load earlier" -> advances from DEFAULT (120 -> 360), not Child A's 2,000
+  deferredB.resolve({
+    summary: summaryB,
+    prompt: "CHILD_B_PROMPT",
+    finalReply: null,
+    truncated: true,
+    totalEntries: 150,
+    byteTruncated: false,
+    entryTruncated: true,
+    transcriptBytes: 40_000,
+    loadedBytes: 40_000,
+    canLoadMore: true,
+    entries: [{ kind: "thinking", stepIndex: 1, createdAt: null, text: "CHILD_B_INITIAL_TRACE" }],
+  });
+  await flush();
+  const treeBLoaded = renderSameInstance(summaryB);
+  flushEffects();
+  assert.ok(collectText(treeBLoaded).includes("CHILD_B_INITIAL_TRACE"));
+  const loadEarlierBtnB = collectAll(treeBLoaded, (n) => n.props.testID === "subagent-load-earlier")[0];
+  assert.ok(loadEarlierBtnB);
+  (loadEarlierBtnB.props.onPress as () => void)();
+  renderSameInstance(summaryB);
+  flushEffects();
+  await flush();
+  assert.deepEqual(recordedReadInputs.at(-1), {
+    agentId: "agent-1",
+    childConversationId: childBId,
+    maxEntries: 360,
+    maxBytes: 4 * 1024 * 1024,
+  });
+
+  // 4. Switching back B -> A on the same instance also starts fresh with pure 2-key payload and no Child B leak
+  queryStore.clear();
+  const countABeforeReturn = recordedReadInputs.filter((input) => input.childConversationId === childAId).length;
+  const treeAReturnFirstFrame = renderSameInstance(summaryA);
+  const callsAAfterReturn = recordedReadInputs.filter((input) => input.childConversationId === childAId).slice(countABeforeReturn);
+  assert.equal(callsAAfterReturn.length, 1);
+  assert.deepEqual(Object.keys(callsAAfterReturn[0]!), ["agentId", "childConversationId"]);
+  assert.ok(!collectText(treeAReturnFirstFrame).includes("CHILD_B_EARLIER_TRACE"));
 });

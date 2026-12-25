@@ -111,6 +111,22 @@ export const readSubagent = defineRpc({
 });
 
 /**
+ * Slices a string to at most `maxUnits` UTF-16 code units without splitting a
+ * UTF-16 surrogate pair (never leaving a dangling trailing high surrogate).
+ */
+export function sliceCodeUnitsSafe(text: string, maxUnits: number): string {
+  const limit = Math.max(0, Math.trunc(maxUnits));
+  if (limit === 0) return "";
+  if (text.length <= limit) return text;
+  let end = limit;
+  const lastCode = text.charCodeAt(end - 1);
+  if (lastCode >= 0xD800 && lastCode <= 0xDBFF) {
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
+
+/**
  * Unwraps AGY transcript double-quoted JSON strings (e.g. `"\"Mode A Author\""` -> `"Mode A Author"`)
  * or JSON-encoded array/object string arguments safely.
  */
@@ -226,12 +242,16 @@ export function extractSwarmWorkers(content: string | null | undefined, action?:
         const id = member?.conversationId ?? member?.conversation_id;
         if (!id || seen.has(id)) continue;
         seen.add(id);
+        const rawName = cleanString(member?.name ?? member?.role);
+        const rawBrief = cleanString(member?.brief);
+        const rawModel = cleanString(member?.model);
+        const rawState = cleanString(member?.state ?? member?.phase);
         workers.push({
           conversationId: id,
-          name: cleanString(member?.name ?? member?.role)?.slice(0, 160) ?? null,
-          brief: cleanString(member?.brief)?.slice(0, 8_000) ?? null,
-          model: cleanString(member?.model)?.slice(0, 160) ?? null,
-          state: cleanString(member?.state ?? member?.phase)?.slice(0, 64) ?? null,
+          name: rawName ? sliceCodeUnitsSafe(rawName, 160) : null,
+          brief: rawBrief ? sliceCodeUnitsSafe(rawBrief, 8_000) : null,
+          model: rawModel ? sliceCodeUnitsSafe(rawModel, 160) : null,
+          state: rawState ? sliceCodeUnitsSafe(rawState, 64) : null,
           killed: member?.killed === true,
         });
         if (workers.length >= MAX_SUBAGENTS) break;

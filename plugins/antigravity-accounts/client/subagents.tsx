@@ -1553,6 +1553,24 @@ export function SubagentInspectorModal({
 
 /* ─────────────────────────── Detail Timeline Pane ─────────────────────────── */
 
+type WindowAction = "earlier" | "all" | "fullOutput" | "reset";
+
+interface ScopedDetailUiState {
+  conversationId: string;
+  promptExpanded: boolean;
+  traceWindow: TraceReadWindow;
+  pendingWindowAction: WindowAction | null;
+}
+
+function defaultDetailUiState(conversationId: string): ScopedDetailUiState {
+  return {
+    conversationId,
+    promptExpanded: false,
+    traceWindow: DEFAULT_TRACE_WINDOW,
+    pendingWindowAction: null,
+  };
+}
+
 export function SubagentDetailPane({
   theme,
   hostId,
@@ -1575,19 +1593,17 @@ export function SubagentDetailPane({
   const k = kit(theme);
   const agentStatus = useAgent(agentId, (agent) => agent.status);
   const fetchDetail = useRpc(readSubagent);
-  const [promptExpanded, setPromptExpanded] = useState(false);
-  const [traceWindow, setTraceWindow] = useState<TraceReadWindow>(DEFAULT_TRACE_WINDOW);
-  const [pendingWindowAction, setPendingWindowAction] = useState<"earlier" | "all" | "fullOutput" | "reset" | null>(null);
-  const prevConversationIdRef = useRef(summary.conversationId);
+  const conversationId = summary.conversationId;
+  const [uiState, setUiState] = useState<ScopedDetailUiState>(() => defaultDetailUiState(conversationId));
+
+  // Synchronously derive per-conversation state on the very first render so changing
+  // `summary.conversationId` without remounting never fires an expanded RPC for the new child.
+  const activeUi = uiState.conversationId === conversationId ? uiState : defaultDetailUiState(conversationId);
+  const { promptExpanded, traceWindow, pendingWindowAction } = activeUi;
 
   useEffect(() => {
-    if (prevConversationIdRef.current !== summary.conversationId) {
-      prevConversationIdRef.current = summary.conversationId;
-      setTraceWindow(DEFAULT_TRACE_WINDOW);
-      setPendingWindowAction(null);
-      setPromptExpanded(false);
-    }
-  }, [summary.conversationId]);
+    setUiState((prev) => (prev.conversationId === conversationId ? prev : defaultDetailUiState(conversationId)));
+  }, [conversationId]);
 
   const expandedWindow = !isDefaultTraceWindow(traceWindow);
   const detailQuery = useQuery({
@@ -1595,7 +1611,7 @@ export function SubagentDetailPane({
       "kit-agy-subagent-detail",
       hostId,
       agentId,
-      summary.conversationId,
+      conversationId,
       summary.status,
       summary.stepCount,
       summary.toolCallCount,
@@ -1603,8 +1619,9 @@ export function SubagentDetailPane({
       traceWindow.maxBytes,
       traceWindow.fullToolOutput,
     ],
-    queryFn: () => fetchDetail(buildReadSubagentInput(agentId, summary.conversationId, traceWindow)),
-    placeholderData: (previous) => previous,
+    queryFn: () => fetchDetail(buildReadSubagentInput(agentId, conversationId, traceWindow)),
+    placeholderData: (previous) =>
+      previous?.summary.conversationId === conversationId ? previous : undefined,
     staleTime: 1_000,
     refetchInterval: (query) => {
       const currentStatus = query.state.data?.summary.status ?? summary.status;
@@ -1619,9 +1636,13 @@ export function SubagentDetailPane({
 
   useEffect(() => {
     if (!detailQuery.isFetching) {
-      setPendingWindowAction(null);
+      setUiState((prev) => {
+        if (prev.conversationId !== conversationId) return defaultDetailUiState(conversationId);
+        if (prev.pendingWindowAction === null) return prev;
+        return { ...prev, pendingWindowAction: null };
+      });
     }
-  }, [detailQuery.isFetching]);
+  }, [conversationId, detailQuery.isFetching]);
 
   const windowBusy = pendingWindowAction !== null && detailQuery.isFetching;
   const fullToolOutputActive =
@@ -1660,28 +1681,51 @@ export function SubagentDetailPane({
     }
   }
 
+  function updateScopedUi(updater: (current: ScopedDetailUiState) => ScopedDetailUiState) {
+    setUiState((prev) => {
+      const current = prev.conversationId === conversationId ? prev : defaultDetailUiState(conversationId);
+      return updater(current);
+    });
+  }
+
+  function handleTogglePrompt() {
+    updateScopedUi((current) => ({ ...current, promptExpanded: !current.promptExpanded }));
+  }
+
   function handleLoadEarlier() {
     if (windowBusy) return;
-    setPendingWindowAction("earlier");
-    setTraceWindow((prev) => nextEarlierTraceWindow(prev));
+    updateScopedUi((current) => ({
+      ...current,
+      pendingWindowAction: "earlier",
+      traceWindow: nextEarlierTraceWindow(current.traceWindow),
+    }));
   }
 
   function handleLoadAll() {
     if (windowBusy) return;
-    setPendingWindowAction("all");
-    setTraceWindow(FULL_TRACE_WINDOW);
+    updateScopedUi((current) => ({
+      ...current,
+      pendingWindowAction: "all",
+      traceWindow: FULL_TRACE_WINDOW,
+    }));
   }
 
   function handleLoadFullOutput() {
     if (windowBusy) return;
-    setPendingWindowAction("fullOutput");
-    setTraceWindow((prev) => (prev.fullToolOutput ? prev : { ...prev, fullToolOutput: true }));
+    updateScopedUi((current) => ({
+      ...current,
+      pendingWindowAction: "fullOutput",
+      traceWindow: current.traceWindow.fullToolOutput ? current.traceWindow : { ...current.traceWindow, fullToolOutput: true },
+    }));
   }
 
   function handleResetWindow() {
     if (windowBusy) return;
-    setPendingWindowAction("reset");
-    setTraceWindow(DEFAULT_TRACE_WINDOW);
+    updateScopedUi((current) => ({
+      ...current,
+      pendingWindowAction: "reset",
+      traceWindow: DEFAULT_TRACE_WINDOW,
+    }));
   }
 
   // Avoid repeating the initial prompt or the final closing reply twice when rendering entries
@@ -1703,12 +1747,12 @@ export function SubagentDetailPane({
   const groupCounts = new Map<string, number>();
   const traceEntryKeys = traceEntries.map((entry, idx) => {
     if (entry.stepIndex !== null) {
-      const base = `${entry.kind}-${entry.stepIndex}`;
+      const base = `${conversationId}-${entry.kind}-${entry.stepIndex}`;
       const seq = groupCounts.get(base) ?? 0;
       groupCounts.set(base, seq + 1);
       return `${base}-${seq}`;
     }
-    return `${entry.kind}-tail-${traceEntries.length - 1 - idx}`;
+    return `${conversationId}-${entry.kind}-tail-${traceEntries.length - 1 - idx}`;
   });
 
   const dedupedCount = Math.max(0, (detail?.entries.length ?? 0) - traceEntries.length);
@@ -1837,7 +1881,7 @@ export function SubagentDetailPane({
                     size="sm"
                     variant="ghost"
                     label={promptExpanded ? t("subagentCollapse") : t("subagentExpand")}
-                    onPress={() => setPromptExpanded((prev) => !prev)}
+                    onPress={handleTogglePrompt}
                   />
                 ) : null}
                 <IconButton
