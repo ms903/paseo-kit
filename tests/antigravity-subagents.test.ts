@@ -8,8 +8,27 @@ import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { transform } from "esbuild";
 import { Profiles } from "../plugins/antigravity-accounts/server/profiles";
-import { cleanMessageText, registerSubagents } from "../plugins/antigravity-accounts/server/subagents";
-import type { listSubagents, readSubagent } from "../plugins/antigravity-accounts/shared/subagents";
+import {
+  cleanMessageText,
+  enforceEntriesTextBudget,
+  MAX_ENTRIES_TEXT_BYTES,
+  registerSubagents,
+} from "../plugins/antigravity-accounts/server/subagents";
+import {
+  DEFAULT_SUBAGENT_TAIL_BYTES,
+  DEFAULT_TOOL_OUTPUT_CHARS,
+  MAX_SUBAGENT_DEPTH,
+  MAX_SUBAGENT_ENTRIES,
+  MAX_SUBAGENT_FULL_ENTRIES,
+  MAX_SUBAGENT_READ_BYTES,
+  MAX_SUBAGENTS,
+  MAX_TOOL_OUTPUT_CHARS,
+  readSubagent,
+  subagentDetail,
+  type listSubagents,
+  type SubagentDetail,
+  type SubagentEntry,
+} from "../plugins/antigravity-accounts/shared/subagents";
 import { compactTool } from "../plugins/antigravity-accounts/shared/tools";
 
 type ListOut = RpcOutput<typeof listSubagents>;
@@ -4312,5 +4331,1235 @@ test("C3 diagnostic regressions: alias recovery pulse & error self-healing timer
     for (const key of [...instances.keys()].filter((k) => k.startsWith("alias-spawn-card"))) unmountInstance(key);
   } finally {
     stopTools();
+  }
+});
+
+test(
+  "on-demand subagents.read supports progressive/full expansion, 28-step/127-tool verifier-tech fixture, >512 KiB cumulative stats, 2,000-entry hard cap, 32 KiB reply alignment, tool output expansion, 4 MiB total response text budget, and security enforcement",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    // 1. Exported contract constants & readSubagent input Zod schema boundaries
+    assert.equal(MAX_SUBAGENTS, 48);
+    assert.equal(MAX_SUBAGENT_DEPTH, 4);
+    assert.equal(MAX_SUBAGENT_ENTRIES, 120);
+    assert.equal(DEFAULT_SUBAGENT_TAIL_BYTES, 512 * 1024);
+    assert.equal(MAX_SUBAGENT_READ_BYTES, 16 * 1024 * 1024);
+    assert.equal(MAX_SUBAGENT_FULL_ENTRIES, 2_000);
+    assert.equal(DEFAULT_TOOL_OUTPUT_CHARS, 1_200);
+    assert.equal(MAX_TOOL_OUTPUT_CHARS, 16_384);
+
+    const sampleChild = uuidFor(501);
+    assert.equal(readSubagent.input.safeParse({ agentId: "main", childConversationId: sampleChild }).success, true);
+    assert.equal(
+      readSubagent.input.safeParse({
+        agentId: "main",
+        childConversationId: sampleChild,
+        maxEntries: 120,
+        maxBytes: 512 * 1024,
+        fullToolOutput: false,
+      }).success,
+      true,
+    );
+    assert.equal(
+      readSubagent.input.safeParse({
+        agentId: "main",
+        childConversationId: sampleChild,
+        maxEntries: 2_000,
+        maxBytes: 16 * 1024 * 1024,
+        fullToolOutput: true,
+      }).success,
+      true,
+    );
+    assert.equal(readSubagent.input.safeParse({ agentId: "main", childConversationId: sampleChild, maxEntries: 119 }).success, false);
+    assert.equal(readSubagent.input.safeParse({ agentId: "main", childConversationId: sampleChild, maxEntries: 2_001 }).success, false);
+    assert.equal(readSubagent.input.safeParse({ agentId: "main", childConversationId: sampleChild, maxBytes: 1024 }).success, false);
+    assert.equal(
+      readSubagent.input.safeParse({ agentId: "main", childConversationId: sampleChild, maxBytes: 16 * 1024 * 1024 + 1 }).success,
+      false,
+    );
+
+    const root = await mkdtemp(path.join(os.tmpdir(), "paseo-agy-full-trace-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    const gemini = path.join(root, "gemini");
+    const brain = path.join(gemini, "antigravity-cli", "brain");
+    await mkdir(brain, { recursive: true });
+
+    const rootConv = uuidFor(500);
+    const verifierChild = uuidFor(501);
+    const largeBytesChild = uuidFor(502);
+    const hardCapEntriesChild = uuidFor(503);
+    const budgetStressChild = uuidFor(504);
+    const symlinkChild = uuidFor(505);
+    const neighborConv = uuidFor(599);
+
+    await writeJsonLines(path.join(brain, rootConv, ".system_generated", "logs", "transcript.jsonl"), [
+      {
+        type: "PLANNER_RESPONSE",
+        step_index: 1,
+        status: "DONE",
+        tool_calls: [
+          { name: "swarm", args: { action: '"add"', name: '"verifier-tech"', brief: '"Verify citations"' } },
+          { name: "invoke_subagent", args: { Role: '"LargeBytesWorker"', TypeName: '"self"', Prompt: '"Read large log"' } },
+          { name: "invoke_subagent", args: { Role: '"HardCapEntriesWorker"', TypeName: '"self"', Prompt: '"Many steps"' } },
+          { name: "invoke_subagent", args: { Role: '"BudgetStressWorker"', TypeName: '"self"', Prompt: '"Huge outputs"' } },
+          { name: "invoke_subagent", args: { Role: '"SymlinkChild"', TypeName: '"self"', Prompt: '"Untrusted"' } },
+        ],
+      },
+      { type: "GENERIC", content: JSON.stringify({ added: [{ conversationId: verifierChild, name: "verifier-tech", model: "gemini-4-carbon-high" }] }) },
+      { type: "GENERIC", content: `Created the following subagent:\n{\n  "conversationId": "${largeBytesChild}"\n}` },
+      { type: "GENERIC", content: `Created the following subagent:\n{\n  "conversationId": "${hardCapEntriesChild}"\n}` },
+      { type: "GENERIC", content: `Created the following subagent:\n{\n  "conversationId": "${budgetStressChild}"\n}` },
+      { type: "GENERIC", content: `Created the following subagent:\n{\n  "conversationId": "${symlinkChild}"\n}` },
+    ]);
+
+    // 2. Reproduce verifier-tech: 28 steps + 127 tool calls (~156 entries, < 512 KiB), plus 3.5 KiB & 20 KiB tool outputs and 24 KiB closing reply
+    const mediumToolOut = `MEDIUM_OUT_START ${"m".repeat(3_400)} MEDIUM_OUT_END`;
+    const hugeToolOut = `HUGE_OUT_START ${"h".repeat(20_000)} HUGE_OUT_END`;
+    const closingReply24k = `### Verification Complete\n${"已核验引用段落。".repeat(1_000)}`; // ~24 KiB UTF-8 (between 16 KiB and 32 KiB)
+    assert.ok(Buffer.byteLength(closingReply24k, "utf8") > 16_384);
+    assert.ok(Buffer.byteLength(closingReply24k, "utf8") < 32_768);
+
+    const verifierRows: unknown[] = [
+      {
+        type: "USER_REQUEST",
+        step_index: 0,
+        created_at: "2026-12-25T10:00:00Z",
+        content: "<USER_REQUEST>You are `verifier-tech`, the citation & technical rigor verifier.</USER_REQUEST>",
+      },
+    ];
+    let toolsAdded = 0;
+    for (let step = 1; step <= 27; step++) {
+      // Distribute 127 tool calls across 27 planner steps: 19 steps x 5 + 8 steps x 4 = 127
+      const callsInStep = step <= 19 ? 5 : 4;
+      const toolCalls = Array.from({ length: callsInStep }, (_, idx) => {
+        toolsAdded += 1;
+        return {
+          name: "search_web",
+          args: { query: `"citation-${step}-${idx + 1}"` },
+        };
+      });
+      verifierRows.push({
+        type: "PLANNER_RESPONSE",
+        step_index: step,
+        status: "DONE",
+        created_at: "2026-12-25T10:01:00Z",
+        model: "gemini-4-carbon-high",
+        output_tokens: 1_450,
+        thinking: `Cross-referencing batch ${step}`,
+        tool_calls: toolCalls,
+      });
+      for (let idx = 0; idx < callsInStep; idx++) {
+        const content =
+          step === 27 && idx === callsInStep - 2
+            ? mediumToolOut
+            : step === 27 && idx === callsInStep - 1
+              ? hugeToolOut
+              : `Result ok step ${step}.${idx + 1}`;
+        verifierRows.push({ type: "GENERIC", content });
+      }
+    }
+    assert.equal(toolsAdded, 127);
+    verifierRows.push({
+      type: "PLANNER_RESPONSE",
+      step_index: 28,
+      status: "DONE",
+      created_at: "2026-12-25T10:15:00Z",
+      model: "gemini-4-carbon-high",
+      output_tokens: 1_950,
+      tool_calls: [],
+      content: closingReply24k,
+    });
+    await writeJsonLines(path.join(brain, verifierChild, ".system_generated", "logs", "transcript.jsonl"), verifierRows);
+
+    // 3. > 512 KiB log (~920 KiB, 60 steps x 500 out tokens = 30,000 tokens)
+    const largePad = "L".repeat(14_800);
+    const largeRows: unknown[] = [
+      { type: "USER_REQUEST", step_index: 0, content: "<USER_REQUEST>Initial large-log brief</USER_REQUEST>" },
+    ];
+    for (let step = 1; step <= 60; step++) {
+      largeRows.push({
+        type: "PLANNER_RESPONSE",
+        step_index: step,
+        status: "DONE",
+        model: "gemini-4-neon",
+        output_tokens: 500,
+        thinking: `Large step ${step} ${largePad}`,
+        tool_calls: [{ name: "read_file", args: { Path: `"/tmp/large-${step}.ts"` } }],
+      });
+      largeRows.push({ type: "GENERIC", content: `file-${step}` });
+    }
+    largeRows.push({
+      type: "PLANNER_RESPONSE",
+      step_index: 61,
+      status: "DONE",
+      model: "gemini-4-neon",
+      output_tokens: 500,
+      tool_calls: [],
+      content: "Large log finished.",
+    });
+    await writeJsonLines(path.join(brain, largeBytesChild, ".system_generated", "logs", "transcript.jsonl"), largeRows);
+
+    // 4. > 2,000 entries hard-cap log (< 512 KiB on disk, 2,150 total entries)
+    const hardCapRows: unknown[] = [
+      { type: "USER_REQUEST", step_index: 0, content: "<USER_REQUEST>Hard cap brief</USER_REQUEST>" },
+    ];
+    for (let step = 1; step <= 2_148; step++) {
+      hardCapRows.push({
+        type: "PLANNER_RESPONSE",
+        step_index: step,
+        status: "DONE",
+        model: "gemini-4-neon",
+        tool_calls: [{ name: "read_file", args: { Path: `"/a/${step}"` } }],
+      });
+      hardCapRows.push({ type: "GENERIC", content: "ok" });
+    }
+    hardCapRows.push({
+      type: "PLANNER_RESPONSE",
+      step_index: 2_149,
+      status: "DONE",
+      model: "gemini-4-neon",
+      tool_calls: [],
+      content: "Done after 2,148 tools.",
+    });
+    await writeJsonLines(path.join(brain, hardCapEntriesChild, ".system_generated", "logs", "transcript.jsonl"), hardCapRows);
+
+    // 5. 4 MiB total response text budget stress log: 350 tool calls x 15,000-char outputs (~5.25 MiB > 4 MiB, < 16 MiB)
+    const bigToolBody = "B".repeat(15_000);
+    const budgetRows: unknown[] = [
+      { type: "USER_REQUEST", step_index: 0, content: "<USER_REQUEST>Stress 4 MiB budget</USER_REQUEST>" },
+    ];
+    for (let step = 1; step <= 350; step++) {
+      budgetRows.push({
+        type: "PLANNER_RESPONSE",
+        step_index: step,
+        status: "DONE",
+        model: "gemini-4-neon",
+        tool_calls: [{ name: "run_command", args: { CommandLine: `"echo ${step}"` } }],
+      });
+      budgetRows.push({ type: "GENERIC", content: `STEP_${step}_START ${bigToolBody} STEP_${step}_END` });
+    }
+    budgetRows.push({
+      type: "PLANNER_RESPONSE",
+      step_index: 351,
+      status: "DONE",
+      model: "gemini-4-neon",
+      tool_calls: [],
+      content: "Budget stress completed.",
+    });
+    await writeJsonLines(path.join(brain, budgetStressChild, ".system_generated", "logs", "transcript.jsonl"), budgetRows);
+
+    // 6. Symlink attack child & neighbor session
+    const neighborLog = path.join(brain, neighborConv, ".system_generated", "logs", "transcript.jsonl");
+    await writeJsonLines(neighborLog, [
+      { type: "USER_REQUEST", content: "<USER_REQUEST>SECRET</USER_REQUEST>" },
+    ]);
+    await mkdir(path.join(brain, symlinkChild, ".system_generated", "logs"), { recursive: true });
+    await symlink(neighborLog, path.join(brain, symlinkChild, ".system_generated", "logs", "transcript.jsonl"));
+
+    const harness = createHarness(brain, path.join(root, "data"), gemini, {
+      main: mockAgent("main", rootConv),
+    });
+
+    // Verify verifier-tech default read (120 entries, < 512 KiB, 32 KiB reply alignment, tool output truncation)
+    const verifierDefault = subagentDetail.parse(
+      await harness.read({ agentId: "main", childConversationId: verifierChild }),
+    );
+    assert.equal(verifierDefault.summary.stepCount, 28);
+    assert.equal(verifierDefault.summary.toolCallCount, 127);
+    assert.equal(verifierDefault.truncated, true);
+    assert.equal(verifierDefault.byteTruncated, false);
+    assert.equal(verifierDefault.entryTruncated, true);
+    assert.equal(verifierDefault.canLoadMore, true);
+    assert.equal(verifierDefault.entries.length, 120);
+    assert.equal(verifierDefault.totalEntries, 156); // 1 message + 27 thinking + 127 tool_call + 1 reply
+    assert.equal(verifierDefault.loadedBytes, verifierDefault.transcriptBytes);
+    assert.ok((verifierDefault.transcriptBytes ?? 0) > 0 && (verifierDefault.transcriptBytes ?? 0) < DEFAULT_SUBAGENT_TAIL_BYTES);
+
+    // 24 KiB closing reply matches finalReply byte-for-byte so client dedup never renders it twice
+    const lastEntryDefault = verifierDefault.entries.at(-1);
+    assert.equal(lastEntryDefault?.kind, "reply");
+    if (lastEntryDefault?.kind === "reply") {
+      assert.equal(lastEntryDefault.text, verifierDefault.finalReply);
+      assert.equal(lastEntryDefault.text, closingReply24k);
+    }
+
+    // Default tool output truncation flags
+    const defaultTools = verifierDefault.entries.filter((e): e is Extract<SubagentEntry, { kind: "tool_call" }> => e.kind === "tool_call");
+    const shortTool = defaultTools.find((e) => e.output?.startsWith("Result ok"));
+    const medTool = defaultTools.find((e) => e.output?.startsWith("MEDIUM_OUT_START"));
+    const hugeTool = defaultTools.find((e) => e.output?.startsWith("HUGE_OUT_START"));
+    assert.equal(shortTool?.outputTruncated, false);
+    assert.equal(medTool?.outputTruncated, true);
+    assert.ok((medTool?.output?.length ?? 0) <= DEFAULT_TOOL_OUTPUT_CHARS);
+    assert.equal(hugeTool?.outputTruncated, true);
+    assert.ok((hugeTool?.output?.length ?? 0) <= DEFAULT_TOOL_OUTPUT_CHARS);
+
+    // Verify verifier-tech full-trace read: all 156 entries from step 1, truncated=false, tool outputs expanded up to 16 KiB
+    const verifierFull = subagentDetail.parse(
+      await harness.read({
+        agentId: "main",
+        childConversationId: verifierChild,
+        maxEntries: MAX_SUBAGENT_FULL_ENTRIES,
+        maxBytes: MAX_SUBAGENT_READ_BYTES,
+        fullToolOutput: true,
+      }),
+    );
+    assert.equal(verifierFull.truncated, false);
+    assert.equal(verifierFull.byteTruncated, false);
+    assert.equal(verifierFull.entryTruncated, false);
+    assert.equal(verifierFull.canLoadMore, false);
+    assert.equal(verifierFull.entries.length, 156);
+    assert.equal(verifierFull.totalEntries, 156);
+    assert.equal(verifierFull.entries[1]?.stepIndex, 1);
+
+    const fullTools = verifierFull.entries.filter((e): e is Extract<SubagentEntry, { kind: "tool_call" }> => e.kind === "tool_call");
+    const medToolFull = fullTools.find((e) => e.output?.startsWith("MEDIUM_OUT_START"));
+    const hugeToolFull = fullTools.find((e) => e.output?.startsWith("HUGE_OUT_START"));
+    assert.equal(medToolFull?.output, mediumToolOut);
+    assert.equal(medToolFull?.outputTruncated, false);
+    assert.equal(hugeToolFull?.outputTruncated, true);
+    assert.equal(hugeToolFull?.output?.length, MAX_TOOL_OUTPUT_CHARS);
+    assert.ok(hugeToolFull?.output?.endsWith("…"));
+
+    // Verify > 512 KiB log: listSubagents stays lightweight; default read byteTruncated; expanded read recovers full stats
+    const listing = await harness.list("main");
+    const listLarge = listing.items.find((item) => item.conversationId === largeBytesChild);
+    assert.ok(listLarge);
+    assert.ok(listLarge.stepCount < 61, "listSubagents must remain lightweight at 512 KiB");
+
+    const largeDefault = subagentDetail.parse(
+      await harness.read({ agentId: "main", childConversationId: largeBytesChild }),
+    );
+    assert.equal(largeDefault.truncated, true);
+    assert.equal(largeDefault.byteTruncated, true);
+    assert.equal(largeDefault.canLoadMore, true);
+    assert.equal(largeDefault.loadedBytes, DEFAULT_SUBAGENT_TAIL_BYTES);
+    assert.ok((largeDefault.transcriptBytes ?? 0) > DEFAULT_SUBAGENT_TAIL_BYTES);
+    assert.equal(largeDefault.prompt, "Initial large-log brief");
+    assert.ok(largeDefault.summary.stepCount < 61);
+    assert.ok(largeDefault.summary.outputTokens < 30_500);
+
+    const largeExpanded = subagentDetail.parse(
+      await harness.read({
+        agentId: "main",
+        childConversationId: largeBytesChild,
+        maxEntries: 360,
+        maxBytes: 4 * 1024 * 1024,
+      }),
+    );
+    assert.equal(largeExpanded.truncated, false);
+    assert.equal(largeExpanded.byteTruncated, false);
+    assert.equal(largeExpanded.entryTruncated, false);
+    assert.equal(largeExpanded.canLoadMore, false);
+    assert.equal(largeExpanded.loadedBytes, largeExpanded.transcriptBytes);
+    assert.equal(largeExpanded.summary.stepCount, 61);
+    assert.equal(largeExpanded.summary.toolCallCount, 60);
+    assert.equal(largeExpanded.summary.outputTokens, 30_500);
+
+    // Verify > 2,000 entries hard cap returns canLoadMore: false when already at 2,000
+    const hardCapMax = subagentDetail.parse(
+      await harness.read({
+        agentId: "main",
+        childConversationId: hardCapEntriesChild,
+        maxEntries: MAX_SUBAGENT_FULL_ENTRIES,
+        maxBytes: MAX_SUBAGENT_READ_BYTES,
+      }),
+    );
+    assert.equal(hardCapMax.entries.length, MAX_SUBAGENT_FULL_ENTRIES);
+    assert.equal(hardCapMax.totalEntries, 2_150);
+    assert.equal(hardCapMax.byteTruncated, false);
+    assert.equal(hardCapMax.entryTruncated, true);
+    assert.equal(hardCapMax.truncated, true);
+    assert.equal(hardCapMax.canLoadMore, false);
+
+    // Verify 4 MiB total response text budget: zero dropped entries, oldest trimmed with outputTruncated=true, newest intact
+    const budgetDetail = subagentDetail.parse(
+      await harness.read({
+        agentId: "main",
+        childConversationId: budgetStressChild,
+        maxEntries: MAX_SUBAGENT_FULL_ENTRIES,
+        maxBytes: MAX_SUBAGENT_READ_BYTES,
+        fullToolOutput: true,
+      }),
+    );
+    assert.equal(budgetDetail.entries.length, 352); // 1 prompt + 350 tool_call + 1 reply — ZERO dropped!
+    assert.equal(budgetDetail.totalEntries, 352);
+    const totalEntryUtf8Bytes = budgetDetail.entries.reduce((sum, entry) => {
+      if (entry.kind === "tool_call") {
+        return (
+          sum +
+          Buffer.byteLength(entry.name, "utf8") +
+          (entry.summary ? Buffer.byteLength(entry.summary, "utf8") : 0) +
+          (entry.output ? Buffer.byteLength(entry.output, "utf8") : 0)
+        );
+      }
+      return sum + Buffer.byteLength(entry.text, "utf8");
+    }, 0);
+    assert.ok(totalEntryUtf8Bytes <= MAX_ENTRIES_TEXT_BYTES, `expected <= 4 MiB, got ${totalEntryUtf8Bytes}`);
+    const budgetTools = budgetDetail.entries.filter((e): e is Extract<SubagentEntry, { kind: "tool_call" }> => e.kind === "tool_call");
+    assert.equal(budgetTools.length, 350);
+    assert.equal(budgetTools[0]?.outputTruncated, true);
+    assert.ok(budgetTools[0]?.output?.startsWith("STEP_1_START "));
+    assert.ok(budgetTools[0]?.output?.endsWith("…"));
+    const latestBudgetTool = budgetTools.at(-1);
+    assert.equal(latestBudgetTool?.outputTruncated, false);
+    assert.ok(latestBudgetTool?.output?.startsWith("STEP_350_START "));
+    assert.ok(latestBudgetTool?.output?.endsWith("STEP_350_END"));
+
+    // Direct UTF-8 multi-byte test for enforceEntriesTextBudget (no corrupted UTF-8 sequences, newest preserved)
+    const chineseEntries: SubagentEntry[] = [
+      { kind: "thinking", stepIndex: 1, createdAt: null, text: "旧思考：".concat("测试汉字".repeat(1_000)) },
+      { kind: "tool_call", stepIndex: 2, createdAt: null, name: "run_command", summary: "cmd", output: "旧输出：".concat("日志内容".repeat(1_000)), outputTruncated: false, status: "completed" },
+      { kind: "reply", stepIndex: 3, createdAt: null, text: "最新结项回复必须完整保留" },
+    ];
+    const budgeted = enforceEntriesTextBudget(chineseEntries, 2_000);
+    assert.equal(budgeted.length, 3);
+    assert.ok(budgeted[0]?.kind === "thinking" && budgeted[0].text.endsWith("…") && !budgeted[0].text.includes("\uFFFD"));
+    assert.ok(budgeted[1]?.kind === "tool_call" && budgeted[1].outputTruncated === true && budgeted[1].output?.endsWith("…"));
+    assert.equal(budgeted[2]?.kind === "reply" ? budgeted[2].text : null, "最新结项回复必须完整保留");
+
+    // Verify security protections remain active on expanded reads
+    await assert.rejects(
+      harness.read({
+        agentId: "main",
+        childConversationId: symlinkChild,
+        maxEntries: MAX_SUBAGENT_FULL_ENTRIES,
+        maxBytes: MAX_SUBAGENT_READ_BYTES,
+        fullToolOutput: true,
+      }),
+      /Symbolic links are not allowed/i,
+    );
+    await assert.rejects(
+      harness.read({
+        agentId: "main",
+        childConversationId: neighborConv,
+        maxEntries: MAX_SUBAGENT_FULL_ENTRIES,
+        maxBytes: MAX_SUBAGENT_READ_BYTES,
+      }),
+      /outside the current conversation/i,
+    );
+  },
+);
+
+test("SubagentDetailPane interactive trace controls: zero-extra-arg default, verifier-tech load-all + reset, >512 KiB progressive load-earlier, hard-cap without dead buttons, tool full-output expansion, and legacy peer fallback", async () => {
+  const clientFile = path.join(process.cwd(), "plugins/antigravity-accounts/client/subagents.tsx");
+  const source = await readFile(clientFile, "utf8");
+  const { code } = await transform(source, {
+    loader: "tsx",
+    jsx: "automatic",
+    format: "cjs",
+    target: "es2022",
+  });
+
+  const sharedAccounts = await import("../plugins/antigravity-accounts/shared/accounts");
+  const sharedSubagents = await import("../plugins/antigravity-accounts/shared/subagents");
+  const { createRequire } = await import("node:module");
+  const realZod = createRequire(path.join(process.cwd(), "plugins/antigravity-accounts/package.json"))("zod");
+
+  const noop = () => null;
+  const MockButton = Object.assign(() => null, { displayName: "Button" });
+  const MockSectionTitle = Object.assign(
+    (props: { title?: string; meta?: string | null; trailing?: unknown }) => ({
+      type: "SectionTitleFrame",
+      props: { title: props.title, meta: props.meta, children: props.trailing },
+    }),
+    { displayName: "SectionTitle" },
+  );
+  const MockBadge = Object.assign(
+    (props: { label?: string }) => ({ type: "BadgeFrame", props: { label: props.label } }),
+    { displayName: "Badge" },
+  );
+  const MockCard = Object.assign(
+    (props: { children?: unknown }) => ({ type: "CardFrame", props: { children: props.children } }),
+    { displayName: "Card" },
+  );
+  const MockNotice = Object.assign(() => null, { displayName: "Notice" });
+
+  type EffectSlot = { deps?: readonly unknown[]; cleanup?: (() => void) | void };
+  type HookState = {
+    states: unknown[];
+    refs: Array<{ current: unknown }>;
+    effects: EffectSlot[];
+  };
+  const instances = new Map<string, HookState>();
+  let activeInstance = "detail";
+  let stateIdx = 0;
+  let refIdx = 0;
+  let effectIdx = 0;
+
+  function beginInstance(name: string) {
+    activeInstance = name;
+    stateIdx = 0;
+    refIdx = 0;
+    effectIdx = 0;
+    if (!instances.has(name)) instances.set(name, { states: [], refs: [], effects: [] });
+  }
+  function resetInstances() {
+    instances.clear();
+  }
+  function depsChanged(prev?: readonly unknown[], next?: readonly unknown[]): boolean {
+    if (!prev || !next || prev.length !== next.length) return true;
+    for (let i = 0; i < next.length; i += 1) {
+      if (!Object.is(prev[i], next[i])) return true;
+    }
+    return false;
+  }
+
+  type QueryEntry = {
+    data: unknown;
+    isFetching: boolean;
+    error: Error | null;
+    promise: Promise<unknown> | null;
+  };
+  const queryStore = new Map<string, QueryEntry>();
+  let lastQueryData: unknown = undefined;
+  let lastRefetchInterval: number | false | undefined = undefined;
+  const recordedReadInputs: Array<Record<string, unknown>> = [];
+  let readResponder: (input: Record<string, unknown>) => Promise<SubagentDetail> = async () => {
+    throw new Error("readResponder not configured");
+  };
+
+  function resetQueries() {
+    queryStore.clear();
+    lastQueryData = undefined;
+    lastRefetchInterval = undefined;
+    recordedReadInputs.length = 0;
+  }
+
+  const reactMock = {
+    jsx: (type: unknown, props: unknown, key?: unknown) => ({ type, props, key }),
+    jsxs: (type: unknown, props: unknown, key?: unknown) => ({ type, props, key }),
+    Fragment: "Fragment",
+    useCallback: (fn: unknown) => fn,
+    useRef: (initial: unknown) => {
+      const state = instances.get(activeInstance)!;
+      const idx = refIdx++;
+      if (!state.refs[idx]) state.refs[idx] = { current: initial };
+      return state.refs[idx];
+    },
+    useState: (initial: unknown) => {
+      const instKey = activeInstance;
+      const state = instances.get(instKey)!;
+      const idx = stateIdx++;
+      if (!(idx in state.states)) {
+        state.states[idx] = typeof initial === "function" ? (initial as () => unknown)() : initial;
+      }
+      const setState = (next: unknown) => {
+        const cur = instances.get(instKey)!;
+        cur.states[idx] = typeof next === "function" ? (next as (prev: unknown) => unknown)(cur.states[idx]) : next;
+      };
+      return [state.states[idx], setState];
+    },
+    useEffect: (fn: () => (() => void) | void, deps?: readonly unknown[]) => {
+      const state = instances.get(activeInstance)!;
+      const idx = effectIdx++;
+      const prev = state.effects[idx];
+      if (!prev || depsChanged(prev.deps, deps)) {
+        if (typeof prev?.cleanup === "function") prev.cleanup();
+        const cleanup = fn();
+        state.effects[idx] = { deps, cleanup };
+      }
+    },
+  };
+
+  const mod = { exports: {} as Record<string, unknown> };
+  runInNewContext(
+    code,
+    {
+      module: mod,
+      exports: mod.exports,
+      Set,
+      Map,
+      Date,
+      Math,
+      Number,
+      Array,
+      Object,
+      require(id: string) {
+        if (id === "zod") return realZod;
+        if (id === "react" || id === "react/jsx-runtime") return reactMock;
+        if (id === "react-native") {
+          return {
+            Pressable: "Pressable",
+            ScrollView: "ScrollView",
+            Text: "Text",
+            View: "View",
+            useWindowDimensions: () => ({ width: 360, height: 800 }),
+          };
+        }
+        if (id === "@tanstack/react-query") {
+          return {
+            useQuery: (opts: {
+              queryKey: readonly unknown[];
+              queryFn: () => Promise<unknown>;
+              placeholderData?: (prev: unknown) => unknown;
+              refetchInterval?: (q: { state: { data: unknown } }) => number | false;
+            }) => {
+              const key = JSON.stringify(opts.queryKey);
+              let entry = queryStore.get(key);
+              if (!entry) {
+                entry = { data: undefined, isFetching: true, error: null, promise: null };
+                queryStore.set(key, entry);
+                entry.promise = Promise.resolve(opts.queryFn())
+                  .then((data) => {
+                    entry!.data = data;
+                    entry!.isFetching = false;
+                    lastQueryData = data;
+                    return data;
+                  })
+                  .catch((err) => {
+                    entry!.error = err as Error;
+                    entry!.isFetching = false;
+                  });
+              }
+              const effectiveData =
+                entry.data !== undefined
+                  ? entry.data
+                  : opts.placeholderData
+                    ? opts.placeholderData(lastQueryData)
+                    : undefined;
+              if (opts.refetchInterval) {
+                lastRefetchInterval = opts.refetchInterval({ state: { data: effectiveData } });
+              }
+              return {
+                data: effectiveData,
+                isPending: effectiveData === undefined && entry.isFetching,
+                isFetching: entry.isFetching,
+                isPlaceholderData: entry.data === undefined && effectiveData !== undefined,
+                error: entry.error,
+                refetch: async () => entry!.promise,
+              };
+            },
+          };
+        }
+        if (id === "@getpaseo/plugin/client") {
+          return {
+            useAgent: () => "running",
+            useRpc: () => async (input: Record<string, unknown>) => {
+              recordedReadInputs.push(JSON.parse(JSON.stringify(input)));
+              return readResponder(input);
+            },
+            useTabState: (_t: unknown, _s: unknown, def: unknown) => [def, noop],
+            useTranslation: () => ({
+              t: (key: string, params?: Record<string, unknown>) =>
+                params ? `${key}:${JSON.stringify(params)}` : key,
+            }),
+          };
+        }
+        if (id === "@getpaseo/plugin/client/ui") {
+          return {
+            ComposerPill: noop,
+            copyText: async () => {},
+            Icon: "Icon",
+            Markdown: "Markdown",
+            Modal: Object.assign(() => null, { Content: () => null }),
+            Select: "Select",
+            useToast: () => ({ show: noop, error: noop }),
+          };
+        }
+        if (id === "../shared/accounts") return sharedAccounts;
+        if (id === "../shared/subagents") return sharedSubagents;
+        if (id === "./messages") return { messages: {} };
+        if (id === "./quotas") return { useAccounts: () => ({ data: undefined, error: null, isError: false }) };
+        if (id === "./ui-kit") {
+          return {
+            Badge: MockBadge,
+            Button: MockButton,
+            Card: MockCard,
+            Divider: noop,
+            Dot: noop,
+            EmptyState: noop,
+            IconButton: noop,
+            Notice: MockNotice,
+            PanelHeader: noop,
+            PopoverShell: noop,
+            SectionTitle: MockSectionTitle,
+            Skeleton: Object.assign(() => null, { displayName: "Skeleton" }),
+            font: { heading: {}, body: {}, small: {}, caption: {}, label: {} },
+            kit: () => ({
+              c: { fg: "#111", muted: "#666", faint: "#999", accent: "#06f", lineSoft: "#ddd", raised: "#fff", inset: "#f5f5f5", well: "#eee", bg: "#fff", hover: "#eee", press: "#ddd" },
+              tone: () => ({ fg: "#9a6700", soft: "#fff8e1", line: "#e5c158" }),
+            }),
+            mono: () => ({}),
+            motion: () => ({}),
+            radius: { xs: 4, sm: 6, md: 8, lg: 12 },
+            space: { xs: 4, sm: 6, md: 8, lg: 12, xl: 16 },
+            tabular: {},
+          };
+        }
+        throw new Error(`Unexpected import: ${id}`);
+      },
+    },
+    { filename: clientFile, timeout: 2_000 },
+  );
+
+  const clientExports = mod.exports as {
+    DEFAULT_TRACE_WINDOW: { maxEntries: number; maxBytes: number; fullToolOutput: boolean };
+    FULL_TRACE_WINDOW: { maxEntries: number; maxBytes: number; fullToolOutput: boolean };
+    buildReadSubagentInput: (
+      agentId: string,
+      childConversationId: string,
+      window: { maxEntries: number; maxBytes: number; fullToolOutput: boolean },
+    ) => Record<string, unknown>;
+    nextEarlierTraceWindow: (current: { maxEntries: number; maxBytes: number; fullToolOutput: boolean }) => {
+      maxEntries: number;
+      maxBytes: number;
+      fullToolOutput: boolean;
+    };
+    formatByteSize: (bytes: number) => string;
+    subagentDetailRefetchInterval: (opts: {
+      agentStatus: string | null | undefined;
+      subagentStatus: "running" | "completed" | "failed" | "stopped";
+      hasData: boolean;
+      expandedWindow?: boolean;
+    }) => number | false;
+    SubagentDetailPane: (props: Record<string, unknown>) => unknown;
+  };
+
+  // 1. Pure helper unit checks
+  const childId = uuidFor(601);
+  const defaultPayload = clientExports.buildReadSubagentInput("agent-1", childId, clientExports.DEFAULT_TRACE_WINDOW);
+  assert.deepEqual(Object.keys(defaultPayload), ["agentId", "childConversationId"]);
+
+  const step1 = clientExports.nextEarlierTraceWindow(clientExports.DEFAULT_TRACE_WINDOW);
+  assert.deepEqual({ ...step1 }, { maxEntries: 360, maxBytes: 4 * 1024 * 1024, fullToolOutput: false });
+  const step2 = clientExports.nextEarlierTraceWindow(step1);
+  assert.deepEqual({ ...step2 }, { maxEntries: 840, maxBytes: 16 * 1024 * 1024, fullToolOutput: false });
+  const step3 = clientExports.nextEarlierTraceWindow(step2);
+  assert.deepEqual({ ...step3 }, { maxEntries: 2_000, maxBytes: 16 * 1024 * 1024, fullToolOutput: false });
+
+  assert.equal(clientExports.formatByteSize(0), "0 B");
+  assert.equal(clientExports.formatByteSize(512 * 1024), "512 KiB");
+  assert.equal(clientExports.formatByteSize(1.5 * 1024 * 1024), "1.5 MiB");
+  assert.equal(clientExports.formatByteSize(16 * 1024 * 1024), "16 MiB");
+
+  assert.equal(
+    clientExports.subagentDetailRefetchInterval({ agentStatus: "running", subagentStatus: "running", hasData: true, expandedWindow: false }),
+    3_000,
+  );
+  assert.equal(
+    clientExports.subagentDetailRefetchInterval({ agentStatus: "running", subagentStatus: "running", hasData: true, expandedWindow: true }),
+    5_000,
+  );
+  assert.equal(
+    clientExports.subagentDetailRefetchInterval({ agentStatus: "running", subagentStatus: "stopped", hasData: true, expandedWindow: true }),
+    false,
+  );
+
+  // Tree inspection helper that executes functional children with stable per-key hook instances
+  interface RenderedNode {
+    type: unknown;
+    props: Record<string, unknown>;
+    children: RenderedNode[];
+  }
+  function renderNode(node: unknown, pathKey = "root"): RenderedNode[] {
+    if (node == null || typeof node === "boolean") return [];
+    if (typeof node === "string" || typeof node === "number") {
+      return [{ type: "#text", props: { text: String(node) }, children: [] }];
+    }
+    if (Array.isArray(node)) {
+      return node.flatMap((child, idx) => renderNode(child, `${pathKey}[${idx}]`));
+    }
+    if (typeof node === "object" && "type" in node && "props" in node) {
+      const el = node as { type: unknown; key?: string | number | null; props: Record<string, unknown> };
+      const nodeKey = el.key != null ? `${pathKey}:${String(el.key)}` : pathKey;
+      if (typeof el.type === "function" && el.type !== MockButton && el.type !== MockNotice) {
+        beginInstance(nodeKey);
+        const expanded = (el.type as (p: Record<string, unknown>) => unknown)(el.props);
+        return renderNode(expanded, nodeKey);
+      }
+      return [
+        {
+          type: el.type,
+          props: el.props,
+          children: renderNode(el.props.children, nodeKey),
+        },
+      ];
+    }
+    return [];
+  }
+  function collectAll(nodes: RenderedNode[], predicate: (n: RenderedNode) => boolean, out: RenderedNode[] = []): RenderedNode[] {
+    for (const node of nodes) {
+      if (predicate(node)) out.push(node);
+      collectAll(node.children, predicate, out);
+    }
+    return out;
+  }
+  function collectText(nodes: RenderedNode[]): string {
+    return collectAll(nodes, (n) => n.type === "#text")
+      .map((n) => String(n.props.text ?? ""))
+      .join(" ");
+  }
+  const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  const theme = {
+    colors: {
+      surface0: "#fff",
+      surface1: "#f8f8f8",
+      foreground: "#111",
+      foregroundMuted: "#666",
+      accent: "#06f",
+      statusSuccess: "#16a34a",
+      statusWarning: "#d97706",
+      statusDanger: "#dc2626",
+    },
+  };
+
+  function makeSummary(overrides: Partial<SubagentDetail["summary"]> = {}): SubagentDetail["summary"] {
+    return {
+      conversationId: childId,
+      parentConversationId: uuidFor(600),
+      depth: 1,
+      kind: "swarm",
+      role: "verifier-tech",
+      typeName: "swarm",
+      model: "gemini-4-carbon-high",
+      status: "stopped",
+      stepCount: 28,
+      toolCallCount: 127,
+      outputTokens: 41_100,
+      createdAt: "2026-12-25T10:00:00Z",
+      updatedAt: "2026-12-25T10:15:00Z",
+      promptPreview: "Verify citations",
+      latestActivity: "search_web",
+      ...overrides,
+    };
+  }
+
+  // 2. Scenario: verifier-tech (28 steps + 127 tools) -> Load all eliminates banner -> Reset returns to 120 lightweight
+  resetInstances();
+  resetQueries();
+  const promptBody = "You are verifier-tech.";
+  const reply24k = "Final report " + "R".repeat(20_000);
+  const fullEntries: SubagentEntry[] = [
+    { kind: "message", stepIndex: 0, createdAt: null, text: promptBody },
+    ...Array.from({ length: 154 }, (_, idx): SubagentEntry => ({
+      kind: "tool_call",
+      stepIndex: idx + 1,
+      createdAt: null,
+      name: "search_web",
+      summary: `query-${idx + 1}`,
+      output: `out-${idx + 1}`,
+      outputTruncated: false,
+      status: "completed",
+    })),
+    { kind: "reply", stepIndex: 155, createdAt: null, text: reply24k },
+  ];
+  const defaultEntries: SubagentEntry[] = [fullEntries[0]!, ...fullEntries.slice(-119)];
+
+  const deferredFull = Promise.withResolvers<SubagentDetail>();
+  readResponder = async (input) => {
+    if (input.maxEntries === 2_000) {
+      return deferredFull.promise;
+    }
+    return {
+      summary: makeSummary(),
+      prompt: promptBody,
+      finalReply: reply24k,
+      truncated: true,
+      totalEntries: 156,
+      byteTruncated: false,
+      entryTruncated: true,
+      transcriptBytes: 180 * 1024,
+      loadedBytes: 180 * 1024,
+      canLoadMore: true,
+      entries: defaultEntries,
+    };
+  };
+
+  const renderDetail = (summary = makeSummary()) =>
+    renderNode(
+      {
+        type: clientExports.SubagentDetailPane,
+        props: { theme, hostId: "h1", agentId: "agent-1", summary, compact: true },
+      },
+      "pane",
+    );
+
+  // Initial mount triggers default RPC with ZERO extra optional fields
+  renderDetail();
+  await flush();
+  assert.equal(recordedReadInputs.length, 1);
+  assert.deepEqual(recordedReadInputs[0], { agentId: "agent-1", childConversationId: childId });
+
+  const treeDefault = renderDetail();
+  const bannerDefault = collectAll(treeDefault, (n) => n.props.testID === "subagent-trace-truncated-banner");
+  assert.equal(bannerDefault.length, 1);
+  assert.ok(collectText(bannerDefault).includes('subagentTruncatedEntries:{"shown":118,"total":154}'));
+  const loadEarlierBtn = collectAll(treeDefault, (n) => n.props.testID === "subagent-load-earlier")[0];
+  const loadAllBtn = collectAll(treeDefault, (n) => n.props.testID === "subagent-load-all")[0];
+  assert.ok(loadEarlierBtn);
+  assert.ok(loadAllBtn);
+  assert.equal(collectAll(treeDefault, (n) => n.props.testID === "subagent-reset-window").length, 0);
+
+  // Clicking "Load full trace" keeps placeholder entries visible, sets busy/disabled, and ignores rapid double-click
+  (loadAllBtn.props.onPress as () => void)();
+  const treeLoading = renderDetail();
+  assert.equal(recordedReadInputs.length, 2);
+  assert.deepEqual(recordedReadInputs[1], {
+    agentId: "agent-1",
+    childConversationId: childId,
+    maxEntries: 2_000,
+    maxBytes: 16 * 1024 * 1024,
+    fullToolOutput: true,
+  });
+  const loadingAllBtn = collectAll(treeLoading, (n) => n.props.testID === "subagent-load-all")[0];
+  const loadingEarlierBtn = collectAll(treeLoading, (n) => n.props.testID === "subagent-load-earlier")[0];
+  assert.equal(loadingAllBtn?.props.busy, true);
+  assert.equal(loadingEarlierBtn?.props.disabled, true);
+  (loadingAllBtn?.props.onPress as () => void)();
+  assert.equal(recordedReadInputs.length, 2, "rapid double-click while fetching must not fire duplicate RPC");
+
+  // Resolve full trace: banner disappears, all 154 trace rows render (prompt + 24 KiB reply deduped), reset button appears
+  deferredFull.resolve({
+    summary: makeSummary(),
+    prompt: promptBody,
+    finalReply: reply24k,
+    truncated: false,
+    totalEntries: 156,
+    byteTruncated: false,
+    entryTruncated: false,
+    transcriptBytes: 180 * 1024,
+    loadedBytes: 180 * 1024,
+    canLoadMore: false,
+    entries: fullEntries,
+  });
+  await flush();
+  const treeFull = renderDetail();
+  assert.equal(collectAll(treeFull, (n) => n.props.testID === "subagent-trace-truncated-banner").length, 0);
+  const traceSectionFull = collectAll(treeFull, (n) => n.type === "SectionTitleFrame" && n.props.title === "subagentTrace")[0];
+  assert.equal(traceSectionFull?.props.meta, "154");
+  const resetBtn = collectAll(treeFull, (n) => n.props.testID === "subagent-reset-window")[0];
+  assert.ok(resetBtn);
+
+  // Clicking "Latest 120 only" resets back to lightweight default window (and zero-extra-key RPC payload)
+  queryStore.clear();
+  (resetBtn.props.onPress as () => void)();
+  renderDetail();
+  await flush();
+  assert.deepEqual(recordedReadInputs.at(-1), { agentId: "agent-1", childConversationId: childId });
+  const treeReset = renderDetail();
+  assert.equal(collectAll(treeReset, (n) => n.props.testID === "subagent-trace-truncated-banner").length, 1);
+  assert.equal(collectAll(treeReset, (n) => n.props.testID === "subagent-reset-window").length, 0);
+
+  // 3. Scenario: > 512 KiB log progressive "Load earlier" updates full summary stats & clears banner
+  resetInstances();
+  resetQueries();
+  readResponder = async (input) => {
+    if (input.maxBytes === 4 * 1024 * 1024) {
+      return {
+        summary: makeSummary({ status: "running", stepCount: 60, toolCallCount: 60, outputTokens: 30_000 }),
+        prompt: "Large brief",
+        finalReply: null,
+        truncated: false,
+        totalEntries: 121,
+        byteTruncated: false,
+        entryTruncated: false,
+        transcriptBytes: 1_200 * 1024,
+        loadedBytes: 1_200 * 1024,
+        canLoadMore: false,
+        entries: Array.from({ length: 121 }, (_, idx): SubagentEntry => ({
+          kind: "thinking",
+          stepIndex: idx + 1,
+          createdAt: null,
+          text: `thought-${idx + 1}`,
+        })),
+      };
+    }
+    return {
+      summary: makeSummary({ status: "running", stepCount: 25, toolCallCount: 25, outputTokens: 12_500 }),
+      prompt: "Large brief",
+      finalReply: null,
+      truncated: true,
+      totalEntries: 50,
+      byteTruncated: true,
+      entryTruncated: false,
+      transcriptBytes: 1_200 * 1024,
+      loadedBytes: 512 * 1024,
+      canLoadMore: true,
+      entries: Array.from({ length: 50 }, (_, idx): SubagentEntry => ({
+        kind: "thinking",
+        stepIndex: idx + 1,
+        createdAt: null,
+        text: `tail-${idx + 1}`,
+      })),
+    };
+  };
+
+  renderDetail(makeSummary({ status: "running", stepCount: 25, toolCallCount: 25, outputTokens: 12_500 }));
+  await flush();
+  assert.equal(lastRefetchInterval, 3_000);
+  const treeByteDefault = renderDetail(makeSummary({ status: "running", stepCount: 25, toolCallCount: 25, outputTokens: 12_500 }));
+  const byteBanner = collectAll(treeByteDefault, (n) => n.props.testID === "subagent-trace-truncated-banner");
+  assert.ok(collectText(byteBanner).includes('subagentTruncatedBytes:{"shown":50,"loaded":"512 KiB","totalSize":"1.2 MiB"}'));
+  const earlierBtn = collectAll(treeByteDefault, (n) => n.props.testID === "subagent-load-earlier")[0];
+  assert.ok(earlierBtn);
+  (earlierBtn.props.onPress as () => void)();
+  renderDetail(makeSummary({ status: "running", stepCount: 25, toolCallCount: 25, outputTokens: 12_500 }));
+  await flush();
+  assert.deepEqual(recordedReadInputs.at(-1), {
+    agentId: "agent-1",
+    childConversationId: childId,
+    maxEntries: 360,
+    maxBytes: 4 * 1024 * 1024,
+  });
+  const treeByteExpanded = renderDetail(makeSummary({ status: "running", stepCount: 25, toolCallCount: 25, outputTokens: 12_500 }));
+  assert.equal(lastRefetchInterval, 5_000, "running expanded detail view must relax polling to 5_000 ms");
+  assert.equal(collectAll(treeByteExpanded, (n) => n.props.testID === "subagent-trace-truncated-banner").length, 0);
+  const badgeLabels = collectAll(treeByteExpanded, (n) => n.type === "BadgeFrame").map((n) => String(n.props.label ?? ""));
+  assert.ok(badgeLabels.some((label) => label.includes('subagentSteps:{"count":60}')), "header steps must reflect full summary");
+  assert.ok(badgeLabels.some((label) => label.includes('subagentTokens:{"amount":"30.0k"}')), "header tokens must reflect full summary");
+
+  // 4. Scenario: > 2,000 entries hard cap (canLoadMore: false) shows honest cap banner with NO dead load buttons + reset button
+  resetInstances();
+  resetQueries();
+  readResponder = async (input) => {
+    if (input.maxEntries === 2_000) {
+      return {
+        summary: makeSummary(),
+        prompt: null,
+        finalReply: null,
+        truncated: true,
+        totalEntries: 2_350,
+        byteTruncated: false,
+        entryTruncated: true,
+        transcriptBytes: 300 * 1024,
+        loadedBytes: 300 * 1024,
+        canLoadMore: false,
+        entries: Array.from({ length: 2_000 }, (_, idx): SubagentEntry => ({
+          kind: "thinking",
+          stepIndex: idx + 1,
+          createdAt: null,
+          text: `t-${idx}`,
+        })),
+      };
+    }
+    return {
+      summary: makeSummary(),
+      prompt: null,
+      finalReply: null,
+      truncated: true,
+      totalEntries: 2_350,
+      byteTruncated: false,
+      entryTruncated: true,
+      transcriptBytes: 300 * 1024,
+      loadedBytes: 300 * 1024,
+      canLoadMore: true,
+      entries: Array.from({ length: 120 }, (_, idx): SubagentEntry => ({
+        kind: "thinking",
+        stepIndex: idx + 1,
+        createdAt: null,
+        text: `t-${idx}`,
+      })),
+    };
+  };
+  renderDetail();
+  await flush();
+  const capInitTree = renderDetail();
+  (collectAll(capInitTree, (n) => n.props.testID === "subagent-load-all")[0]!.props.onPress as () => void)();
+  renderDetail();
+  await flush();
+  const capMaxTree = renderDetail();
+  const capBanner = collectAll(capMaxTree, (n) => n.props.testID === "subagent-trace-truncated-banner");
+  assert.equal(capBanner.length, 1);
+  assert.ok(collectText(capBanner).includes('subagentTruncatedCapEntries:{"shown":2000,"total":2350}'));
+  assert.equal(collectAll(capMaxTree, (n) => n.props.testID === "subagent-load-earlier").length, 0);
+  assert.equal(collectAll(capMaxTree, (n) => n.props.testID === "subagent-load-all").length, 0);
+  assert.equal(collectAll(capMaxTree, (n) => n.props.testID === "subagent-reset-window").length, 1);
+
+  // 5. Scenario: Single truncated tool_call expands full output on click (keeping busy button while in-flight), and shows gentle 16 KiB cap note if still truncated
+  resetInstances();
+  resetQueries();
+  const deferredFullOutput = Promise.withResolvers<SubagentDetail>();
+  readResponder = async (input) => {
+    if (input.fullToolOutput === true) {
+      return deferredFullOutput.promise;
+    }
+    return {
+      summary: makeSummary({ stepCount: 2, toolCallCount: 2 }),
+      prompt: null,
+      finalReply: null,
+      truncated: false,
+      totalEntries: 2,
+      byteTruncated: false,
+      entryTruncated: false,
+      transcriptBytes: 30_000,
+      loadedBytes: 30_000,
+      canLoadMore: false,
+      entries: [
+        {
+          kind: "tool_call",
+          stepIndex: 1,
+          createdAt: null,
+          name: "run_command",
+          summary: "medium cmd",
+          output: "TRUNCATED_1200…",
+          outputTruncated: true,
+          status: "completed",
+        },
+        {
+          kind: "tool_call",
+          stepIndex: 2,
+          createdAt: null,
+          name: "run_command",
+          summary: "giant cmd",
+          output: "TRUNCATED_GIANT…",
+          outputTruncated: true,
+          status: "completed",
+        },
+      ],
+    };
+  };
+  renderDetail(makeSummary({ stepCount: 2, toolCallCount: 2 }));
+  await flush();
+  const toolTreeCollapsed = renderDetail(makeSummary({ stepCount: 2, toolCallCount: 2 }));
+  assert.equal(collectAll(toolTreeCollapsed, (n) => n.props.testID === "subagent-trace-truncated-banner").length, 0);
+  // Expand both tool_call Pressables
+  const pressables = collectAll(toolTreeCollapsed, (n) => n.type === "Pressable");
+  assert.equal(pressables.length, 2);
+  (pressables[0]!.props.onPress as () => void)();
+  (pressables[1]!.props.onPress as () => void)();
+
+  const toolTreeExpanded = renderDetail(makeSummary({ stepCount: 2, toolCallCount: 2 }));
+  const fullOutButtons = collectAll(toolTreeExpanded, (n) => n.props.testID === "subagent-load-full-output");
+  assert.equal(fullOutButtons.length, 2);
+  // Click "Expand full output" -> while in-flight, button stays visible with busy=true and no premature 16 KiB cap note flashes
+  (fullOutButtons[0]!.props.onPress as () => void)();
+  const toolTreeLoadingFull = renderDetail(makeSummary({ stepCount: 2, toolCallCount: 2 }));
+  const loadingFullOutBtns = collectAll(toolTreeLoadingFull, (n) => n.props.testID === "subagent-load-full-output");
+  assert.equal(loadingFullOutBtns.length, 2);
+  assert.equal(loadingFullOutBtns[0]?.props.busy, true);
+  assert.equal(collectAll(toolTreeLoadingFull, (n) => n.props.testID === "subagent-tool-output-capped").length, 0);
+
+  deferredFullOutput.resolve({
+    summary: makeSummary({ stepCount: 2, toolCallCount: 2 }),
+    prompt: null,
+    finalReply: null,
+    truncated: false,
+    totalEntries: 2,
+    byteTruncated: false,
+    entryTruncated: false,
+    transcriptBytes: 30_000,
+    loadedBytes: 30_000,
+    canLoadMore: false,
+    entries: [
+      {
+        kind: "tool_call",
+        stepIndex: 1,
+        createdAt: null,
+        name: "run_command",
+        summary: "medium cmd",
+        output: "FULL_MEDIUM_OUTPUT",
+        outputTruncated: false,
+        status: "completed",
+      },
+      {
+        kind: "tool_call",
+        stepIndex: 2,
+        createdAt: null,
+        name: "run_command",
+        summary: "giant cmd",
+        output: "CAPPED_16K_OUTPUT…",
+        outputTruncated: true,
+        status: "completed",
+      },
+    ],
+  });
+  await flush();
+  assert.deepEqual(recordedReadInputs.at(-1), {
+    agentId: "agent-1",
+    childConversationId: childId,
+    fullToolOutput: true,
+  });
+  const toolTreeAfterFull = renderDetail(makeSummary({ stepCount: 2, toolCallCount: 2 }));
+  assert.equal(collectAll(toolTreeAfterFull, (n) => n.props.testID === "subagent-load-full-output").length, 0);
+  const cappedHints = collectAll(toolTreeAfterFull, (n) => n.props.testID === "subagent-tool-output-capped");
+  assert.equal(cappedHints.length, 1, "only the >16 KiB tool output should show the 16 KiB cap note");
+  assert.ok(collectText(toolTreeAfterFull).includes("FULL_MEDIUM_OUTPUT"));
+  assert.equal(collectAll(toolTreeAfterFull, (n) => n.props.testID === "subagent-reset-window").length, 1);
+
+  // 6. Scenario: Legacy peer response omitting all optional metadata fields falls back cleanly
+  resetInstances();
+  resetQueries();
+  readResponder = async () => ({
+    summary: makeSummary(),
+    prompt: null,
+    finalReply: null,
+    truncated: true,
+    entries: [{ kind: "thinking", stepIndex: 1, createdAt: null, text: "legacy" }],
+  });
+  renderDetail();
+  await flush();
+  const legacyTree = renderDetail();
+  const legacyBanner = collectAll(legacyTree, (n) => n.props.testID === "subagent-trace-truncated-banner");
+  assert.equal(legacyBanner.length, 1);
+  assert.ok(collectText(legacyBanner).includes("subagentTruncated"));
+
+  // 7. Scenario: 16 MiB byte hard cap (canLoadMore: false) hides load buttons, shows reset, and switching childConversationId resets back to default zero-extra-key RPC
+  resetInstances();
+  resetQueries();
+  const secondChildId = uuidFor(602);
+  readResponder = async (input) => {
+    if (input.childConversationId === secondChildId) {
+      return {
+        summary: makeSummary({ conversationId: secondChildId, role: "next-worker" }),
+        prompt: null,
+        finalReply: null,
+        truncated: false,
+        totalEntries: 1,
+        byteTruncated: false,
+        entryTruncated: false,
+        transcriptBytes: 512,
+        loadedBytes: 512,
+        canLoadMore: false,
+        entries: [{ kind: "thinking", stepIndex: 1, createdAt: null, text: "second" }],
+      };
+    }
+    return {
+      summary: makeSummary(),
+      prompt: null,
+      finalReply: null,
+      truncated: true,
+      totalEntries: 400,
+      byteTruncated: true,
+      entryTruncated: false,
+      transcriptBytes: 20 * 1024 * 1024,
+      loadedBytes: 16 * 1024 * 1024,
+      canLoadMore: false,
+      entries: [{ kind: "thinking", stepIndex: 1, createdAt: null, text: "at-cap" }],
+    };
+  };
+  renderDetail();
+  await flush();
+  const byteCapTree = renderDetail();
+  const byteCapBanner = collectAll(byteCapTree, (n) => n.props.testID === "subagent-trace-truncated-banner");
+  assert.equal(byteCapBanner.length, 1);
+  assert.ok(collectText(byteCapBanner).includes('subagentTruncatedCapBytes:{"shown":1,"loaded":"16 MiB","totalSize":"20 MiB"}'));
+  assert.equal(collectAll(byteCapTree, (n) => n.props.testID === "subagent-load-earlier").length, 0);
+  assert.equal(collectAll(byteCapTree, (n) => n.props.testID === "subagent-load-all").length, 0);
+  assert.equal(collectAll(byteCapTree, (n) => n.props.testID === "subagent-reset-window").length, 1);
+
+  // Switch conversationId -> traceWindow resets back to default without extra RPC fields
+  renderDetail(makeSummary({ conversationId: secondChildId, role: "next-worker" }));
+  await flush();
+  assert.deepEqual(recordedReadInputs.at(-1), { agentId: "agent-1", childConversationId: secondChildId });
+
+  // 8. Verify bilingual en + zh-CN messages exist for all new trace-loading keys
+  const messagesSource = await readFile(path.join(process.cwd(), "plugins/antigravity-accounts/client/messages.ts"), "utf8");
+  for (const key of [
+    "subagentTruncatedEntries",
+    "subagentTruncatedBytes",
+    "subagentTruncatedCapEntries",
+    "subagentTruncatedCapBytes",
+    "subagentTruncatedCapFallback",
+    "subagentLoadEarlier",
+    "subagentLoadAll",
+    "subagentResetWindow",
+    "subagentLoadFullOutput",
+    "subagentToolOutputCapped",
+  ]) {
+    const matches = messagesSource.match(new RegExp(`\\b${key}:`, "g")) ?? [];
+    assert.equal(matches.length, 2, `expected en and zh-CN translations for ${key}`);
   }
 });

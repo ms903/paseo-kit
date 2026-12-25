@@ -11,12 +11,17 @@ import {
   cleanArg,
   cleanString,
   cleanStringList,
+  DEFAULT_SUBAGENT_TAIL_BYTES,
+  DEFAULT_TOOL_OUTPUT_CHARS,
   extractConversationIds,
   extractSwarmWorkers,
   listSubagents,
   MAX_SUBAGENT_DEPTH,
   MAX_SUBAGENT_ENTRIES,
+  MAX_SUBAGENT_FULL_ENTRIES,
+  MAX_SUBAGENT_READ_BYTES,
   MAX_SUBAGENTS,
+  MAX_TOOL_OUTPUT_CHARS,
   readSubagent,
   stripToolHeader,
   subagentUuid,
@@ -32,10 +37,18 @@ type Paseo = PluginHandlerContext["paseo"];
 const DIR_FLAGS = fs.O_RDONLY | fs.O_DIRECTORY | fs.O_NOFOLLOW;
 const FILE_FLAGS = fs.O_RDONLY | fs.O_NOFOLLOW | fs.O_NONBLOCK;
 
-const TAIL_BUDGET_BYTES = 512 * 1024;
+const TAIL_BUDGET_BYTES = DEFAULT_SUBAGENT_TAIL_BYTES;
 const HEAD_CHUNK_BYTES = 64 * 1024;
 const META_FILE_MAX_BYTES = 256 * 1024;
 const FRESH_ACTIVE_MS = 15 * 60 * 1000;
+export const MAX_ENTRIES_TEXT_BYTES = 4 * 1024 * 1024;
+const ELLIPSIS = "…";
+const ELLIPSIS_BYTES = Buffer.byteLength(ELLIPSIS, "utf8");
+
+function clampInt(value: number | undefined, min: number, max: number, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(value)));
+}
 
 export class UnsafeSubagentPathError extends Error {
   constructor(message = "Symbolic or hard links are not allowed inside subagent directories.") {
@@ -105,6 +118,8 @@ interface TranscriptSlice {
   mtimeMs: number | null;
   birthtimeMs: number | null;
   truncated: boolean;
+  transcriptBytes: number;
+  loadedBytes: number;
   lines: string[];
   headFirstLine: string | null;
 }
@@ -113,7 +128,9 @@ async function readTranscriptFile(
   resolvedBrain: string,
   conversationId: string,
   includeHeadWhenTruncated: boolean,
+  maxBytes = TAIL_BUDGET_BYTES,
 ): Promise<TranscriptSlice> {
+  const effectiveMaxBytes = clampInt(maxBytes, DEFAULT_SUBAGENT_TAIL_BYTES, MAX_SUBAGENT_READ_BYTES, TAIL_BUDGET_BYTES);
   const segments = brainSegments(resolvedBrain, conversationId, [".system_generated", "logs"]);
   try {
     return await inDirectory("/", segments, async (dir) => {
@@ -131,8 +148,9 @@ async function readTranscriptFile(
         if (!stat.isFile() || stat.nlink !== 1) {
           throw new UnsafeSubagentPathError("Subagent transcript must be a single-linked regular file.");
         }
-        const truncated = stat.size > TAIL_BUDGET_BYTES;
-        const count = Math.min(stat.size, TAIL_BUDGET_BYTES);
+        const transcriptBytes = stat.size;
+        const truncated = stat.size > effectiveMaxBytes;
+        const count = Math.min(stat.size, effectiveMaxBytes);
         const offset = stat.size - count;
         const buffer = Buffer.alloc(count);
         let readBytes = 0;
@@ -180,6 +198,8 @@ async function readTranscriptFile(
           mtimeMs: stat.mtimeMs,
           birthtimeMs: stat.birthtimeMs || stat.mtimeMs,
           truncated,
+          transcriptBytes,
+          loadedBytes: readBytes,
           lines,
           headFirstLine,
         };
@@ -195,6 +215,8 @@ async function readTranscriptFile(
         mtimeMs: null,
         birthtimeMs: null,
         truncated: false,
+        transcriptBytes: 0,
+        loadedBytes: 0,
         lines: [],
         headFirstLine: null,
       };
@@ -386,6 +408,91 @@ function sliceChars(text: string, maxChars: number): string {
   return `${text.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
 }
 
+function truncateUtf8WithEllipsis(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  if (maxBytes < ELLIPSIS_BYTES) return sliceUtf8(text, Math.max(0, maxBytes));
+  const prefix = sliceUtf8(text, maxBytes - ELLIPSIS_BYTES).trimEnd();
+  return prefix ? `${prefix}${ELLIPSIS}` : ELLIPSIS;
+}
+
+function entryTextBytes(entry: SubagentEntry): number {
+  if (entry.kind === "tool_call") {
+    return (
+      Buffer.byteLength(entry.name, "utf8") +
+      (entry.summary ? Buffer.byteLength(entry.summary, "utf8") : 0) +
+      (entry.output ? Buffer.byteLength(entry.output, "utf8") : 0)
+    );
+  }
+  return Buffer.byteLength(entry.text, "utf8");
+}
+
+export function enforceEntriesTextBudget(
+  entries: SubagentEntry[],
+  maxBytes = MAX_ENTRIES_TEXT_BYTES,
+): SubagentEntry[] {
+  let totalBytes = 0;
+  for (const entry of entries) {
+    totalBytes += entryTextBytes(entry);
+  }
+  if (totalBytes <= maxBytes) return entries;
+
+  const next = entries.map((entry) => ({ ...entry }));
+  let excess = totalBytes - maxBytes;
+
+  const trimBodyPass = (floorBytes: number) => {
+    for (let i = 0; i < next.length && excess > 0; i++) {
+      const entry = next[i]!;
+      if (entry.kind === "tool_call") {
+        if (!entry.output) continue;
+        const currentBytes = Buffer.byteLength(entry.output, "utf8");
+        if (currentBytes <= floorBytes) continue;
+        const targetBytes = Math.max(floorBytes, currentBytes - excess);
+        const trimmed = truncateUtf8WithEllipsis(entry.output, targetBytes);
+        const newBytes = Buffer.byteLength(trimmed, "utf8");
+        if (newBytes < currentBytes) {
+          entry.output = trimmed;
+          entry.outputTruncated = true;
+          excess -= currentBytes - newBytes;
+        }
+      } else {
+        const currentBytes = Buffer.byteLength(entry.text, "utf8");
+        if (currentBytes <= floorBytes) continue;
+        const targetBytes = Math.max(floorBytes, currentBytes - excess);
+        const trimmed = truncateUtf8WithEllipsis(entry.text, targetBytes);
+        const newBytes = Buffer.byteLength(trimmed, "utf8");
+        if (newBytes < currentBytes) {
+          entry.text = trimmed;
+          excess -= currentBytes - newBytes;
+        }
+      }
+    }
+  };
+
+  // Trim oldest entries first while preserving readable prefixes so newest steps remain intact.
+  trimBodyPass(512);
+  if (excess > 0) trimBodyPass(128);
+  if (excess > 0) trimBodyPass(32);
+
+  // Fallback for adversarial multi-byte tool summaries when body floors alone cannot satisfy the cap.
+  if (excess > 0) {
+    for (let i = 0; i < next.length && excess > 0; i++) {
+      const entry = next[i]!;
+      if (entry.kind !== "tool_call" || !entry.summary) continue;
+      const currentBytes = Buffer.byteLength(entry.summary, "utf8");
+      if (currentBytes <= 64) continue;
+      const targetBytes = Math.max(64, currentBytes - excess);
+      const trimmed = truncateUtf8WithEllipsis(entry.summary, targetBytes);
+      const newBytes = Buffer.byteLength(trimmed, "utf8");
+      if (newBytes < currentBytes) {
+        entry.summary = trimmed;
+        excess -= currentBytes - newBytes;
+      }
+    }
+  }
+
+  return next;
+}
+
 function oneLine(text: string | null | undefined, maxChars: number): string | null {
   if (!text) return null;
   const collapsed = text.replace(/\s+/g, " ").trim();
@@ -552,7 +659,16 @@ async function discoverDirectChildren(
   const [transcript, subagentFiles, swarmMembers] = await Promise.all([
     readTranscriptFile(resolvedBrain, parentId, false).catch((err) => {
       if (err instanceof UnsafeSubagentPathError) {
-        return { exists: false, mtimeMs: null, birthtimeMs: null, truncated: false, lines: [], headFirstLine: null };
+        return {
+          exists: false,
+          mtimeMs: null,
+          birthtimeMs: null,
+          truncated: false,
+          transcriptBytes: 0,
+          loadedBytes: 0,
+          lines: [],
+          headFirstLine: null,
+        };
       }
       throw err;
     }),
@@ -795,12 +911,10 @@ async function discoverDirectChildren(
   return order.map((id) => seeds.get(id)!);
 }
 
-interface ParsedChild {
-  summary: SubagentSummary;
-  prompt: string | null;
-  finalReply: string | null;
-  truncated: boolean;
-  entries: SubagentEntry[];
+interface ParseChildOptions {
+  includeEntries: boolean;
+  maxEntries?: number;
+  fullToolOutput?: boolean;
 }
 
 const INPUT_ROW_TYPES = new Set([
@@ -812,7 +926,20 @@ const INPUT_ROW_TYPES = new Set([
   "USER",
 ]);
 
-function parseChildTranscript(seed: SpawnSeed, slice: TranscriptSlice, includeEntries: boolean, nowMs: number): ParsedChild {
+function parseChildTranscript(
+  seed: SpawnSeed,
+  slice: TranscriptSlice,
+  options: ParseChildOptions,
+  nowMs: number,
+): SubagentDetail {
+  const { includeEntries } = options;
+  const effectiveMaxEntries = clampInt(
+    options.maxEntries,
+    MAX_SUBAGENT_ENTRIES,
+    MAX_SUBAGENT_FULL_ENTRIES,
+    MAX_SUBAGENT_ENTRIES,
+  );
+  const toolOutputLimit = options.fullToolOutput ? MAX_TOOL_OUTPUT_CHARS : DEFAULT_TOOL_OUTPUT_CHARS;
   let firstPrompt: string | null = null;
   let userRequestPrompt: string | null = null;
   if (slice.headFirstLine) {
@@ -978,7 +1105,7 @@ function parseChildTranscript(seed: SpawnSeed, slice: TranscriptSlice, includeEn
             kind: "reply",
             stepIndex,
             createdAt,
-            text: sliceUtf8(content, 16_384),
+            text: sliceUtf8(content, 32_768),
           });
         }
       }
@@ -1007,6 +1134,7 @@ function parseChildTranscript(seed: SpawnSeed, slice: TranscriptSlice, includeEn
           name,
           summary: summary ? sliceChars(summary, 400) : null,
           output: null,
+          outputTruncated: false,
           status: rowStatus === "FAILED" || rowStatus === "ERROR" ? "failed" : "running",
         };
         pendingTools.push(toolEntry);
@@ -1021,7 +1149,14 @@ function parseChildTranscript(seed: SpawnSeed, slice: TranscriptSlice, includeEn
       const paired = pendingTools.shift();
       const cleanedOut = stripToolHeader(extractRowText(row.content));
       if (paired) {
-        paired.output = cleanedOut ? sliceChars(cleanedOut, 1_200) : null;
+        if (cleanedOut) {
+          const wasTruncated = cleanedOut.length > toolOutputLimit;
+          paired.output = wasTruncated ? sliceChars(cleanedOut, toolOutputLimit) : cleanedOut;
+          paired.outputTruncated = wasTruncated;
+        } else {
+          paired.output = null;
+          paired.outputTruncated = false;
+        }
         const failed =
           rowStatus === "FAILED" ||
           rowStatus === "ERROR" ||
@@ -1105,13 +1240,23 @@ function parseChildTranscript(seed: SpawnSeed, slice: TranscriptSlice, includeEn
   const createdAt = firstCreatedAt ?? seed.createdAt ?? (slice.birthtimeMs ? new Date(slice.birthtimeMs).toISOString() : null);
   const updatedAt = lastCreatedAt ?? (slice.mtimeMs ? new Date(slice.mtimeMs).toISOString() : createdAt);
 
-  let truncated = slice.truncated;
+  const totalEntries = allEntries.length;
+  const byteTruncated = slice.truncated;
+  const entryTruncated = includeEntries && allEntries.length > effectiveMaxEntries;
+  const truncated = Boolean(byteTruncated || entryTruncated);
+  const canLoadMore = Boolean(
+    (byteTruncated && slice.loadedBytes < MAX_SUBAGENT_READ_BYTES) ||
+    (entryTruncated && effectiveMaxEntries < MAX_SUBAGENT_FULL_ENTRIES),
+  );
+
   let entries = allEntries;
-  if (includeEntries && allEntries.length > MAX_SUBAGENT_ENTRIES) {
-    truncated = true;
+  if (entryTruncated) {
     entries = allEntries[0]?.kind === "message"
-      ? [allEntries[0], ...allEntries.slice(-(MAX_SUBAGENT_ENTRIES - 1))]
-      : allEntries.slice(-MAX_SUBAGENT_ENTRIES);
+      ? [allEntries[0], ...allEntries.slice(-(effectiveMaxEntries - 1))]
+      : allEntries.slice(-effectiveMaxEntries);
+  }
+  if (includeEntries && entries.length > 0) {
+    entries = enforceEntriesTextBudget(entries);
   }
 
   const summary: SubagentSummary = {
@@ -1137,6 +1282,12 @@ function parseChildTranscript(seed: SpawnSeed, slice: TranscriptSlice, includeEn
     prompt: effectivePrompt ? sliceUtf8(effectivePrompt, 16_384) : null,
     finalReply,
     truncated,
+    totalEntries,
+    byteTruncated,
+    entryTruncated,
+    transcriptBytes: slice.transcriptBytes,
+    loadedBytes: slice.loadedBytes,
+    canLoadMore,
     entries,
   };
 }
@@ -1218,13 +1369,22 @@ export function registerSubagents(server: PluginServerContext, brain: string, pr
     const items = await Promise.all(ordered.map(async (seed) => {
       try {
         const slice = await readTranscriptFile(resolvedBrain, seed.conversationId, false);
-        return parseChildTranscript(seed, slice, false, nowMs).summary;
+        return parseChildTranscript(seed, slice, { includeEntries: false }, nowMs).summary;
       } catch (error) {
         if (error instanceof UnsafeSubagentPathError) {
           return parseChildTranscript(
             { ...seed, killedOrStopped: true },
-            { exists: false, mtimeMs: null, birthtimeMs: null, truncated: false, lines: [], headFirstLine: null },
-            false,
+            {
+              exists: false,
+              mtimeMs: null,
+              birthtimeMs: null,
+              truncated: false,
+              transcriptBytes: 0,
+              loadedBytes: 0,
+              lines: [],
+              headFirstLine: null,
+            },
+            { includeEntries: false },
             nowMs,
           ).summary;
         }
@@ -1242,7 +1402,8 @@ export function registerSubagents(server: PluginServerContext, brain: string, pr
     return { status: "ready", rootConversationId, items };
   });
 
-  server.handle(readSubagent, async ({ agentId, childConversationId }, { paseo }): Promise<SubagentDetail> => {
+  server.handle(readSubagent, async (input, { paseo }): Promise<SubagentDetail> => {
+    const { agentId, childConversationId, maxEntries, maxBytes, fullToolOutput } = input;
     if (process.platform !== "linux") {
       throw new Error("Subagent inspection requires a Linux daemon.");
     }
@@ -1254,6 +1415,20 @@ export function registerSubagents(server: PluginServerContext, brain: string, pr
     if (!rootConversationId) {
       throw new Error("This Antigravity session has not started a conversation yet.");
     }
+
+    const effectiveMaxBytes = clampInt(
+      maxBytes,
+      DEFAULT_SUBAGENT_TAIL_BYTES,
+      MAX_SUBAGENT_READ_BYTES,
+      DEFAULT_SUBAGENT_TAIL_BYTES,
+    );
+    const effectiveMaxEntries = clampInt(
+      maxEntries,
+      MAX_SUBAGENT_ENTRIES,
+      MAX_SUBAGENT_FULL_ENTRIES,
+      MAX_SUBAGENT_ENTRIES,
+    );
+    const effectiveFullToolOutput = fullToolOutput === true;
 
     const nowMs = Date.now();
     const { byId, resolvedBrain } = await scanSubagentTree(brain, rootConversationId, nowMs);
@@ -1268,8 +1443,17 @@ export function registerSubagents(server: PluginServerContext, brain: string, pr
       if (error instanceof UnsafeSubagentPathError) throw error;
       if (!isMissingError(error)) throw error;
     });
-    const slice = await readTranscriptFile(resolvedBrain, childConversationId, true);
-    const parsed = parseChildTranscript(seed, slice, true, nowMs);
+    const slice = await readTranscriptFile(resolvedBrain, childConversationId, true, effectiveMaxBytes);
+    const parsed = parseChildTranscript(
+      seed,
+      slice,
+      {
+        includeEntries: true,
+        maxEntries: effectiveMaxEntries,
+        fullToolOutput: effectiveFullToolOutput,
+      },
+      nowMs,
+    );
 
     const recheck = await checkManagedSession(paseo, profiles, agentId);
     if (!recheck.available || recheck.rootConversationId !== rootConversationId) {

@@ -20,7 +20,11 @@ import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-na
 import { z } from "zod";
 import { isAgy } from "../shared/accounts";
 import {
+  DEFAULT_SUBAGENT_TAIL_BYTES,
   listSubagents,
+  MAX_SUBAGENT_ENTRIES,
+  MAX_SUBAGENT_FULL_ENTRIES,
+  MAX_SUBAGENT_READ_BYTES,
   readSubagent,
   type SubagentEntry,
   type SubagentListStatus,
@@ -283,18 +287,107 @@ export function subagentListRefetchInterval({
   return false;
 }
 
+export interface TraceReadWindow {
+  maxEntries: number;
+  maxBytes: number;
+  fullToolOutput: boolean;
+}
+
+const BASE_MAX_ENTRIES = MAX_SUBAGENT_ENTRIES ?? 120;
+const FULL_MAX_ENTRIES = MAX_SUBAGENT_FULL_ENTRIES ?? 2_000;
+const BASE_MAX_BYTES = DEFAULT_SUBAGENT_TAIL_BYTES ?? 512 * 1024;
+const FULL_MAX_BYTES = MAX_SUBAGENT_READ_BYTES ?? 16 * 1024 * 1024;
+const EARLIER_ENTRY_STEPS = [BASE_MAX_ENTRIES, 360, 840, FULL_MAX_ENTRIES] as const;
+const EARLIER_BYTE_STEPS = [BASE_MAX_BYTES, 4 * 1024 * 1024, FULL_MAX_BYTES] as const;
+
+export const DEFAULT_TRACE_WINDOW: TraceReadWindow = {
+  maxEntries: BASE_MAX_ENTRIES,
+  maxBytes: BASE_MAX_BYTES,
+  fullToolOutput: false,
+};
+
+export const FULL_TRACE_WINDOW: TraceReadWindow = {
+  maxEntries: FULL_MAX_ENTRIES,
+  maxBytes: FULL_MAX_BYTES,
+  fullToolOutput: true,
+};
+
+export function isDefaultTraceWindow(traceWindow: TraceReadWindow): boolean {
+  return (
+    traceWindow.maxEntries === BASE_MAX_ENTRIES &&
+    traceWindow.maxBytes === BASE_MAX_BYTES &&
+    !traceWindow.fullToolOutput
+  );
+}
+
+function isMaxTraceWindow(traceWindow: TraceReadWindow): boolean {
+  return traceWindow.maxEntries >= FULL_MAX_ENTRIES && traceWindow.maxBytes >= FULL_MAX_BYTES;
+}
+
+export function nextEarlierTraceWindow(current: TraceReadWindow): TraceReadWindow {
+  const nextEntries = EARLIER_ENTRY_STEPS.find((step) => step > current.maxEntries) ?? FULL_MAX_ENTRIES;
+  const nextBytes = EARLIER_BYTE_STEPS.find((step) => step > current.maxBytes) ?? FULL_MAX_BYTES;
+  return {
+    maxEntries: nextEntries,
+    maxBytes: nextBytes,
+    fullToolOutput: current.fullToolOutput,
+  };
+}
+
+export function buildReadSubagentInput(
+  agentId: string,
+  childConversationId: string,
+  traceWindow: TraceReadWindow,
+): {
+  agentId: string;
+  childConversationId: string;
+  maxEntries?: number;
+  maxBytes?: number;
+  fullToolOutput?: boolean;
+} {
+  if (isDefaultTraceWindow(traceWindow)) {
+    return { agentId, childConversationId };
+  }
+  const input: {
+    agentId: string;
+    childConversationId: string;
+    maxEntries?: number;
+    maxBytes?: number;
+    fullToolOutput?: boolean;
+  } = { agentId, childConversationId };
+  if (traceWindow.maxEntries > BASE_MAX_ENTRIES) input.maxEntries = traceWindow.maxEntries;
+  if (traceWindow.maxBytes > BASE_MAX_BYTES) input.maxBytes = traceWindow.maxBytes;
+  if (traceWindow.fullToolOutput) input.fullToolOutput = true;
+  return input;
+}
+
+export function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes >= 1024 * 1024) {
+    const mib = bytes / (1024 * 1024);
+    return `${mib.toFixed(1).replace(/\.0$/, "")} MiB`;
+  }
+  if (bytes >= 1024) {
+    const kib = bytes / 1024;
+    return `${kib >= 100 ? Math.round(kib) : kib.toFixed(1).replace(/\.0$/, "")} KiB`;
+  }
+  return `${Math.round(bytes)} B`;
+}
+
 export function subagentDetailRefetchInterval({
   agentStatus,
   subagentStatus,
   hasData,
+  expandedWindow = false,
 }: {
   agentStatus: string | null | undefined;
   subagentStatus: SubagentStatus;
   hasData: boolean;
+  expandedWindow?: boolean;
 }): number | false {
   if (subagentStatus !== "running") return false;
   if (agentStatus === "closed" && hasData) return false;
-  return 3_000;
+  return expandedWindow ? 5_000 : 3_000;
 }
 
 interface SubagentsSignalState {
@@ -1460,7 +1553,7 @@ export function SubagentInspectorModal({
 
 /* ─────────────────────────── Detail Timeline Pane ─────────────────────────── */
 
-function SubagentDetailPane({
+export function SubagentDetailPane({
   theme,
   hostId,
   agentId,
@@ -1483,7 +1576,20 @@ function SubagentDetailPane({
   const agentStatus = useAgent(agentId, (agent) => agent.status);
   const fetchDetail = useRpc(readSubagent);
   const [promptExpanded, setPromptExpanded] = useState(false);
+  const [traceWindow, setTraceWindow] = useState<TraceReadWindow>(DEFAULT_TRACE_WINDOW);
+  const [pendingWindowAction, setPendingWindowAction] = useState<"earlier" | "all" | "fullOutput" | "reset" | null>(null);
+  const prevConversationIdRef = useRef(summary.conversationId);
 
+  useEffect(() => {
+    if (prevConversationIdRef.current !== summary.conversationId) {
+      prevConversationIdRef.current = summary.conversationId;
+      setTraceWindow(DEFAULT_TRACE_WINDOW);
+      setPendingWindowAction(null);
+      setPromptExpanded(false);
+    }
+  }, [summary.conversationId]);
+
+  const expandedWindow = !isDefaultTraceWindow(traceWindow);
   const detailQuery = useQuery({
     queryKey: [
       "kit-agy-subagent-detail",
@@ -1493,8 +1599,11 @@ function SubagentDetailPane({
       summary.status,
       summary.stepCount,
       summary.toolCallCount,
+      traceWindow.maxEntries,
+      traceWindow.maxBytes,
+      traceWindow.fullToolOutput,
     ],
-    queryFn: () => fetchDetail({ agentId, childConversationId: summary.conversationId }),
+    queryFn: () => fetchDetail(buildReadSubagentInput(agentId, summary.conversationId, traceWindow)),
     placeholderData: (previous) => previous,
     staleTime: 1_000,
     refetchInterval: (query) => {
@@ -1503,9 +1612,22 @@ function SubagentDetailPane({
         agentStatus,
         subagentStatus: currentStatus,
         hasData: !!query.state.data,
+        expandedWindow,
       });
     },
   });
+
+  useEffect(() => {
+    if (!detailQuery.isFetching) {
+      setPendingWindowAction(null);
+    }
+  }, [detailQuery.isFetching]);
+
+  const windowBusy = pendingWindowAction !== null && detailQuery.isFetching;
+  const fullToolOutputActive =
+    traceWindow.fullToolOutput &&
+    !detailQuery.isPlaceholderData &&
+    !(windowBusy && (pendingWindowAction === "fullOutput" || pendingWindowAction === "all"));
 
   const { refetch: refetchDetail } = detailQuery;
   const lastRefreshNonceRef = useRef(refreshNonce);
@@ -1538,6 +1660,30 @@ function SubagentDetailPane({
     }
   }
 
+  function handleLoadEarlier() {
+    if (windowBusy) return;
+    setPendingWindowAction("earlier");
+    setTraceWindow((prev) => nextEarlierTraceWindow(prev));
+  }
+
+  function handleLoadAll() {
+    if (windowBusy) return;
+    setPendingWindowAction("all");
+    setTraceWindow(FULL_TRACE_WINDOW);
+  }
+
+  function handleLoadFullOutput() {
+    if (windowBusy) return;
+    setPendingWindowAction("fullOutput");
+    setTraceWindow((prev) => (prev.fullToolOutput ? prev : { ...prev, fullToolOutput: true }));
+  }
+
+  function handleResetWindow() {
+    if (windowBusy) return;
+    setPendingWindowAction("reset");
+    setTraceWindow(DEFAULT_TRACE_WINDOW);
+  }
+
   // Avoid repeating the initial prompt or the final closing reply twice when rendering entries
   const traceEntries = (detail?.entries ?? []).filter((entry, index, arr) => {
     if (index === 0 && entry.kind === "message" && detail?.prompt && entry.text.trim() === detail.prompt.trim()) {
@@ -1553,6 +1699,74 @@ function SubagentDetailPane({
     }
     return true;
   });
+
+  const groupCounts = new Map<string, number>();
+  const traceEntryKeys = traceEntries.map((entry, idx) => {
+    if (entry.stepIndex !== null) {
+      const base = `${entry.kind}-${entry.stepIndex}`;
+      const seq = groupCounts.get(base) ?? 0;
+      groupCounts.set(base, seq + 1);
+      return `${base}-${seq}`;
+    }
+    return `${entry.kind}-tail-${traceEntries.length - 1 - idx}`;
+  });
+
+  const dedupedCount = Math.max(0, (detail?.entries.length ?? 0) - traceEntries.length);
+  const shownCount = traceEntries.length;
+  const totalVisibleEntries =
+    typeof detail?.totalEntries === "number"
+      ? Math.max(shownCount, detail.totalEntries - dedupedCount)
+      : undefined;
+
+  const canLoadMore = Boolean(
+    detail?.truncated &&
+    (detail.canLoadMore === true || (detail.canLoadMore === undefined && !isMaxTraceWindow(traceWindow))),
+  );
+  const showTruncatedBanner = Boolean(detail?.truncated);
+  const showResetWindow = Boolean(detail && (expandedWindow || (detail.truncated && !canLoadMore)));
+
+  const hasByteInfo =
+    detail?.byteTruncated === true &&
+    typeof detail.loadedBytes === "number" &&
+    typeof detail.transcriptBytes === "number" &&
+    detail.transcriptBytes > 0;
+  const hasEntryInfo =
+    detail?.byteTruncated === false &&
+    typeof totalVisibleEntries === "number" &&
+    totalVisibleEntries > 0;
+
+  let truncatedBannerBody = "";
+  if (detail?.truncated) {
+    if (canLoadMore) {
+      if (hasByteInfo) {
+        truncatedBannerBody = t("subagentTruncatedBytes", {
+          shown: shownCount,
+          loaded: formatByteSize(detail.loadedBytes!),
+          totalSize: formatByteSize(detail.transcriptBytes!),
+        });
+      } else if (hasEntryInfo) {
+        truncatedBannerBody = t("subagentTruncatedEntries", {
+          shown: shownCount,
+          total: totalVisibleEntries!,
+        });
+      } else {
+        truncatedBannerBody = t("subagentTruncated");
+      }
+    } else if (hasByteInfo) {
+      truncatedBannerBody = t("subagentTruncatedCapBytes", {
+        shown: shownCount,
+        loaded: formatByteSize(detail.loadedBytes!),
+        totalSize: formatByteSize(detail.transcriptBytes!),
+      });
+    } else if (hasEntryInfo) {
+      truncatedBannerBody = t("subagentTruncatedCapEntries", {
+        shown: shownCount,
+        total: totalVisibleEntries!,
+      });
+    } else {
+      truncatedBannerBody = t("subagentTruncatedCapFallback");
+    }
+  }
 
   return (
     <ScrollView
@@ -1691,9 +1905,72 @@ function SubagentDetailPane({
           icon="Activity"
           title={t("subagentTrace")}
           meta={detail ? String(traceEntries.length) : null}
+          trailing={
+            showResetWindow ? (
+              <Button
+                theme={theme}
+                testID="subagent-reset-window"
+                size="sm"
+                variant="ghost"
+                label={t("subagentResetWindow")}
+                busy={windowBusy && pendingWindowAction === "reset"}
+                disabled={windowBusy}
+                onPress={handleResetWindow}
+              />
+            ) : undefined
+          }
         />
 
-        {detail?.truncated ? <Notice theme={theme} tone="warning" body={t("subagentTruncated")} /> : null}
+        {showTruncatedBanner ? (
+          <View
+            testID="subagent-trace-truncated-banner"
+            accessibilityLiveRegion="polite"
+            style={{
+              padding: space.md + 2,
+              borderRadius: radius.md,
+              backgroundColor: k.tone("warning").soft,
+              borderWidth: 1,
+              borderColor: k.tone("warning").line,
+              gap: space.sm + 2,
+              minWidth: 0,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.md, minWidth: 0 }}>
+              <View style={{ paddingTop: 2 }}>
+                <Icon name="TriangleAlert" size={14} color={k.tone("warning").fg} />
+              </View>
+              <Text style={[font.small, { flex: 1, minWidth: 0, flexShrink: 1, color: k.c.fg }]}>
+                {truncatedBannerBody}
+              </Text>
+            </View>
+            {canLoadMore ? (
+              <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm, minWidth: 0 }}>
+                <Button
+                  theme={theme}
+                  testID="subagent-load-earlier"
+                  size="sm"
+                  variant="secondary"
+                  icon="ChevronUp"
+                  label={t("subagentLoadEarlier")}
+                  busy={windowBusy && pendingWindowAction === "earlier"}
+                  disabled={windowBusy}
+                  onPress={handleLoadEarlier}
+                />
+                <Button
+                  theme={theme}
+                  testID="subagent-load-all"
+                  size="sm"
+                  variant="primary"
+                  icon="List"
+                  label={t("subagentLoadAll")}
+                  busy={windowBusy && pendingWindowAction === "all"}
+                  disabled={windowBusy}
+                  onPress={handleLoadAll}
+                />
+              </View>
+            ) : null}
+          </View>
+        ) : null}
 
         {detailQuery.isPending && !detail ? (
           <View style={{ gap: space.sm }}>
@@ -1709,10 +1986,14 @@ function SubagentDetailPane({
           <View style={{ gap: space.sm, minWidth: 0 }}>
             {traceEntries.map((entry, idx) => (
               <TraceEntryRow
-                key={`${entry.kind}-${entry.stepIndex ?? idx}-${idx}`}
+                key={traceEntryKeys[idx]}
                 theme={theme}
                 entry={entry}
                 isLatest={idx >= traceEntries.length - 2 && liveSummary.status === "running"}
+                fullToolOutput={fullToolOutputActive}
+                loadingFullOutput={windowBusy && pendingWindowAction === "fullOutput"}
+                windowBusy={windowBusy}
+                onLoadFullOutput={handleLoadFullOutput}
               />
             ))}
           </View>
@@ -1726,10 +2007,18 @@ function TraceEntryRow({
   theme,
   entry,
   isLatest,
+  fullToolOutput = false,
+  loadingFullOutput = false,
+  windowBusy = false,
+  onLoadFullOutput,
 }: {
   theme: PluginTheme;
   entry: SubagentEntry;
   isLatest: boolean;
+  fullToolOutput?: boolean;
+  loadingFullOutput?: boolean;
+  windowBusy?: boolean;
+  onLoadFullOutput?: () => void;
 }) {
   const { t } = useTranslation(messages);
   const k = kit(theme);
@@ -1910,19 +2199,45 @@ function TraceEntryRow({
             </View>
           ) : null}
           {hasOutput ? (
-            <View
-              style={{
-                padding: 10,
-                borderRadius: radius.sm,
-                backgroundColor: k.c.well,
-                borderWidth: 1,
-                borderColor: k.c.lineSoft,
-                minWidth: 0,
-              }}
-            >
-              <Text selectable style={[font.caption, mono(), { color: k.c.fg, lineHeight: 17, flexShrink: 1 }]}>
-                {entry.output}
-              </Text>
+            <View style={{ gap: space.xs + 2, minWidth: 0 }}>
+              <View
+                style={{
+                  padding: 10,
+                  borderRadius: radius.sm,
+                  backgroundColor: k.c.well,
+                  borderWidth: 1,
+                  borderColor: k.c.lineSoft,
+                  minWidth: 0,
+                }}
+              >
+                <Text selectable style={[font.caption, mono(), { color: k.c.fg, lineHeight: 17, flexShrink: 1 }]}>
+                  {entry.output}
+                </Text>
+              </View>
+              {entry.outputTruncated ? (
+                fullToolOutput ? (
+                  <Text
+                    testID="subagent-tool-output-capped"
+                    style={[font.caption, { color: k.c.muted, flexShrink: 1 }]}
+                  >
+                    {t("subagentToolOutputCapped")}
+                  </Text>
+                ) : onLoadFullOutput ? (
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm, minWidth: 0 }}>
+                    <Button
+                      theme={theme}
+                      testID="subagent-load-full-output"
+                      size="sm"
+                      variant="secondary"
+                      icon="Maximize2"
+                      label={t("subagentLoadFullOutput")}
+                      busy={loadingFullOutput}
+                      disabled={windowBusy}
+                      onPress={onLoadFullOutput}
+                    />
+                  </View>
+                ) : null
+              ) : null}
             </View>
           ) : null}
         </View>

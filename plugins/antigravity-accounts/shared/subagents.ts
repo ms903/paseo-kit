@@ -5,6 +5,11 @@ import { entityId } from "./accounts";
 export const MAX_SUBAGENTS = 48;
 export const MAX_SUBAGENT_DEPTH = 4;
 export const MAX_SUBAGENT_ENTRIES = 120;
+export const DEFAULT_SUBAGENT_TAIL_BYTES = 512 * 1024;
+export const MAX_SUBAGENT_READ_BYTES = 16 * 1024 * 1024;
+export const MAX_SUBAGENT_FULL_ENTRIES = 2_000;
+export const DEFAULT_TOOL_OUTPUT_CHARS = 1_200;
+export const MAX_TOOL_OUTPUT_CHARS = 16_384;
 
 export const subagentUuid = z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
 
@@ -52,14 +57,15 @@ export const subagentEntry = z.discriminatedUnion("kind", [
     createdAt: z.string().max(80).nullable(),
     name: z.string().min(1).max(160),
     summary: z.string().max(400).nullable(),
-    output: z.string().max(1_200).nullable(),
+    output: z.string().max(MAX_TOOL_OUTPUT_CHARS).nullable(),
+    outputTruncated: z.boolean().optional(),
     status: z.enum(["running", "completed", "failed", "stopped"]),
   }),
   z.object({
     kind: z.literal("reply"),
     stepIndex: z.number().int().nullable(),
     createdAt: z.string().max(80).nullable(),
-    text: z.string().max(16_384),
+    text: z.string().max(32_768),
   }),
 ]);
 export type SubagentEntry = z.infer<typeof subagentEntry>;
@@ -69,7 +75,13 @@ export const subagentDetail = z.object({
   prompt: z.string().max(16_384).nullable(),
   finalReply: z.string().max(32_768).nullable(),
   truncated: z.boolean(),
-  entries: z.array(subagentEntry).max(MAX_SUBAGENT_ENTRIES),
+  totalEntries: z.number().int().nonnegative().optional(),
+  byteTruncated: z.boolean().optional(),
+  entryTruncated: z.boolean().optional(),
+  transcriptBytes: z.number().int().nonnegative().optional(),
+  loadedBytes: z.number().int().nonnegative().optional(),
+  canLoadMore: z.boolean().optional(),
+  entries: z.array(subagentEntry).max(MAX_SUBAGENT_FULL_ENTRIES),
 });
 export type SubagentDetail = z.infer<typeof subagentDetail>;
 
@@ -91,6 +103,9 @@ export const readSubagent = defineRpc({
   input: z.object({
     agentId: entityId,
     childConversationId: subagentUuid,
+    maxEntries: z.number().int().min(MAX_SUBAGENT_ENTRIES).max(MAX_SUBAGENT_FULL_ENTRIES).optional(),
+    maxBytes: z.number().int().min(DEFAULT_SUBAGENT_TAIL_BYTES).max(MAX_SUBAGENT_READ_BYTES).optional(),
+    fullToolOutput: z.boolean().optional(),
   }),
   output: subagentDetail,
 });
