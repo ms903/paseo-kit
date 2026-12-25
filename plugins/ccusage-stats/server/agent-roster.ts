@@ -276,20 +276,26 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
     if (disposed || paused || epoch !== generation) return { members: [], partial: disposed };
     const members: Member[] = [];
     const aliases = new Map<string, string | null>();
-    const local = [...agents.values()].some(a => a.provider.split("/")[0] === "antigravity") ? agyRoster?.() : undefined;
+    const hasAgyAgent =
+      [...agents.values()].some(a => a.provider.split("/")[0] === "antigravity" || sessionTarget(a).provider === "antigravity") ||
+      Boolean(tree && tree.descendantsOf(id).some(n => n.provider === "antigravity"));
+    const local = hasAgyAgent ? agyRoster?.() : undefined;
     const agyIds = new Map<string, string>();
     const terminal = new Set<string>();
     function request(provider: string, session?: string | null) {
       if (provider.split("/")[0] !== "antigravity" || !session) return;
-      return local?.requests.get(session);
+      return local?.requests.get(session) ?? local?.requests.get(session.toLowerCase());
     }
     const extra: { owner: string; child: Child }[] = [];
     const selectedAgents = [...selected].map(id => agents.get(id)).filter((a): a is Agent => !!a);
     async function inspect(a: Agent) {
       if (disposed || paused || epoch !== generation) return;
       const parent = parentOf(a, serverId);
-      const session = sessionTarget(a).sessionId;
-      if (a.provider.split("/")[0] === "antigravity" && session) agyIds.set(session.toLowerCase(), a.id);
+      const target = sessionTarget(a);
+      const session = target.sessionId;
+      if ((a.provider.split("/")[0] === "antigravity" || target.provider === "antigravity") && session) {
+        agyIds.set(session.toLowerCase(), a.id);
+      }
       for (const alias of new Set([a.id, sessionTarget(a).sessionId, a.runtimeInfo?.sessionId, a.persistence?.sessionId])) {
         if (!alias) continue;
         const k = JSON.stringify([parent, key(a.provider, alias)]);
@@ -353,6 +359,36 @@ export function createAgentRoster(connect = nativeConnection, live?: (id: string
         model: null, mode: null, effort: null, thinking: thinkingSpeed(rows), request: request(child.provider, key(child.provider, child.id).slice("antigravity/".length)) });
     }));
     if (disposed || paused || epoch !== generation) return { members: [], partial: disposed };
+    if (scope === "session" && tree) {
+      const now = Date.now();
+      for (const n of tree.descendantsOf(id)) {
+        if (!n.nativeSubagent || !n.sessionId) continue;
+        const lowerSession = n.sessionId.toLowerCase();
+        if (agyIds.has(lowerSession) || members.some(m => m.id === n.id)) continue;
+        const worker = local?.activities.get(lowerSession);
+        const freshWorker = worker && now - worker.at <= 300_000 && worker.at <= now ? worker : undefined;
+        const phase: Member["phase"] = n.archivedAt
+          ? "archived"
+          : freshWorker && freshWorker.phase !== "idle"
+            ? freshWorker.phase
+            : n.status === "running"
+              ? "working"
+              : "idle";
+        members.push({
+          id: n.id,
+          parent: n.parentId,
+          title: n.title || n.sessionId.slice(0, 8),
+          provider: n.provider ?? "antigravity",
+          phase,
+          model: freshWorker?.model || n.model,
+          mode: null,
+          effort: null,
+          thinking: null,
+          request: request(n.provider ?? "antigravity", n.sessionId),
+        });
+        agyIds.set(lowerSession, n.id);
+      }
+    }
     if (local) {
       // A stock AGY provider may not publish internal workers. Anchor each database parent chain to
       // a managed or native agent, keeping provider terminal events authoritative over disk snapshots.

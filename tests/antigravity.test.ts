@@ -225,22 +225,25 @@ test("composer details use cached totals, read live context, and coalesce manual
   f.insert(1, generation());
 
   const opened = await matcher.detail(input, paseo);
-  assert.equal(opened.match.status, "pending");
+  assert.equal(opened.match.status, "matched");
+  assert.equal(opened.match.session.usage.totalTokens, 360);
   assert.deepEqual(opened.context, { used: 57_200, limit: 512_000 });
-  assert.deepEqual(manualReads, []);
+  assert.deepEqual(manualReads, ["session-one"]);
   assert.equal(reportScans, 0);
 
+  f.insert(2, generation(300, 10, 50, seconds + 10));
   used = 60_100;
   const manual = () => matcher.detail({ ...input, refresh: true }, paseo);
   const [first, concurrent] = await Promise.all([manual(), manual()]);
   assert.deepEqual(first.match, concurrent.match);
   assert.equal(first.match.status, "matched");
-  assert.equal(first.match.session.usage.totalTokens, 360);
+  assert.equal(first.match.session.usage.totalTokens, 720);
   assert.deepEqual(first.context, { used: 60_100, limit: 512_000 });
   assert.ok(first.usageCheckedAt);
-  assert.deepEqual(manualReads, ["session-one"]);
+  assert.deepEqual(manualReads, ["session-one", "session-one"]);
   const { sessions } = await matcher.resolve({ agentIds: [input.agentId] }, paseo);
   assert.deepEqual(sessions, [first.match]);
+  assert.equal(manualReads.length, 2, "resolve within throttle window must not re-read");
   assert.equal(reportScans, 0);
 });
 

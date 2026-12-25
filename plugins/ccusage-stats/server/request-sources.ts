@@ -97,20 +97,22 @@ export async function readAgyRequests(file: string, since: number, signal: Abort
 export async function requestAttribution() {
   const { byId, labels } = await accountData();
   const parents = new Map<string, string | null | undefined>();
+  const brainCache = new Map<string, Map<string, string>>();
+  const findSpans = (id: string) => byId.get(id) ?? byId.get(id.toLowerCase());
   const apply = async (source: RequestSource, rows: NativeRequest[], parent?: string) => {
     if (source.provider !== "antigravity") return rows;
     let conversation: string | null | undefined = basename(source.file, ".db");
-    if (!parent) parent = await parentsOf({ conversation, file: source.file }) ?? undefined;
+    if (!parent) parent = await parentsOf({ conversation, file: source.file }, brainCache) ?? undefined;
     rows = rows.map(row => ({ ...row, subagent: Boolean(parent) }));
     if (parent) parents.set(conversation, parent);
     const seen = new Set<string>();
-    while (conversation && !byId.has(conversation) && !seen.has(conversation) && seen.size < 16) {
+    while (conversation && !findSpans(conversation) && !seen.has(conversation) && seen.size < 16) {
       seen.add(conversation);
       if (!parents.has(conversation)) parents.set(conversation, await parentsOf({ conversation,
-        file: join(dirname(source.file), conversation + ".db") }));
+        file: join(dirname(source.file), conversation + ".db") }, brainCache));
       conversation = parents.get(conversation);
     }
-    const spans = conversation ? byId.get(conversation) : undefined;
+    const spans = conversation ? findSpans(conversation) : undefined;
     if (!spans) return rows;
     return rows.map(row => {
       const span = spans.findLast(span => span.since <= row.at);
@@ -118,7 +120,7 @@ export async function requestAttribution() {
         accountLabel: labels.get(span.accountId) ?? (span.accountId === "default" ? "System sign-in" : span.accountId) } : row;
     });
   };
-  return Object.assign(apply, { revision: createHash("sha256").update(JSON.stringify([[...byId], [...labels]])).digest("hex") });
+  return Object.assign(apply, { revision: createHash("sha256").update(JSON.stringify(["attr2", [...byId], [...labels]])).digest("hex") });
 }
 
 export function readRequestSource(source: RequestSource, since: number, signal: AbortSignal, catalog: PriceCatalog = EMPTY_CATALOG):

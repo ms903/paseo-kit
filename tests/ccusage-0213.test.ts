@@ -26,11 +26,11 @@ async function collectTsFiles(dir: string): Promise<string[]> {
   return files;
 }
 
-test("ccusage-stats 0.10.1 targets Paseo 0.21.3, aligns zod 4.6.7, and removes deprecated SDK APIs", async () => {
+test("ccusage-stats 0.10.2 targets Paseo 0.21.3, aligns zod 4.6.7, and removes deprecated SDK APIs", async () => {
   const pkg = JSON.parse(await readFile(join(pluginRoot, "package.json"), "utf8"));
   const manifest = JSON.parse(await readFile(join(pluginRoot, "paseo-plugin.json"), "utf8"));
 
-  assert.equal(pkg.version, "0.10.1");
+  assert.equal(pkg.version, "0.10.2");
   assert.equal(pkg.devDependencies["@getpaseo/plugin"], "0.21.3");
   assert.equal(pkg.devDependencies.zod, "4.6.7");
   assert.deepEqual(manifest.requirements, { paseo: ">=0.21.0", app: ">=0.20.0" });

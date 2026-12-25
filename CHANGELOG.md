@@ -1,9 +1,14 @@
 # 更新记录
 
-## 2026-12-25 Antigravity 工作台 (antigravity-accounts) 0.11.5 子代理轨迹按需加载与长工具输出展开
+## 2026-12-25 Antigravity 工作台 0.11.5 与 Token Usage 0.10.2 联合更新（子代理完整轨迹与全链路用量统计）
 
-- **子代理轨迹按需扩窗与完整读取**：`subagents.read` 默认首屏保持 `512 KiB / 120 条` 轻量读取并与旧对端 100% 兼容，新增可选 `maxEntries`（`120..2000`）、`maxBytes`（`512 KiB..16 MiB`）与 `fullToolOutput` 参数以及覆盖度元数据（`totalEntries`、`byteTruncated`、`entryTruncated`、`transcriptBytes`、`loadedBytes`、`canLoadMore`）；对齐 `reply` 与 `finalReply` 的 `32 KiB` UTF-8 切片防止长结项回复重复渲染，并施加 `4 MiB` 单次响应文本总预算保护（从旧到新裁剪超长正文、不丢弃条目并标记 `outputTruncated`），同时完整保留 `O_NOFOLLOW`、`nlink === 1` 与跨会话归属校验。
-- **可交互轨迹提示卡与长工具输出展开**：子代理详情面板在轨迹截断时展示精确条数或字节覆盖范围，提供适配手机窄屏换行的「加载更早记录」（渐进扩窗 `120 -> 360 -> 840 -> 2000` / `512 KiB -> 4 MiB -> 16 MiB`）与一键「加载全部轨迹」按钮，展开完整轨迹后自动消除截断提示并在「执行轨迹」标题栏提供「仅看最近 120 条」收起入口；触达 `16 MiB / 2,000 条` 安全硬顶时不显示无效加载按钮；展开被截断的 `tool_call` 时支持点击「展开完整输出」按需拉取最高 `16 KiB` 工具输出（已达 `16 KiB` 单条上限时显示温和提示），并在运行态扩窗查看时将详情轮询放宽至 `5 s`。
+- **Antigravity 工作台 (`antigravity-accounts`) 0.11.5 — 子代理轨迹按需加载与长工具输出展开**：
+  - `subagents.read` 默认首屏保持 `512 KiB / 120 条` 轻量读取并与旧对端 100% 兼容，新增可选 `maxEntries`（`120..2000`）、`maxBytes`（`512 KiB..16 MiB`）与 `fullToolOutput` 参数以及覆盖度元数据（`totalEntries`、`byteTruncated`、`entryTruncated`、`transcriptBytes`、`loadedBytes`、`canLoadMore`）；对齐 `reply` 与 `finalReply` 的 `32 KiB` UTF-8 切片防止长结项回复重复渲染，所有字符与字节截断均保证不劈开 UTF-16 代理对，并施加 `4 MiB` 单次响应文本总预算保护（从旧到新裁剪超长正文、不丢弃条目并标记 `outputTruncated`），同时完整保留 `O_NOFOLLOW`、`nlink === 1` 与跨会话归属校验。
+  - 子代理详情面板在轨迹截断时展示精确条数或字节覆盖范围，提供适配手机窄屏换行的「加载更早记录」（渐进扩窗 `120 -> 360 -> 840 -> 2000` / `512 KiB -> 4 MiB -> 16 MiB`）与一键「加载全部轨迹」按钮，展开完整轨迹后自动消除截断提示并在「执行轨迹」标题栏提供「仅看最近 120 条」收起入口；触达 `16 MiB / 2,000 条` 安全硬顶时不显示无效加载按钮；展开被截断的 `tool_call` 时支持点击「展开完整输出」按需拉取最高 `16 KiB` 工具输出（已达 `16 KiB` 单条上限时显示温和提示）；同实例切换子代理首帧即同步复位窗口与隔离 `placeholderData`，并在运行态扩窗查看时将详情轮询放宽至 `5 s`。
+- **Token Usage (`ccusage-stats`) 0.10.2 — Antigravity 内置子代理与 Swarm 全链路用量统计**：
+  - 新增带目录/文件指纹缓存与防软硬链校验的 AGY 原生子代理与 `/swarm` worker 树发现（合并 `.system_generated/subagents/*.json`、`swarm/members.json` 与 `logs/transcript.jsonl`，深度 `1..4`、自动排除 `coordinator` 自身防重，虚拟节点不污染持久化 `agent-tree-*-v1.json`），统一规范化 `"antigravity/<model>"` 与 `plugin:{...}` 持久化会话句柄。
+  - 会话用量弹窗（`usage.session.detail`）与输入栏胶囊（`usage.sessions`）提升刷新缓存上限至 `256`、单次覆盖至 `48` 个后代，并在 45 分钟全局扫描间隔内对未入全局索引或活跃的 Antigravity 父会话与内置子代理按需节流读取 `.db`，无需手动刷新即可即时汇总整棵会话树 Token、费用、模型明细与「子代理明细」，同时保持全局报表零重复计数。
+  - 全链路对齐会话列表、请求记录与 Agent 活动：会话列表默认树视图将多层内置子代理折叠吸收至父会话行，展开或筛选子代理时使用真实父 Paseo `openAgentId` 防止虚拟 ID 导航报错；请求记录「会话树」筛选纳入全部内置子代理，虚拟节点绑定 `agentId: null` 防止只读预览异常，并增强 `parentsOf` 支持 `fork` 模式 Swarm worker 与超长首行反查父会话继承账号归属；「Agent 活动」展示全部内置子代理真实角色名、模型与实时 SQLite 阶段且消除 `AGY · <hex8>` 占位重复项。
 
 ## 2026-12-22 移动端底部抽屉浮层下滑与底栏裁切修复（7 款主力插件补丁更新）
 

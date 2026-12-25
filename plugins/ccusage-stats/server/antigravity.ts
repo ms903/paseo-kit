@@ -34,7 +34,7 @@ const conversationSchema = z.object({
 type Totals = z.infer<typeof conversationSchema>;
 type Conversation = Totals & { file: string; error?: string };
 const MAX_DATABASES = 5000;
-const MAX_OPENED_SESSIONS = 32;
+const MAX_OPENED_SESSIONS = 256;
 
 function geminiDirectory() {
   return process.env.GEMINI_DIR || path.join(os.homedir(), ".gemini");

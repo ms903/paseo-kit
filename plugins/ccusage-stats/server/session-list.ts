@@ -6,7 +6,14 @@ import { SESSION_PAGE_SIZE, type SessionUsage, type sessionListRpc } from "../sh
 
 export type SessionListInput = RpcInput<typeof sessionListRpc>;
 export type SessionListResult = RpcOutput<typeof sessionListRpc>;
-type IndexedSession = { session: SessionUsage; day: string | undefined; id: string; models: string[] };
+type IndexedSession = {
+  session: SessionUsage;
+  day: string | undefined;
+  id: string;
+  models: string[];
+  nodeId: string | null;
+  parentNodeId: string | null;
+};
 
 export function createSessionList(timezone: string) {
   const date = new Intl.DateTimeFormat("en-CA", {
@@ -26,11 +33,25 @@ export function createSessionList(timezone: string) {
       agents = [...new Set(sessions.map(({ agent }) => agent))].sort();
       rows = sessions.map((original) => {
         let session = original;
+        let nodeId: string | null = null;
+        let parentNodeId: string | null = null;
         const entry = tree?.bySession.get(treeSessionKey(original.agent, original.id));
         if (entry && tree) {
           const n = entry.node, aggregate = aggregateTree(tree, n.id, child => child.sessionId ? findSession(sessions, child.provider ?? undefined, child.sessionId) : undefined);
-          session = { ...original, title: n.title, paseoAgentId: n.id, subagent: !!n.parentId, parentAgentId: n.parentId,
-            subagentCount: entry.children.length, treeUsage: aggregate?.usage ?? original.usage, treeModels: aggregate?.models ?? original.models };
+          nodeId = n.id;
+          parentNodeId = n.parentId;
+          const safeOpenId = n.nativeSubagent ? (n.openAgentId ?? undefined) : n.id;
+          const safeParentId = n.nativeSubagent ? (n.openAgentId ?? null) : n.parentId;
+          session = {
+            ...original,
+            title: n.title,
+            ...(safeOpenId ? { paseoAgentId: safeOpenId } : {}),
+            subagent: n.nativeSubagent ? true : !!n.parentId,
+            parentAgentId: safeParentId,
+            subagentCount: entry.children.length,
+            treeUsage: aggregate?.usage ?? original.usage,
+            treeModels: aggregate?.models ?? original.models,
+          };
         }
         const time = Date.parse(session.lastActivity ?? "");
         return {
@@ -38,6 +59,8 @@ export function createSessionList(timezone: string) {
           day: Number.isFinite(time) ? date.format(time) : undefined,
           id: [session.id, session.title ?? "", ...(entry?.children.flatMap(n => [n.sessionId ?? "", n.title ?? "", ...(n.sessionId ? findSession(sessions, n.provider ?? undefined, n.sessionId)?.models.map(m => m.model) ?? [] : [])]) ?? [])].join(" ").toLowerCase(),
           models: session.models.map(({ model }) => model.toLowerCase()),
+          nodeId,
+          parentNodeId,
         };
       });
     }
@@ -53,15 +76,15 @@ export function createSessionList(timezone: string) {
       (!until || (day !== undefined && day <= until));
     // Only ancestors visible under the current provider/date filters can absorb a child row.
     const candidates = (sort === "tokens" ? ranked! : rows).filter(inWindow);
-    const available = new Set(candidates.flatMap(r => r.session.paseoAgentId ? [r.session.paseoAgentId] : []));
+    const available = new Set(candidates.flatMap(r => r.nodeId ? [r.nodeId] : []));
     const visible = (row: IndexedSession) => {
       if (input.hierarchy === "subagents") return row.session.subagent === true;
       if (input.hierarchy !== "tree" || !tree) return true;
-      let parent = row.session.parentAgentId; const seen = new Set([row.session.paseoAgentId]);
+      let parent = row.parentNodeId; const seen = new Set(row.nodeId ? [row.nodeId] : []);
       for (let depth = 0; parent && depth < 16; depth++) {
         if (seen.has(parent)) break; seen.add(parent);
         if (available.has(parent)) return false;
-        parent = tree.nodes.get(parent)?.parentId;
+        parent = tree.nodes.get(parent)?.parentId ?? null;
       }
       return true;
     };

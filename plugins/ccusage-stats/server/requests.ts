@@ -16,7 +16,7 @@ import { discoverRequestSources, readRequestSource, requestAttribution, type Req
 
 export const PARSER_VERSION = "rev7-1";
 const DAY = 86_400_000, PAGE = 40;
-export type RequestBindings = ReadonlyMap<string, { id: string; title: string | null; subagent?: boolean }>;
+export type RequestBindings = ReadonlyMap<string, { id: string | null; title: string | null; subagent?: boolean }>;
 export const bindingKey = (provider: string, session: string) => provider + "\0" + session;
 type Indexed = { data: string; anomaly: string | null };
 

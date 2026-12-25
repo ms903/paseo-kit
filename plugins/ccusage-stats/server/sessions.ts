@@ -14,7 +14,12 @@ type Agent = NonNullable<ReturnType<ReturnType<PaseoApi["agents"]["ref"]>["curre
 // A provider session id rarely changes once an agent has one; a resume or refresh can replace it.
 const SESSION_ID_TTL_MS = 5 * 60_000;
 const MAX_SESSION_IDS = 1000;
-const MAX_REFRESHED = 32;
+const MAX_REFRESHED = 256;
+const DETAIL_MAIN_REFRESH_TTL_MS = 15_000;
+const DETAIL_MAX_DESCENDANTS = 48;
+const RESOLVE_WARM_TTL_MS = 15_000;
+const RESOLVE_MAX_WARM_PER_CALL = 48;
+const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 interface CachedSessionId {
   /** null: the agent has no provider session yet. */
@@ -65,10 +70,35 @@ export function sessionKeyMatches(ccusageId: string, providerSessionId: string):
 
 export function sessionTarget(agent: Partial<Pick<Agent, "persistence" | "provider" | "labels" | "createdAt">> | undefined): CachedSessionId {
   const persistence = agent?.persistence;
-  const provider = persistence?.provider ?? agent?.provider;
-  const sessionId = persistence && provider === "antigravity" && !persistence.nativeHandle
-    ? antigravityConversationId(persistence.sessionId, persistence.metadata?.pluginProviderPersistence)
-    : persistence?.nativeHandle || persistence?.sessionId || null;
+  const rawProvider = persistence?.provider ?? agent?.provider;
+  const pluginMeta = persistence?.metadata?.pluginProviderPersistence;
+  const parsedPluginMeta = antigravityPersistence.safeParse(pluginMeta);
+  const rawSessionId = persistence?.sessionId ?? "";
+  const rawNativeHandle = persistence?.nativeHandle ?? "";
+  const hasPluginHandle = rawSessionId.startsWith(PLUGIN_SESSION_PREFIX) || rawNativeHandle.startsWith(PLUGIN_SESSION_PREFIX);
+  const directAgy = rawProvider === "antigravity" || Boolean(rawProvider?.startsWith("antigravity/"));
+  const unwrappedPluginId = hasPluginHandle
+    ? antigravityConversationId(rawNativeHandle.startsWith(PLUGIN_SESSION_PREFIX) ? rawNativeHandle : rawSessionId, pluginMeta)
+    : null;
+  const isAgyProvider =
+    directAgy ||
+    parsedPluginMeta.success ||
+    (hasPluginHandle && (!rawProvider || (unwrappedPluginId !== null && UUID_RE.test(unwrappedPluginId))));
+
+  const provider = isAgyProvider ? "antigravity" : rawProvider;
+  let sessionId: string | null;
+  if (persistence && isAgyProvider) {
+    if (rawNativeHandle && !rawNativeHandle.startsWith(PLUGIN_SESSION_PREFIX)) {
+      sessionId = rawNativeHandle;
+    } else {
+      sessionId = antigravityConversationId(
+        rawNativeHandle.startsWith(PLUGIN_SESSION_PREFIX) ? rawNativeHandle : rawSessionId,
+        pluginMeta,
+      );
+    }
+  } else {
+    sessionId = persistence?.nativeHandle || persistence?.sessionId || null;
+  }
   return { sessionId, provider, child: !!agent?.labels?.[PARENT_AGENT_LABEL], createdAt: agent?.createdAt, at: Date.now() };
 }
 
@@ -228,6 +258,52 @@ export function createSessionMatcher(cache: Pick<ReportCache, "sessions"> & Part
           return node?.sessionId ? Promise.resolve(nodeTarget(node)) : providerSession(paseo, agentId).catch(() => null);
         }),
       );
+
+      // Warm unindexed or actively running Antigravity sessions & descendants on demand (throttled >= 15s)
+      // so composer pills reflect new sessions and native subagents without waiting for the 45-minute full scan.
+      const readAntigravity = cache.refreshSession;
+      if (readAntigravity) {
+        const now = Date.now();
+        const warmMap = new Map<string, string>();
+        const considerWarm = (provider: string | null | undefined, sessionId: string | null | undefined, status: string | null | undefined, archivedAt: string | null | undefined) => {
+          if (provider !== "antigravity" || !sessionId) return;
+          const key = `antigravity:${sessionId}`;
+          if (warmMap.has(key)) return;
+          const indexed = findSession(sessions, "antigravity", sessionId);
+          const cached = updated.get(key);
+          if (archivedAt && (indexed || (cached && cached.at >= Date.parse(archivedAt)))) return;
+          const needsWarm = !indexed || status === "running";
+          if (!needsWarm) return;
+          if (now - (lastChecked.get(key) ?? 0) < RESOLVE_WARM_TTL_MS) return;
+          warmMap.set(key, sessionId);
+        };
+
+        unique.forEach((agentId, index) => {
+          const node = snapshot?.nodes.get(agentId);
+          const target = targets[index];
+          considerWarm(target?.provider ?? node?.provider, target?.sessionId ?? node?.sessionId, node?.status, node?.archivedAt);
+          if (snapshot) {
+            for (const child of snapshot.descendantsOf(agentId)) {
+              considerWarm(child.provider, child.sessionId, child.status, child.archivedAt);
+            }
+          }
+        });
+
+        if (warmMap.size > 0) {
+          const warmCandidates = [...warmMap.entries()]
+            .sort((a, b) => (lastChecked.get(a[0]) ?? 0) - (lastChecked.get(b[0]) ?? 0))
+            .slice(0, RESOLVE_MAX_WARM_PER_CALL);
+          for (let i = 0; i < warmCandidates.length; i += 4) {
+            await Promise.all(
+              warmCandidates.slice(i, i + 4).map(async ([key, sessionId]) => {
+                rememberCheck(key);
+                await refreshUsage(key, () => readAntigravity(sessionId)).catch(() => {});
+              }),
+            );
+          }
+        }
+      }
+
       return {
         generatedAt: Date.now(),
         sessions: unique.map((agentId, index) => {
@@ -244,8 +320,11 @@ export function createSessionMatcher(cache: Pick<ReportCache, "sessions"> & Part
       { agentId, refresh }: RpcInput<typeof sessionDetailRpc>,
       paseo: PaseoApi,
     ): Promise<RpcOutput<typeof sessionDetailRpc>> {
-      const snapshot = agentTree ? await agentTree.sync(paseo, Boolean(refresh)) : undefined;
+      if (agentTree) await agentTree.sync(paseo, Boolean(refresh));
       const result = await paseo.agents.ref(agentId).refresh();
+      const snapshot = result?.agent && agentTree
+        ? await agentTree.observe(paseo, result.agent)
+        : agentTree?.snapshot();
       const checkedAt = Date.now();
       const target = result ? remember(agentId, sessionTarget(result.agent))
         : sessionIds.get(agentId) ?? sessionTarget(undefined);
@@ -254,10 +333,25 @@ export function createSessionMatcher(cache: Pick<ReportCache, "sessions"> & Part
       const key = `${provider}:${sessionId}`;
       const readAntigravity = cache.refreshSession;
       const archivedAt = result?.agent.archivedAt ?? snapshot?.nodes.get(agentId)?.archivedAt;
+      const agentStatus = result?.agent.status ?? snapshot?.nodes.get(agentId)?.status;
+      const indexedMain = sessionId ? findSession(sessions, provider, sessionId) : undefined;
+      const cachedMain = sessionId ? updated.get(key) : undefined;
       const immutable = !!archivedAt && !!sessionId &&
-        (!!findSession(sessions, provider, sessionId) || (updated.get(key)?.at ?? 0) >= Date.parse(archivedAt));
-      if (!immutable && refresh && provider === "antigravity" && sessionId && readAntigravity) {
-        await refreshUsage(key, () => readAntigravity(sessionId));
+        (!!indexedMain || (cachedMain?.at ?? 0) >= Date.parse(archivedAt));
+      if (!immutable && provider === "antigravity" && sessionId && readAntigravity) {
+        const shouldRefreshMain =
+          Boolean(refresh) ||
+          !indexedMain ||
+          agentStatus === "running" ||
+          checkedAt - (cachedMain?.at ?? lastChecked.get(key) ?? 0) >= DETAIL_MAIN_REFRESH_TTL_MS;
+        if (shouldRefreshMain) {
+          rememberCheck(key);
+          if (refresh) {
+            await refreshUsage(key, () => readAntigravity(sessionId));
+          } else {
+            await refreshUsage(key, () => readAntigravity(sessionId)).catch(() => {});
+          }
+        }
       }
       if (!immutable && provider === "codex" && target.child && sessionId) {
         const indexed = findSession(sessions, provider, sessionId);
@@ -266,17 +360,24 @@ export function createSessionMatcher(cache: Pick<ReportCache, "sessions"> & Part
       if (snapshot) {
         const candidates = snapshot.descendantsOf(agentId).filter(n => {
           if (!n.sessionId || !n.provider) return false;
+          if (n.provider !== "antigravity" && n.provider !== "codex") return false;
+          const nodeKey = `${n.provider}:${n.sessionId}`;
+          const indexed = findSession(sessions, n.provider, n.sessionId);
+          const cached = updated.get(nodeKey);
           if (!n.archivedAt) return true;
-          const cached = updated.get(`${n.provider}:${n.sessionId}`);
-          if (findSession(sessions, n.provider, n.sessionId) || cached && cached.at >= Date.parse(n.archivedAt)) return false;
-          return Boolean(refresh);
+          if (indexed || (cached && cached.at >= Date.parse(n.archivedAt))) return false;
+          return Boolean(refresh) || !cached;
         }).sort((a, b) => (lastChecked.get(`${a.provider}:${a.sessionId}`) ?? 0) -
-          (lastChecked.get(`${b.provider}:${b.sessionId}`) ?? 0)).slice(0, 16);
-        for (let i = 0; i < candidates.length; i += 4) await Promise.all(candidates.slice(i,i+4).map(async n => {
-          const key = `${n.provider}:${n.sessionId}`;
-          rememberCheck(key);
-          if (n.provider === "antigravity" && readAntigravity) await refreshUsage(key, () => readAntigravity(n.sessionId!));
-          if (n.provider === "codex") await refreshUsage(key, () => readCodex(n.sessionId!, n.createdAt, findSession(sessions, n.provider ?? undefined, n.sessionId!)?.id));
+          (lastChecked.get(`${b.provider}:${b.sessionId}`) ?? 0)).slice(0, DETAIL_MAX_DESCENDANTS);
+        for (let i = 0; i < candidates.length; i += 4) await Promise.all(candidates.slice(i, i + 4).map(async n => {
+          const nodeKey = `${n.provider}:${n.sessionId}`;
+          rememberCheck(nodeKey);
+          if (n.provider === "antigravity" && readAntigravity) {
+            await refreshUsage(nodeKey, () => readAntigravity(n.sessionId!)).catch(() => {});
+          }
+          if (n.provider === "codex") {
+            await refreshUsage(nodeKey, () => readCodex(n.sessionId!, n.createdAt, findSession(sessions, n.provider ?? undefined, n.sessionId!)?.id)).catch(() => {});
+          }
         }));
       }
       const tree = snapshot && aggregateTree(snapshot, agentId, n => rowFor(n, sessions));
